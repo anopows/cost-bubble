@@ -115,22 +115,32 @@ def detail(home, session):
         stream.seek(offset)
         if offset:
             stream.readline()
-        for line in reversed(stream.read().splitlines()):
-            if b"token_usage_record" not in line and b"token_count" not in line:
+        turn = window = None
+        for line in stream:
+            if not any(marker in line for marker in (b'"token_usage_record"', b'"token_count"', b'"task_started"', b'"turn_context"')):
                 continue
             try:
                 event = json.loads(line)
                 payload = event.get("payload") or {}
-                if event.get("type") == "token_usage_record":
-                    usage = payload.get("usage") or {}
-                elif event.get("type") == "event_msg" and payload.get("type") == "token_count":
-                    usage = (payload.get("info") or {}).get("last_token_usage") or {}
-                else:
+                kind = event.get("type")
+                event_kind = payload.get("type") if kind == "event_msg" else None
+                if kind not in ("turn_context", "token_usage_record") and event_kind not in ("task_started", "token_count"):
                     continue
-                count = usage.get("input_tokens")
-                if type(count) is int and count > 0:
+                turn_id = payload.get("turn_id")
+                if turn_id and turn_id != turn:
+                    turn, window = turn_id, None
+                info = (payload.get("info") or {}) if event_kind == "token_count" else payload
+                limit = info.get("model_context_window")
+                if type(limit) is int and limit > 0:
+                    window = limit
+                usage = payload.get("usage") if kind == "token_usage_record" else info.get("last_token_usage")
+                count = (usage or {}).get("input_tokens")
+                if type(count) is int and count >= 0:
                     result["context"] = count
-                    break
+                    if window:
+                        result["contextWindow"] = window
+                    else:
+                        result.pop("contextWindow", None)
             except (ValueError, AttributeError):
                 continue
     return result

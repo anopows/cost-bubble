@@ -162,15 +162,18 @@ def claude_detail(session):
                                "cache_creation_input_tokens")
             if tokens is not None and tokens > 0:
                 result.update(context=tokens, model=msg.get("model"))
+                window = (msg.get("usage") or {}).get("context_window_size")
+                if type(window) is int and window > 0:
+                    result["contextWindow"] = window
                 break
         except (ValueError, TypeError, AttributeError):
             continue
     return result
 
 
-def agy_detail(session):
+def agy_detail(session, cascades=None):
     result = {}
-    calls = agy_calls(session)
+    calls = agy_calls(session, cascades)
     latest = None
     for call in calls:
         try:
@@ -183,18 +186,25 @@ def agy_detail(session):
         call = latest[1]
         result.update(context=token_sum(call, "inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"),
                       model=call.get("model"))
+        window = call.get("contextWindow")
+        if type(window) is int and window > 0:
+            result["contextWindow"] = window
     return result
 
 
-def agy_calls(session):
+def agy_cascades():
     folder = Path(os.environ.get("CODEBURN_CACHE_DIR") or HOME / ".cache/codeburn")
     cache = folder / "antigravity-results.v11.json"
     if not cache.is_file():
-        return []
+        return {}
     data = json.loads(cache.read_bytes())
-    if data.get("version") != 11:
-        return []
-    calls = data.get("cascades", {}).get(session, {}).get("calls", [])
+    return data.get("cascades", {}) if data.get("version") == 11 else {}
+
+
+def agy_calls(session, cascades=None):
+    if cascades is None:
+        cascades = agy_cascades()
+    calls = cascades.get(session, {}).get("calls", [])
     return [call for call in calls if call.get("provider") == "antigravity"
             and call.get("sessionId") == session and not call.get("costIsEstimated")]
 
@@ -328,16 +338,23 @@ def main():
     if sys.argv[1:2] == ["--spend"] and len(sys.argv) == 4:
         provider, session = sys.argv[2:]
         return session_spend(provider, session) if provider in ("claude", "antigravity") and valid_id(session) else {}
-    if sys.argv[1:2] == ["--detail"] and len(sys.argv) == 4:
-        provider, session = sys.argv[2:]
-        if valid_id(session):
-            if provider == "codex":
-                return codex_sessions.detail(codex_sessions.codex_home(), session)
-            if provider == "claude":
-                return claude_detail(session)
-            if provider == "antigravity":
-                return agy_detail(session)
-        return {}
+    if sys.argv[1:2] in (["--details"], ["--detail"]) and len(sys.argv) >= 4:
+        provider = sys.argv[2]
+        results = {}
+        cascades = agy_cascades() if provider == "antigravity" else None
+        for session in dict.fromkeys(sys.argv[3:]):
+            if not valid_id(session):
+                continue
+            try:
+                if provider == "codex":
+                    results[session] = codex_sessions.detail(codex_sessions.codex_home(), session)
+                elif provider == "claude":
+                    results[session] = claude_detail(session)
+                elif provider == "antigravity":
+                    results[session] = agy_detail(session, cascades)
+            except (OSError, ValueError, sqlite3.Error):
+                continue
+        return results if sys.argv[1] == "--details" else results.get(sys.argv[3], {})
     if sys.argv[1:2] == ["--list"] and len(sys.argv) >= 4:
         provider, route = sys.argv[2:4]
         extra_ids = {key for key in sys.argv[4:] if valid_id(key)}

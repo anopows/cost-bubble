@@ -10,6 +10,7 @@ struct CostBreakdown: Equatable {
     let title: String
     let total: String
     let model: String?
+    var windowDescription: String?
     var calls: String?
     var windows: [BreakdownMetric] = []
     var tokens: [BreakdownMetric] = []
@@ -126,6 +127,10 @@ final class BreakdownView: NSView {
                 y += 28
             }
         } else { y += 28 }
+        if let window = next.windowDescription {
+            text(window, inset, y, inner, 12, .medium, cyan, label: "Context window")
+            y += 17
+        }
         if !next.windows.isEmpty { y += 3; grid(next.windows) }
         if !next.tokens.isEmpty || !next.cache.isEmpty {
             divider()

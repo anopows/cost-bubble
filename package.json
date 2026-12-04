@@ -1,6 +1,6 @@
 {
   "name": "cost-bubble",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "A macOS cost HUD for Codex, Claude Code and Antigravity.",
   "license": "MIT",
   "repository": {

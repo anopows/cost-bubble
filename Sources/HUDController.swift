@@ -171,14 +171,13 @@ final class Controller: NSObject, NSApplicationDelegate {
             updateHover()
             return
         }
+        refreshTokenDetails(provider, chats: chats)
         let rows = chats.map { chat -> DisplayRow in
             let stats = displayedPrices?[chat.id]
             let amount = stats?.displayCost ?? formattedCost(nil, pending: displayedPrices == nil)
-            let age = chat.updated.map { max(0, Date().timeIntervalSince1970 - $0) }
-            let strength = age.map { secs in [300.0, 900, 3600, 86400].filter { secs < $0 }.count } ?? 0
-            let activity = age.map { "Last active " + RelativeDateTimeFormatter().localizedString(fromTimeInterval: -$0) } ?? "Activity time unavailable"
+            let fraction = tokenDetails[provider + "/" + chat.id]?.detail?.fraction
             return DisplayRow(amount: amount, title: chat.title, tooltip: usageTip(stats, amount: amount),
-                              current: chat.id == scope, strength: strength, agentCount: helpers(provider, chat.id).filter { !$0.reviewer }.count, activity: activity)
+                              current: chat.id == scope, contextFraction: fraction, agentCount: helpers(provider, chat.id).filter { !$0.reviewer }.count)
         }
         let h = expanded ? (32*z).rounded()+rowH*CGFloat(rows.count) : pillFrame.height + rowH * CGFloat(rows.count-1)
         let idealTop = pillFrame.midY + (26*z).rounded() + rowH/2
@@ -274,7 +273,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         let chat = chats[index]
         let stats = (todayPrices ? dailyReports : reports)[provider]?[chat.id]
-        let detail = requestDetail(provider, chat: chat)
+        let detail = tokenDetails[provider + "/" + chat.id]?.detail
         if index == hovered {
             let line = lines[index]
             let inline = inlineTokens(detail, helpers: helpers(provider, chat.id), loading: detailPending.contains(provider + "/" + chat.id))
@@ -283,7 +282,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         let content: CostBreakdown
         if index == hovered {
             content = CostBreakdown(title: "Latest request input tokens", total: detail?.context?.formatted() ?? "—",
-                                    model: detail?.model)
+                                    model: detail?.model, windowDescription: detail?.windowDescription ?? "Context window unavailable")
         } else {
             let spend = provider == "claude" ? requestSpend(provider, chat: chat) : activity[provider]?[chat.id]
             let other = (todayPrices ? reports : dailyReports)[provider]

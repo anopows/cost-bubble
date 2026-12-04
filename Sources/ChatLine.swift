@@ -3,15 +3,24 @@ import ApplicationServices
 
 final class SignalBars: NSView {
     var agentCount = 0 { didSet { if oldValue != agentCount { needsDisplay = true } } }
-    var strength = 0 { didSet { if oldValue != strength { needsDisplay = true } } }
+    var contextFraction: Double? { didSet { if oldValue != contextFraction { needsDisplay = true } } }
     override func draw(_ dirtyRect: NSRect) {
         let unit = bounds.width / 17
         for index in 0..<4 {
             let height = CGFloat(4 + index * 3) * unit
-            let fill = index < strength ? NSColor.systemCyan : NSColor.white.withAlphaComponent(0.18)
-            fill.setFill()
+            NSColor.white.withAlphaComponent(0.18).setFill()
             let rect = NSRect(x: CGFloat(index) * 4.5 * unit, y: agentCount > 0 ? 4 * unit : unit, width: 2.8 * unit, height: agentCount > 0 ? height * 0.78 : height)
-            NSBezierPath(roundedRect: rect, xRadius: unit, yRadius: unit).fill()
+            let shape = NSBezierPath(roundedRect: rect, xRadius: unit, yRadius: unit)
+            shape.fill()
+            let portion = min(1, max(0, (contextFraction ?? 0) * 4 - Double(index)))
+            if portion > 0 {
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath(rect: NSRect(x: rect.minX, y: rect.minY, width: rect.width,
+                                          height: rect.height * CGFloat(portion))).addClip()
+                NSColor.systemCyan.setFill()
+                shape.fill()
+                NSGraphicsContext.restoreGraphicsState()
+            }
         }
         NSColor.systemPurple.setFill()
         for index in 0..<min(4, agentCount) {
@@ -64,8 +73,9 @@ final class ChatLine: NSView {
         label.textColor = row.current ? .white : NSColor.white.withAlphaComponent(0.73)
         label.toolTip = row.title
         bars.agentCount = row.agentCount
-        bars.strength = row.strength
+        bars.contextFraction = row.contextFraction
         bars.setAccessibilityLabel(row.agentCount == 0 ? "Session tokens" : "Session tokens, \(row.agentCount) subagents")
+        bars.setAccessibilityValue(row.contextFraction?.formatted(.percent) ?? "Context window unavailable")
         bars.setAccessibilityElement(true)
         tokenLabel.font = .monospacedDigitSystemFont(ofSize: 12*zoom, weight: .semibold)
         arrow.isHidden = !row.current

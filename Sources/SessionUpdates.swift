@@ -118,20 +118,27 @@ extension Controller {
         return cached?.value
     }
 
-    func requestDetail(_ provider: String, chat: RecentChat) -> TokenDetail? {
-        let key = provider + "/" + chat.id
-        if let value = tokenDetails[key], Date().timeIntervalSince(value.time) < 12 { return value.detail }
-        if detailPending.insert(key).inserted {
-            DispatchQueue.global(qos: .utility).async {
-                let value: TokenDetail? = readSnapshot(["--detail", provider, chat.id])
-                DispatchQueue.main.async {
+    func refreshTokenDetails(_ provider: String, chats: [RecentChat]) {
+        let now = Date()
+        let missing = chats.filter { chat in
+            let key = provider + "/" + chat.id
+            let age = now.timeIntervalSince(tokenDetails[key]?.time ?? .distantPast)
+            return age >= (chat.id == scope ? 12 : 60) && !detailPending.contains(key)
+        }
+        guard !missing.isEmpty else { return }
+        let ids = missing.map(\.id)
+        for id in ids { detailPending.insert(provider + "/" + id) }
+        DispatchQueue.global(qos: .utility).async {
+            let values: [String: TokenDetail]? = readSnapshot(["--details", provider] + ids)
+            DispatchQueue.main.async {
+                for id in ids {
+                    let key = provider + "/" + id
                     self.detailPending.remove(key)
-                    self.tokenDetails[key] = (Date(), value ?? self.tokenDetails[key]?.detail)
-                    self.updateHover()
+                    self.tokenDetails[key] = (Date(), values?[id] ?? self.tokenDetails[key]?.detail)
                 }
+                if self.activeProvider == provider { self.updateHover() }
             }
         }
-        return tokenDetails[key]?.detail
     }
 
     func helpers(_ provider: String, _ id: String) -> [SessionHelper] {

@@ -39,6 +39,17 @@ struct Usage: Decodable {
 struct TokenDetail: Decodable {
     let context: Int?
     let model: String?
+    let contextWindow: Int?
+
+    var fraction: Double? {
+        guard let context, context >= 0, let contextWindow, contextWindow > 0 else { return nil }
+        return min(1, Double(context) / Double(contextWindow))
+    }
+
+    var windowDescription: String {
+        guard let fraction, let contextWindow else { return "Context window unavailable" }
+        return "\(fraction.formatted(.percent.precision(.fractionLength(0)))) of \(contextWindow.formatted()) tokens"
+    }
 }
 
 struct RecentChat: Decodable, Equatable {
@@ -53,9 +64,8 @@ struct DisplayRow: Equatable {
     let title: String
     let tooltip: String
     let current: Bool
-    let strength: Int
+    let contextFraction: Double?
     let agentCount: Int
-    let activity: String
 }
 
 func usageTip(_ usage: Usage?, amount: String) -> String {

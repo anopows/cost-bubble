@@ -16,7 +16,7 @@ This installs the Cost Bubble app, its CodeBurn pricing reader and its login ite
 
 Prefer a globally installed command? Run `npm install --global cost-bubble`, then `cost-bubble install`.
 
-You can also install the pinned GitHub release with `npx --allow-git=root github:anopows/cost-bubble#v0.1.1 install`.
+You can also install the pinned GitHub release with `npx --allow-git=root github:anopows/cost-bubble#v0.1.2 install`.
 
 If you need the prerequisites, [install Node.js](https://nodejs.org/), then run `xcode-select --install` and let it finish. The installer builds and signs the app locally. To install from source, download and extract the [release archive](https://github.com/anopows/cost-bubble/releases), then run `./install.sh --with-codeburn` in the extracted folder.
 
@@ -38,7 +38,7 @@ launchctl kickstart -k "gui/$(id -u)/io.github.anopows.cost-bubble"
 | --- | --- |
 | Hover over the pill | The arrow marks your open chat. The list initially includes other chats active today among the 12 most recent. |
 | Click a chat title | Opens the chat in the same desktop app. Antigravity leaves the picker open if several titles match. |
-| Hover over the token bars | Shows the latest recorded request’s input tokens, including cached input, and the model when available. |
+| Hover over the token bars | Shows the latest request’s input tokens, including cached input. Bar fill shows the fraction of the reported context window used by those tokens. When the provider omits the limit, the bars stay gray and hover still shows the recorded count. |
 | Hover over a price | Compares the last five minutes and hour, shows the input/output share, and separates cache reads and writes. The lifetime row compares the latest, average and peak request or turn. Click to keep the breakdown open. |
 | Click the total | Switches between today and lifetime. The total covers listed chats with estimates. |
 | Drag the pill or use − / + | Moves or resizes it. Each app remembers its own position. |

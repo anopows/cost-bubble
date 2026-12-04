@@ -50,5 +50,18 @@ class CodexSessionTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in codex.chats(self.home)], [self.first])
         detail = codex.detail(self.home, self.first)
         self.assertEqual(detail["context"], 25)
+        with transcript.open("a") as stream:
+            for event in [
+                {"type":"event_msg","payload":{"type":"task_started","turn_id":"a","model_context_window":258400}},
+                {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":30000},
+                                                                       "model_context_window":258400}}},
+                {"type":"token_usage_record","payload":{"turn_id":"a","usage":{"input_tokens":40000}}},
+            ]:
+                print(json.dumps(event), file=stream)
+        detail = codex.detail(self.home, self.first)
+        self.assertEqual((detail["context"], detail["contextWindow"]), (40000, 258400))
+        with transcript.open("a") as stream:
+            print(json.dumps({"type":"token_usage_record","payload":{"turn_id":"b","usage":{"input_tokens":12}}}), file=stream)
+        self.assertNotIn("contextWindow", codex.detail(self.home, self.first))
         from usage_activity import codex_helpers
         self.assertEqual(codex_helpers(self.home)[self.first], [{"id": self.second, "reviewer": False}])
