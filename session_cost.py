@@ -11,6 +11,7 @@ import subprocess
 import sys
 import uuid
 
+import antigravity_context
 import codex_sessions
 from local_database import read_database
 import usage_activity
@@ -187,6 +188,15 @@ def agy_detail(session, cascades=None):
         result.update(context=token_sum(call, "inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"),
                       model=call.get("model"))
         window = call.get("contextWindow")
+        if not (type(window) is int and window > 0) and valid_id(session):
+            key = call.get("deduplicationKey")
+            prefix = "antigravity:" + session + ":"
+            if isinstance(key, str) and key.startswith(prefix):
+                paths = [HOME / ".gemini" / app / "conversations" / (session + ".db")
+                         for app in ("antigravity", "antigravity-cli", "antigravity-ide")]
+                matches = [path for path in paths if path.is_file()]
+                if len(matches) == 1:
+                    window = antigravity_context.request_window(matches[0], key[len(prefix):])
         if type(window) is int and window > 0:
             result["contextWindow"] = window
     return result

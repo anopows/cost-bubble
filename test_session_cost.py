@@ -145,6 +145,48 @@ class VisibleSession(unittest.TestCase):
         self.assertEqual(hud.agy_detail(self.route)["context"], 30)
         self.assertNotIn("context", hud.agy_detail(self.child))
 
+    def test_antigravity_window_matches_the_exact_generation(self):
+        folder = self.home / ".gemini/antigravity/conversations"
+        folder.mkdir(parents=True)
+        database = folder / (self.route + ".db")
+
+        def message(number, value):
+            # All length-delimited fields in this fixture are shorter than 128 bytes.
+            return bytes([number * 8 + 2, len(value)]) + value
+
+        def generation(response, limit, prompt=b""):
+            usage = message(11, response) if response else b"\x10\x64"
+            start = message(10, b"\x20" + limit)
+            return message(1, message(1, prompt) + message(4, usage) + message(9, start))
+
+        with sqlite3.connect(database) as conn:
+            conn.execute("create table gen_metadata(idx integer primary key, data blob)")
+            conn.executemany("insert into gen_metadata values(?,?)", [
+                (1, generation(b"first", b"\x80\xd0\x0f")),  # 256,000
+                (2, generation(b"second", b"\x80\xa0\x1f", b"first")),  # 512,000
+                (3, generation(b"", b"\x80\xa0\x1f")),
+                (4, b"\x0a\xffcorrupt-first"),
+            ])
+        call = dict(provider="antigravity", sessionId=self.route, timestamp="2026-12-04T11:00:00Z",
+                    inputTokens=40_000, model="same-model")
+        def detail(response, **extra):
+            record = dict(call, deduplicationKey="antigravity:" + self.route + ":" + response, **extra)
+            return hud.agy_detail(self.route, {self.route: {"calls": [record]}})
+
+        self.assertEqual(detail("first")["contextWindow"], 256_000)
+        self.assertEqual(detail("second")["contextWindow"], 512_000)
+        self.assertEqual(detail("3")["contextWindow"], 512_000)
+        self.assertNotIn("contextWindow", detail("2"))
+        self.assertEqual(detail("missing")["context"], 40_000)
+        self.assertNotIn("contextWindow", detail("missing"))
+        self.assertEqual(detail("first", contextWindow=128_000)["contextWindow"], 128_000)
+        cli = self.home / ".gemini/antigravity-cli/conversations"
+        cli.mkdir(parents=True)
+        database.rename(cli / database.name)
+        self.assertEqual(detail("first")["contextWindow"], 256_000)
+        database.touch()
+        self.assertNotIn("contextWindow", detail("first"))
+
     def test_measured_spend_uses_native_decay_and_keeps_event_units(self):
         events = [(1150, 2.0), (1000, 4.0)]
         result = hud.spend_stats(events, "requests", now=1150)

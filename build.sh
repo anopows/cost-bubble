@@ -8,6 +8,6 @@ target=${1:?Usage: ./build.sh /absolute/path/Cost Bubble.app}
 mkdir -p "$target/Contents/MacOS" "$target/Contents/Resources"
 xcrun swiftc -O -target "$(uname -m)-apple-macos14.0" Sources/*.swift -o "$target/Contents/MacOS/SessionHUD"
 install -m 644 Info.plist "$target/Contents/Info.plist"
-install -m 644 session_cost.py codex_sessions.py usage_activity.py reviewer_records.py local_database.py "$target/Contents/Resources/"
+install -m 644 antigravity_context.py session_cost.py codex_sessions.py usage_activity.py reviewer_records.py local_database.py "$target/Contents/Resources/"
 codesign --force --sign - "$target"
 codesign --verify --strict "$target"
