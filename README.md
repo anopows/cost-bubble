@@ -16,6 +16,8 @@ This installs the Cost Bubble app, its CodeBurn pricing reader and its login ite
 
 Prefer a globally installed command? Run `npm install --global cost-bubble`, then `cost-bubble install`.
 
+You can also install the pinned GitHub release with `npx --allow-git=root github:anopows/cost-bubble#v0.1.1 install`.
+
 If you need the prerequisites, [install Node.js](https://nodejs.org/), then run `xcode-select --install` and let it finish. The installer builds and signs the app locally. To install from source, download and extract the [release archive](https://github.com/anopows/cost-bubble/releases), then run `./install.sh --with-codeburn` in the extracted folder.
 
 ## Enable Accessibility
