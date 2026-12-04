@@ -6,15 +6,15 @@ See the estimated cost of the chat you have open in Codex, Claude Code or Antigr
 
 ## Install on macOS 14 or later
 
-With Node.js 22.15 or later and Apple’s Command Line Tools installed, run this in Terminal:
+With Node.js 22.15 or later and Apple’s Command Line Tools installed, run the [npm installer](https://www.npmjs.com/package/cost-bubble) in Terminal:
 
 ```sh
-npx --allow-git=root github:anopows/cost-bubble#v0.1.1 install
+npx cost-bubble@latest install
 ```
 
 This installs the Cost Bubble app, its CodeBurn pricing reader and its login item for your Mac account. Once it launches, enable **Cost Bubble** under **System Settings → Privacy & Security → Accessibility** and open a supported chat.
 
-Prefer a globally installed command? Run `npm install --global --allow-git=root github:anopows/cost-bubble#v0.1.1`, then `cost-bubble install`.
+Prefer a globally installed command? Run `npm install --global cost-bubble`, then `cost-bubble install`.
 
 If you need the prerequisites, [install Node.js](https://nodejs.org/), then run `xcode-select --install` and let it finish. The installer builds and signs the app locally. To install from source, download and extract the [release archive](https://github.com/anopows/cost-bubble/releases), then run `./install.sh --with-codeburn` in the extracted folder.
 
