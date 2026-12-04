@@ -14,6 +14,11 @@ struct Usage: Decodable {
     let outputTokens: Int?
     let cacheReadTokens: Int?
     var cacheWriteTokens: Int? = nil
+    var partialCost: Bool? = nil
+
+    var displayCost: String {
+        (partialCost == true && cost != nil ? "≥" : "") + formattedCost(cost, pending: false)
+    }
 
     func including(_ children: [Usage]) -> Usage {
         guard !children.isEmpty else { return self }
@@ -21,9 +26,13 @@ struct Usage: Decodable {
             guard let parent = self[keyPath: field] else { return nil }
             return children.compactMap { $0[keyPath: field] }.reduce(parent, +)
         }
-        return Usage(cost: total(\.cost), ended: ended, calls: total(\.calls), inputTokens: total(\.inputTokens),
+        let known = ([self] + children).compactMap(\.cost)
+        let partial = known.count < children.count + 1
+        let sum = known.reduce(0, +)
+        let estimated = known.isEmpty || (partial && sum == 0) ? nil : sum
+        return Usage(cost: estimated, ended: ended, calls: total(\.calls), inputTokens: total(\.inputTokens),
                      outputTokens: total(\.outputTokens), cacheReadTokens: total(\.cacheReadTokens),
-                     cacheWriteTokens: total(\.cacheWriteTokens))
+                     cacheWriteTokens: total(\.cacheWriteTokens), partialCost: partial)
     }
 }
 

@@ -89,9 +89,9 @@ def picker_title(session):
     return row[0] if row else None
 
 
-def recent_sessions(provider, route, limit=12):
+def recent_sessions(provider, route, limit=12, extra_ids=()):
     if provider == "codex":
-        return codex_sessions.chats(codex_sessions.codex_home(), limit=limit)
+        return codex_sessions.chats(codex_sessions.codex_home(), limit=limit, extra_ids=extra_ids)
     if provider == "antigravity":
         db = HOME / ".gemini/antigravity/conversation_summaries.db"
         with read_database(db) as conn:
@@ -101,9 +101,9 @@ def recent_sessions(provider, route, limit=12):
                   AND coalesce(source, '') != 'CORTEX_TRAJECTORY_SOURCE_CLI'
                   AND coalesce(killed, 0) = 0
                 ORDER BY julianday(last_modified_time) DESC, conversation_id LIMIT ?
-            """, (limit,)).fetchall()
+            """, (-1 if extra_ids else limit,)).fetchall()
         return [{"id": session, "title": title or "Antigravity session", "updated": stamp or 0}
-                for session, title, stamp in rows]
+                for i, (session, title, stamp) in enumerate(rows) if i < limit or session in extra_ids]
     if provider != "claude":
         return []
     current = claude_record(route)
@@ -125,7 +125,7 @@ def recent_sessions(provider, route, limit=12):
             continue
     ordered = sorted(sessions.keys() - duplicates, key=lambda key: (-sessions[key][0], key))
     return [{"id": key, "title": sessions[key][1], "updated": sessions[key][0] / 1000,
-             "route": sessions[key][2]} for key in ordered[:limit]]
+             "route": sessions[key][2]} for i, key in enumerate(ordered) if i < limit or key in extra_ids]
 
 
 def token_sum(usage, first, *cached):
@@ -231,26 +231,40 @@ def session_spend(provider, session):
     # CodeBurn steps are offsets in milliseconds from the start of the turn.
     # Only model steps carry request prices. Adding the turn total again would double-count.
     requests = []
-    for turn in report.get("turns", []):
-        start = usage_activity.event_time(turn.get("ts"))
-        if start is None:
-            continue
-        for step in turn.get("steps", []):
+    helpers = {}
+
+    def model_steps(base, steps):
+        if base is None:
+            return
+        for step in steps:
             offset, cost = step.get("end"), step.get("cost")
             if step.get("kind") == "model" and usage_activity.amount(offset) and usage_activity.amount(cost):
-                requests.append((start + offset / 1000, cost))
-    result.update(usage_activity.rollup(requests, datetime.now().timestamp()))
-    helpers = {}
+                requests.append((base + offset / 1000, cost))
+
     for turn in report.get("turns", []):
+        model_steps(usage_activity.event_time(turn.get("ts")), turn.get("steps", []))
         for entry in turn.get("helpers", []):
             key = entry.get("id")
-            if not key:
+            if not key or key in helpers:
                 continue
             item = usage_activity.helper(key, entry.get("agentType"), entry.get("model"))
             for field in ("cost", "calls"):
                 if usage_activity.amount(entry.get(field)):
                     item[field] = entry[field]
             helpers[key] = item
+            steps = entry.get("steps") or []
+            model = next((s for s in steps if s.get("kind") == "model"), {})
+            base = usage_activity.event_time(entry.get("delegatedAt"))
+            first = usage_activity.event_time(entry.get("firstCallAt"))
+            if base is None and first is not None and usage_activity.amount(model.get("start")):
+                base = first - model["start"] / 1000
+            model_steps(base, steps)
+            # A single priced request still has an exact timestamp when step details are omitted.
+            if not steps and entry.get("calls") == 1:
+                event = cost_event(entry.get("lastCallAt"), item.get("cost"))
+                if event is not None:
+                    requests.append(event)
+    result.update(usage_activity.rollup(requests, datetime.now().timestamp()))
     if helpers:
         result["helpers"] = list(helpers.values())
     helper_cost = report.get("helperCost")
@@ -262,7 +276,7 @@ def session_spend(provider, session):
 def codeburn_json(arguments):
     binary = os.environ.get("CODEBURN_BIN") or shutil.which("codeburn") or next((str(p) for p in (Path("/opt/homebrew/bin/codeburn"), Path("/usr/local/bin/codeburn")) if p.is_file()), None)
     if not binary:
-        return {}
+        raise FileNotFoundError("CodeBurn is unavailable")
     env = dict(os.environ)
     env["PATH"] = os.pathsep.join(dict.fromkeys([*os.get_exec_path(env), str(Path(binary).parent)]))
     run = subprocess.run([binary] + arguments,
@@ -272,6 +286,8 @@ def codeburn_json(arguments):
 
 def session_report(provider, period="lifetime"):
     rows = codeburn_json(["sessions", "--provider", provider, "--period", period, "--format", "json"])
+    if not isinstance(rows, list):
+        raise ValueError("Unexpected CodeBurn session report")
     report = {}
     duplicates = set()
     for row in rows:
@@ -282,8 +298,9 @@ def session_report(provider, period="lifetime"):
             duplicates.add(session)
             continue
         cost = row.get("cost")
+        priced = usage_activity.amount(cost) and (cost > 0 or bool(row.get("costBasis")))
         report[session] = {
-            "cost": cost if type(cost) in (float, int) and math.isfinite(cost) and cost > 0 else None,
+            "cost": cost if priced else None,
             **{k: row[k] for k in ("calls", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens")
                if type(row.get(k)) is int and row[k] >= 0},
         }
@@ -300,8 +317,8 @@ def read_cost(provider, session):
 
 
 def main():
-    if sys.argv[1:2] == ["--overview"] and len(sys.argv) == 3:
-        return usage_activity.overview(sys.argv[2], HOME)
+    if sys.argv[1:2] in (["--overview"], ["--helpers"]) and len(sys.argv) == 3:
+        return usage_activity.overview(sys.argv[2], HOME, metadata_only=sys.argv[1] == "--helpers")
     if sys.argv[1:] == ["--check-bundle"]:
         return {"reader": True}
     if sys.argv[1:2] in (["--report"], ["--today"]) and sys.argv[2:] in (["claude"], ["antigravity"], ["codex"]):
@@ -321,9 +338,10 @@ def main():
             if provider == "antigravity":
                 return agy_detail(session)
         return {}
-    if sys.argv[1:2] == ["--list"] and len(sys.argv) == 4:
-        provider, route = sys.argv[2:]
-        return recent_sessions(provider, route) if (provider == "codex" and route == "current") or valid_id(route) else []
+    if sys.argv[1:2] == ["--list"] and len(sys.argv) >= 4:
+        provider, route = sys.argv[2:4]
+        extra_ids = {key for key in sys.argv[4:] if valid_id(key)}
+        return recent_sessions(provider, route, extra_ids=extra_ids) if (provider == "codex" and route == "current") or valid_id(route) else []
     provider, route = sys.argv[1:3]
     if provider == "codex":
         home = codex_sessions.codex_home()
@@ -354,4 +372,4 @@ if __name__ == "__main__":
     try:
         print(json.dumps(main(), allow_nan=False))
     except (ValueError, OSError, TypeError, KeyError, sqlite3.Error, subprocess.SubprocessError):
-        print("{}")
+        sys.exit(1)

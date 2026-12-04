@@ -23,6 +23,9 @@ jobs:
           bash -n install.sh
           ./build.sh "$RUNNER_TEMP/Cost Bubble.app"
           "$RUNNER_TEMP/Cost Bubble.app/Contents/MacOS/SessionHUD" --check-bundle
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
       - name: Exercise the per-user installer
         run: |
           if ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; then

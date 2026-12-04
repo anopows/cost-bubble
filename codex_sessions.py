@@ -74,7 +74,7 @@ def connect(home):
     return sqlite3.connect(databases[0][1].as_uri() + "?mode=ro", uri=True, timeout=0.4)
 
 
-def chats(home, session=None, limit=12):
+def chats(home, session=None, limit=12, extra_ids=()):
     with closing(connect(home)) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(threads)")}
         title = "coalesce(nullif(name,''),title)" if "name" in columns else "title"
@@ -96,8 +96,9 @@ def chats(home, session=None, limit=12):
             filters.append("id=?")
             args.append(session)
         rows = conn.execute(f"SELECT id,{title},{updated} FROM threads WHERE " + " AND ".join(filters)
-                            + f" ORDER BY {updated} DESC,id LIMIT ?", [*args, limit])
-        return [{"id": key, "title": label or "Codex chat", "updated": stamp} for key, label, stamp in rows]
+                            + f" ORDER BY {updated} DESC,id LIMIT ?", [*args, -1 if extra_ids else limit])
+        return [{"id": key, "title": label or "Codex chat", "updated": stamp} for i, (key, label, stamp) in enumerate(rows)
+                if i < limit or key in extra_ids]
 
 
 def detail(home, session):

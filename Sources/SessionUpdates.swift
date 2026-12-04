@@ -37,7 +37,7 @@ extension Controller {
                     self.panel.orderOut(nil)
                     return
                 }
-                if self.scope != id && provider == "codex" {
+                if self.scope != id {
                     self.navigationTicket += 1
                     self.lockedDetail = nil
                     self.nextList = .distantPast
@@ -52,28 +52,47 @@ extension Controller {
     }
 
     func inclusiveReport(_ raw: [String: Usage], provider: String) -> [String: Usage] {
-        // Claude's explanation includes helper calls. The other providers export separate session rows.
+        // Codex and Antigravity expose independent child-session report rows; Claude uses its own catalog.
         guard provider != "claude", let sessions = activity[provider] else { return raw }
         var result = raw
         for (parent, detail) in sessions {
-            guard let own = raw[parent], let helpers = detail.helpers, !helpers.isEmpty else { continue }
-            result[parent] = own.including(helpers.compactMap { raw[$0.id] })
+            let children = (detail.helpers ?? []).compactMap { raw[$0.id] }
+            guard !children.isEmpty else { continue }
+            let own = raw[parent] ?? Usage(cost: nil, ended: nil, calls: nil, inputTokens: nil,
+                                           outputTokens: nil, cacheReadTokens: nil)
+            result[parent] = own.including(children)
         }
         return result
+    }
+
+    func applyReports(_ provider: String, lifetime: [String: Usage]?, today: [String: Usage]?,
+                      overview: [String: SpendDetail]?) {
+        if let overview { activity[provider] = overview }
+        if let lifetime {
+            reports[provider] = inclusiveReport(lifetime, provider: provider)
+        } else if reports[provider] == nil { reports[provider] = [:] }
+        if let today {
+            dailyReports[provider] = inclusiveReport(today, provider: provider)
+        } else if !Calendar.current.isDateInToday(reportTime[provider] ?? .distantPast) {
+            dailyReports[provider] = [:]
+        }
     }
 
     func updateReport(_ provider: String) {
         guard !reportPending.contains(provider),
               Date().timeIntervalSince(reportTime[provider] ?? .distantPast) >= 20 else { return }
         reportPending.insert(provider)
+        let needsInitialHelpers = activity[provider] == nil
         DispatchQueue.global(qos: .utility).async {
             let report: [String: Usage]? = readSnapshot(["--report", provider])
-            let overview: [String: SpendDetail]? = readSnapshot(["--overview", provider])
+            var overview: [String: SpendDetail]? = readSnapshot(["--overview", provider])
+            if overview == nil && needsInitialHelpers {
+                overview = readSnapshot(["--helpers", provider])
+            }
+            let snapshot = overview
             let daily: [String: Usage]? = readSnapshot(["--today", provider])
             DispatchQueue.main.async {
-                self.activity[provider] = overview ?? [:]
-                self.reports[provider] = self.inclusiveReport(report ?? [:], provider: provider)
-                self.dailyReports[provider] = self.inclusiveReport(daily ?? [:], provider: provider)
+                self.applyReports(provider, lifetime: report, today: daily, overview: snapshot)
                 self.reportPending.remove(provider)
                 self.reportTime[provider] = Date()
                 if self.activeProvider == provider { self.updateHover() }
@@ -91,7 +110,7 @@ extension Controller {
         DispatchQueue.global(qos: .utility).async {
             let value: SpendDetail? = readSnapshot(["--spend", provider, chat.id])
             DispatchQueue.main.async {
-                self.spending[key] = (Date(), value)
+                self.spending[key] = (Date(), value ?? cached?.value)
                 self.spendInFlight = false
                 self.updateHover()
             }
@@ -107,7 +126,7 @@ extension Controller {
                 let value: TokenDetail? = readSnapshot(["--detail", provider, chat.id])
                 DispatchQueue.main.async {
                     self.detailPending.remove(key)
-                    self.tokenDetails[key] = (Date(), value)
+                    self.tokenDetails[key] = (Date(), value ?? self.tokenDetails[key]?.detail)
                     self.updateHover()
                 }
             }
@@ -130,9 +149,20 @@ extension Controller {
         let generation = revision
         guard Date() >= nextList, pendingList != generation,
               let route = active?.components(separatedBy: "/").last else { return }
+        let now = Date().timeIntervalSince1970
+        let activeIDs: [String]
+        if provider == "claude" {
+            activeIDs = (reports[provider] ?? [:]).compactMap { id, usage in
+                (usage.ended ?? 0) >= now - 3600 ? id : nil
+            }
+        } else {
+            activeIDs = (activity[provider] ?? [:]).compactMap { id, usage in
+                usage.recentCost(seconds: 300, now: now) > 0 ? id : nil
+            }
+        }
         pendingList = generation
         DispatchQueue.global(qos: .userInitiated).async {
-            let chats: [RecentChat]? = readSnapshot(["--list", provider, route])
+            let chats: [RecentChat]? = readSnapshot(["--list", provider, route] + activeIDs)
             DispatchQueue.main.async {
                 guard self.revision == generation else { return }
                 self.pendingList = nil

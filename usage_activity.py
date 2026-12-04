@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sqlite3
 import time
 
@@ -79,18 +80,23 @@ def agy_helpers(db):
 
 def claude_helpers(projects):
     groups = defaultdict(list)
-    for transcript in projects.glob("*/*/subagents/agent-*.jsonl"):
-        try:
-            meta = json.loads(transcript.with_suffix(".meta.json").read_bytes())
-        except (OSError, ValueError):
-            meta = {}
-        groups[transcript.parent.parent.name].append(helper(transcript.stem[6:], meta.get("agentType")))
+    for folder in projects.glob("*/*/subagents"):
+        session = folder.parent.name
+        for transcript in folder.rglob("agent-*.jsonl"):
+            try:
+                meta = json.loads(transcript.with_suffix(".meta.json").read_bytes())
+            except (OSError, ValueError):
+                meta = {}
+            # CodeBurn identifies a helper by the complete transcript stem.
+            groups[session].append(helper(transcript.stem, meta.get("agentType")))
     return groups
 
 
 def event_time(stamp):
     if isinstance(stamp, str):
         try:
+            # Python 3.9 accepts three or six fractional digits; providers also emit nanoseconds.
+            stamp = re.sub(r"\.(\d+)", lambda m: "." + m[1][:6].ljust(6, "0"), stamp, count=1)
             return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
         except (ValueError, OverflowError):
             pass
@@ -104,12 +110,9 @@ def amount(value):
 def priced_calls(provider, cache):
     filename, version, section = {"codex": ("codex-results.v25.json", 25, "files"),
                                   "antigravity": ("antigravity-results.v11.json", 11, "cascades")}[provider]
-    try:
-        data = json.loads((cache / filename).read_bytes())
-    except (OSError, ValueError):
-        return
+    data = json.loads((cache / filename).read_bytes())
     if data.get("version") != version:
-        return
+        raise ValueError("Unsupported CodeBurn usage cache")
     seen = set()
     for key, group in data.get(section, {}).items():
         for call in group.get("calls", []):
@@ -144,7 +147,7 @@ def descendants(groups, root):
     return sorted(result, key=lambda item: item["id"])
 
 
-def overview(provider, home, now=None):
+def overview(provider, home, now=None, metadata_only=False):
     cache = Path(os.environ.get("CODEBURN_CACHE_DIR") or home / ".cache/codeburn")
     if provider == "codex":
         groups = codex_helpers(codex_sessions.codex_home())
@@ -155,6 +158,8 @@ def overview(provider, home, now=None):
         return {key: {"helpers": items} for key, items in claude_helpers(projects).items()}
     else:
         return {}
+    if metadata_only:
+        return {key: {"helpers": descendants(groups, key)} for key in groups}
     events = defaultdict(list)
     counts = defaultdict(int)
     for session, call in priced_calls(provider, cache):

@@ -55,16 +55,17 @@ enum SessionPresentation {
         return byID.values.sorted { $0.id < $1.id }
     }
 
-    static func helperNotes(_ all: [SessionHelper]) -> [String] {
+    static func helperRows(_ all: [SessionHelper]) -> [BreakdownMetric] {
         [false, true].compactMap { reviewer in
             let group = all.filter { $0.reviewer == reviewer }
             guard !group.isEmpty else { return nil }
-            var parts = [reviewer ? "Auto-review" : "Subagents", String(group.count)]
+            let label = (reviewer ? "Auto-review" : "Subagents") + " ×" + String(group.count)
+            var parts: [String] = []
             let calls = group.compactMap { $0.calls }
             if calls.count == group.count { parts.append("\(calls.reduce(0,+)) calls") }
             let costs = group.compactMap { $0.cost }
             parts.append(formattedCost(costs.count == group.count ? costs.reduce(0,+) : nil, pending: false))
-            return parts.joined(separator: " · ")
+            return BreakdownMetric(label, parts.joined(separator: " · "))
         }
     }
 }

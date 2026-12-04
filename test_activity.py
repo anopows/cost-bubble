@@ -81,3 +81,31 @@ class ActivityTests(unittest.TestCase):
             self.assertEqual(before["r"]["parent"],"p")
             path.rename(root/"rotated")
             self.assertEqual(reviewer_records.review_index({"r":str(path)},cache), before)
+
+    def test_claude_helper_metadata_and_explanation_join_on_physical_id(self):
+        from datetime import datetime
+        with tempfile.TemporaryDirectory() as tmp:
+            projects = Path(tmp)
+            folder = projects / "folder" / "session" / "subagents" / "nested"
+            folder.mkdir(parents=True)
+            transcript = folder / "agent-123.jsonl"
+            transcript.touch()
+            transcript.with_suffix(".meta.json").write_text(json.dumps({"agentType": "auto-reviewer"}))
+            meta, = activity.claude_helpers(projects)["session"]
+            self.assertEqual(meta, {"id": "agent-123", "reviewer": True})
+            now = datetime.now().timestamp()
+            stamp = datetime.fromtimestamp(now - 11).isoformat()
+            item = {"id": "agent-123", "agentType": "auto-reviewer", "firstCallAt": stamp,
+                    "cost": 0.42, "calls": 1, "steps": [{"kind": "model", "start": 0, "end": 1000, "cost": 0.42}]}
+            report = {"sessionId": "session", "turns": [{"helpers": [item, item], "steps": []}]}
+            with patch("session_cost.codeburn_json", return_value=report):
+                result = session_cost.session_spend("claude", "session")
+            measured, = result["helpers"]
+            self.assertEqual(measured["id"], meta["id"])
+            self.assertTrue(measured["reviewer"])
+            self.assertEqual(len(result["recent"]), 1)
+            self.assertEqual(result["recent"][0][1], 0.42)
+
+    def test_nanosecond_provider_timestamp(self):
+        self.assertEqual(activity.event_time("2026-12-04T17:00:00.123456789Z"),
+                         activity.event_time("2026-12-04T17:00:00.123456Z"))

@@ -19,7 +19,7 @@ let metadata = [SessionHelper(id: "guardian", reviewer: true), SessionHelper(id:
 let usage = [SessionHelper(id: "guardian", reviewer: false, cost: 0, calls: 5)]
 let combined = SessionPresentation.helpers(metadata, usage)
 precondition(combined.filter { !$0.reviewer }.map(\.id) == ["worker"])
-precondition(SessionPresentation.helperNotes(combined) == ["Subagents · 1 · —", "Auto-review · 1 · 5 calls · $0.00"])
+precondition(SessionPresentation.helperRows(combined) == [.init("Subagents ×1", "—"), .init("Auto-review ×1", "5 calls · $0.00")])
 print("Shared compact rows, expiry, helper dots and cost expansion passed.")
 
 import AppKit
@@ -64,9 +64,38 @@ for provider in ["codex","antigravity","claude"] {
     hud.lockedDetail = RowTarget(part: .price, revision: hud.revision, chat: open)
     hud.updateHover()
     precondition(hud.detailPanel.isVisible && hud.rowChats.first?.id == open.id)
-    precondition(hud.detailSpend.stringValue.contains("Auto-review · 1 · 3 calls · $0.00"))
+    precondition(hud.breakdown.content?.helpers.contains(.init("Auto-review ×1", "3 calls · $0.00")) == true)
     precondition(hud.inlineTokens(nil, helpers: hud.helpers(provider, open.id), loading: false) == "— · 1 sub")
     hud.detailPanel.orderOut(nil)
     hud.panel.orderOut(nil)
     print(provider + " compact and expanded AppKit views passed")
+}
+
+let valid = Usage(cost: 1.25, ended: nil, calls: 1, inputTokens: 10, outputTokens: 1, cacheReadTokens: nil)
+let unpriced = Usage(cost: nil, ended: nil, calls: 1, inputTokens: nil, outputTokens: nil, cacheReadTokens: nil)
+precondition(unpriced.including([valid]).displayCost == "≥$1.25")
+hud.reports["claude"] = ["paid":valid]
+hud.dailyReports["claude"] = ["paid":valid]
+hud.reportTime["claude"] = Date()
+hud.applyReports("claude", lifetime: nil, today: nil, overview: nil)
+precondition(hud.reports["claude"]?["paid"]?.cost == 1.25 && hud.dailyReports["claude"]?["paid"]?.cost == 1.25)
+hud.applyReports("claude", lifetime: [:], today: [:], overview: [:])
+precondition(hud.reports["claude"]?.isEmpty == true)
+
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--preview" {
+    let view = hud.breakdown
+    let sample = Usage(cost: 8.46, ended: now, calls: 102, inputTokens: 1_072_018, outputTokens: 138_808,
+                       cacheReadTokens: 2_110_903, cacheWriteTokens: 0)
+    let spend = try decode("""
+      {"recent":[[\(now-45),0.17],[\(now-901),2.03]],"unit":"requests","average":0.083,"peak":1,"last":0.17}
+      """)
+    let model = CostBreakdown.estimate(amount: "$8.46", today: false, counterpart: "$8.46", stats: sample,
+                    model: "gemini-4-neon", spend: spend, helpers: combined, now: now)
+    let height = view.show(model, width: 336, zoom: 1)
+    hud.detailPanel.setContentSize(NSSize(width: 336, height: height))
+    hud.detailPanel.contentView!.layoutSubtreeIfNeeded()
+    let panelView = hud.detailPanel.contentView!
+    guard let rep = panelView.bitmapImageRepForCachingDisplay(in: panelView.bounds) else { fatalError("No bitmap") }
+    panelView.cacheDisplay(in: panelView.bounds, to: rep)
+    try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
 }

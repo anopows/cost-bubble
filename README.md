@@ -1,6 +1,6 @@
 # Cost Bubble
 
-See the estimated cost of the chat you have open in Codex, Claude Code or Antigravity on macOS. One native floating pill sits beside the active app’s sidebar. The arrow marks the open chat. Up to two other recent chats appear beneath it when they have a positive recorded cost in the last five minutes, largest recent spend first. Each row shows its selected-period estimate. Hover to see recent chats, or click a title to switch to it.
+See the estimated cost of the chat you have open in Codex, Claude Code or Antigravity on macOS. One native floating pill sits beside the active app’s sidebar. The arrow marks the open chat. Up to two other recent chats appear beneath it when they have a positive recorded cost in the last five minutes, largest recent spend first. Each row shows its selected-period estimate. Claude Code uses the current signed-in desktop catalog, which can include chats from different working directories. Hover to see recent chats, or click a title to switch to it.
 
 ![Current chat and another chat with recent spend](docs/compact.png)
 
@@ -39,7 +39,7 @@ launchctl kickstart -k "gui/$(id -u)/io.github.anopows.cost-bubble"
 | Hover over the pill | The arrow marks your open chat. The list initially includes other chats active today among the 12 most recent. |
 | Click a chat title | Opens the chat in the same desktop app. Antigravity leaves the picker open if several titles match. |
 | Hover over the token bars | Shows the latest recorded request’s input tokens, including cached input, and the model when available. |
-| Hover over a price | Shows available token counts, cache usage and calls. Click to keep the detail open. |
+| Hover over a price | Compares the last five minutes and hour, shows the input/output share, and separates cache reads and writes. The lifetime row compares the latest, average and peak request or turn. Click to keep the breakdown open. |
 | Click the total | Switches between today and lifetime. The total covers listed chats with estimates. |
 | Drag the pill or use − / + | Moves or resizes it. Each app remembers its own position. |
 
@@ -47,11 +47,13 @@ launchctl kickstart -k "gui/$(id -u)/io.github.anopows.cost-bubble"
 
 ## How estimates work
 
-Cost Bubble matches the selected chat to local session metadata and looks up that session’s estimate in [CodeBurn](https://github.com/getagentseal/codeburn). A dash means pricing is unavailable. Subscription invoices and API bills can differ from the estimate. The cost expansion shows recorded spend in the last five minutes and hour. A session’s average, peak and latest amounts use Claude turns or individual Codex and Antigravity requests. Purple dots represent ordinary subagents (up to four dots). Automatic reviewers appear only in the cost expansion. Their usage contributes to the estimate where the provider prices it. A dash beside a group means some of its pricing is unavailable. The HUD classifies helpers by recorded role or model; a chat title never establishes a reviewer role.
+Cost Bubble matches the selected chat to local session metadata and looks up that session’s estimate in [CodeBurn](https://github.com/getagentseal/codeburn). A dash means pricing is unavailable. A ≥ amount is the priced portion of a session with incomplete cost data. When a refresh fails, the HUD keeps its last successful reading and continues to age recent spend out of the five-minute window. Subscription invoices and API bills can differ from the estimate. The cost expansion shows recorded spend in the last five minutes and hour. A session’s average, peak and latest amounts use Claude turns or individual Codex and Antigravity requests. Purple dots represent ordinary subagents (up to four dots). Automatic reviewers appear only in the cost expansion. Their usage contributes to the estimate where the provider prices it. A dash beside a group means some of its pricing is unavailable. The HUD identifies automatic reviewers from recorded roles and models. If a provider omits request-level prices or timestamps, that usage cannot qualify a chat for a recent-spend row.
 
 The Swift app uses the same rows, gestures, sorting and cost expansion across all three apps. Local readers normalize desktop records and transcripts. Codex reviewer metadata is cached by file identity so older compressed rollouts are read only when they change. The installer preserves custom `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `CODEBURN_CACHE_DIR` paths set in your shell. Desktop updates that change local storage or sidebar navigation can affect detection.
 
 ## Update or remove
+
+If you previously used Desktop Session HUD, install Cost Bubble and grant it Accessibility. Once you see the new pill, unload the earlier login agent with `launchctl bootout "gui/$(id -u)/local.costhud.desktop"`. Move the earlier agent plist out of `~/Library/LaunchAgents/` to prevent a second pill at the next login. You can keep the earlier app as a backup. The new app has its own saved positions and zoom setting.
 
 To update, run the new release’s installer. To stop the helper for this login, use its menu bar **Quit** command. To remove it, unload the login agent with the following command, then use Finder’s **Go → Go to Folder…** to locate and move both listed items to the Trash.
 

@@ -7,9 +7,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     let dragSurface = DragSurface()
     let header = NSView(), controls = NSView(), headerText = NSTextField(labelWithString: "")
     let detailPanel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-    let detailUsage = NSTextField(labelWithString: ""), detailCalls = NSTextField(labelWithString: "")
-    let detailTokens = NSTextField(labelWithString: ""), detailSpend = NSTextField(wrappingLabelWithString: "")
-    let tokenTrack = NSView(), inputFill = NSView()
+    let breakdown = BreakdownView()
     var lines: [ChatLine] = []
     var currentTitle = ""
     var rowChats: [RecentChat] = []
@@ -106,17 +104,11 @@ final class Controller: NSObject, NSApplicationDelegate {
         detail.layer?.cornerRadius = 8
         detail.layer?.masksToBounds = true
         detailPanel.contentView = detail
-        detailUsage.textColor = .white
-        detailTokens.textColor = .white
-        detailSpend.textColor = NSColor.white.withAlphaComponent(0.85)
-        detailCalls.textColor = .systemMint
-        detailCalls.alignment = .right
-        for view in [detailUsage, detailCalls, detailTokens, detailSpend, tokenTrack] { detail.addSubview(view) }
-        tokenTrack.wantsLayer = true
-        tokenTrack.layer?.backgroundColor = NSColor.systemPurple.cgColor
-        inputFill.wantsLayer = true
-        inputFill.layer?.backgroundColor = NSColor.systemCyan.cgColor
-        tokenTrack.addSubview(inputFill)
+        detail.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        detail.layer?.borderWidth = 1
+        breakdown.wantsLayer = true
+        breakdown.layer?.backgroundColor = NSColor(srgbRed: 0.065, green: 0.069, blue: 0.080, alpha: 0.92).cgColor
+        detail.addSubview(breakdown)
         configureHeader()
         header.isHidden = true
         bg.addSubview(header)
@@ -149,16 +141,6 @@ final class Controller: NSObject, NSApplicationDelegate {
         let now = Date().timeIntervalSince1970
         let candidates = recentChats.filter { $0.id != scope }
         var others = candidates
-        if provider == "claude" {
-            let candidates = ([selected] + others).filter {
-                max($0.updated ?? 0, prices?[$0.id]?.ended ?? 0) >= now - 3600
-            }
-            let oldest = candidates.min {
-                (spending[provider + "/" + $0.id]?.time ?? .distantPast) <
-                (spending[provider + "/" + $1.id]?.time ?? .distantPast)
-            }
-            if let oldest { _ = requestSpend(provider, chat: oldest) }
-        }
         func metrics(_ id: String) -> SpendDetail? {
             spending[provider + "/" + id]?.value ?? activity[provider]?[id]
         }
@@ -186,9 +168,14 @@ final class Controller: NSObject, NSApplicationDelegate {
         let capacity = max(1, Int((visible.height - 32*z)/rowH))
         let compact = SessionPresentation.compact(others, now: now, metrics: metrics)
         let chats = [selected] + (expanded ? Array(others.prefix(min(capacity-1,11))) : Array(compact.prefix(capacity-1)))
+        if let lockedDetail, !chats.contains(where: { $0.id == lockedDetail.chat.id }) {
+            self.lockedDetail = nil
+            updateHover()
+            return
+        }
         let rows = chats.map { chat -> DisplayRow in
             let stats = displayedPrices?[chat.id]
-            let amount = formattedCost(stats?.cost, pending: displayedPrices == nil)
+            let amount = stats?.displayCost ?? formattedCost(nil, pending: displayedPrices == nil)
             let age = chat.updated.map { max(0, Date().timeIntervalSince1970 - $0) }
             let strength = age.map { secs in [300.0, 900, 3600, 86400].filter { secs < $0 }.count } ?? 0
             let activity = age.map { "Last active " + RelativeDateTimeFormatter().localizedString(fromTimeInterval: -$0) } ?? "Activity time unavailable"
@@ -207,7 +194,8 @@ final class Controller: NSObject, NSApplicationDelegate {
                 guard let report else { return "…" }
                 let values = chats.compactMap { report[$0.id]?.cost }
                 guard !values.isEmpty else { return "—" }
-                return formattedCost(values.reduce(0,+), pending: false)
+                let partial = chats.contains { report[$0.id]?.partialCost == true }
+                return (partial ? "≥" : "") + formattedCost(values.reduce(0,+), pending: false)
             }
             let today = total(daily)
             let totals = today + " / " + total(prices)
@@ -253,6 +241,16 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         rowChats = chats
         updateCostDetail(chats, provider: provider, expanded: expanded)
+        if provider == "claude" {
+            let candidates = ([selected] + others).filter {
+                max($0.updated ?? 0, prices?[$0.id]?.ended ?? 0) >= now - 3600
+            }
+            let oldest = candidates.min {
+                (spending[provider + "/" + $0.id]?.time ?? .distantPast) <
+                (spending[provider + "/" + $1.id]?.time ?? .distantPast)
+            }
+            if let oldest { _ = requestSpend(provider, chat: oldest) }
+        }
     }
 
     func updateCostDetail(_ chats: [RecentChat], provider: String, expanded: Bool) {
@@ -284,70 +282,26 @@ final class Controller: NSObject, NSApplicationDelegate {
             let inline = inlineTokens(detail, helpers: helpers(provider, chat.id), loading: detailPending.contains(provider + "/" + chat.id))
             if line.tokenLabel.stringValue != inline { line.tokenLabel.stringValue = inline; line.needsLayout = true }
         }
-        let spend = provider == "claude" && index != hovered ? requestSpend(provider, chat: chat) : activity[provider]?[chat.id]
-        let z = zoom, width = panel.frame.width
-        var notes: [String] = []
-        if index != hovered {
-            let today = formattedCost(dailyReports[provider]?[chat.id]?.cost, pending: dailyReports[provider] == nil)
-            let overall = formattedCost(reports[provider]?[chat.id]?.cost, pending: reports[provider] == nil)
-            notes.append("Today " + today + "   ·   Overall " + overall)
-            if let model = detail?.model, !model.isEmpty { notes.append(model) }
-            if let avg = spend?.average, let peak = spend?.peak, let last = spend?.last, let unit = spend?.unit {
-                notes.append("Lifetime " + unit + " · avg " + formattedCost(avg, pending: false) +
-                             " · peak " + formattedCost(peak, pending: false) + " · last " + formattedCost(last, pending: false))
-            }
-            if let cached = stats?.cacheReadTokens, let written = stats?.cacheWriteTokens {
-                notes.append("Cache · " + cached.formatted() + " read · " + written.formatted() + " written")
-            }
-            if let spend, spend.recent != nil {
-                let now = Date().timeIntervalSince1970
-                let five = formattedCost(spend.recentCost(seconds: 300, now: now), pending: false)
-                let hour = formattedCost(spend.recentCost(seconds: 3600, now: now), pending: false)
-                notes.append("Last 5m / 1h   " + five + " / " + hour)
-            }
-            notes += SessionPresentation.helperNotes(helpers(provider, chat.id))
-
-        }
-        let extra = CGFloat(notes.count)*18*z
-        let h = 66*z + extra
-        let content = detailPanel.contentView!
-        let inset = 12*z
-        let maxWidth = max(1, width-2*inset)
-        let fraction: CGFloat
-        if let input = stats?.inputTokens, let output = stats?.outputTokens, input > 0 || output > 0 {
-            fraction = CGFloat(input)/(CGFloat(input)+CGFloat(output))
-            detailTokens.stringValue = "● In  " + input.formatted() + "      ● Out  " + output.formatted()
-        } else {
-            fraction = 0
-            detailTokens.stringValue = "Token counts unavailable"
-        }
+        let content: CostBreakdown
         if index == hovered {
-            detailUsage.stringValue = detail?.context.map { $0.formatted() + " input tokens" } ?? "Latest input unavailable"
-            detailCalls.stringValue = "Latest request"
-            detailTokens.stringValue = detail?.model ?? "Model unavailable"
+            content = CostBreakdown(title: "Latest request input", total: detail?.context?.formatted() ?? "—",
+                                    model: detail?.model)
         } else {
-            detailUsage.stringValue = (todayPrices ? "Today’s estimate  " : "Session estimate  ") + displayedRows[index].amount
-            detailCalls.stringValue = stats?.calls.map { "\($0.formatted()) calls" } ?? ""
+            let spend = provider == "claude" ? requestSpend(provider, chat: chat) : activity[provider]?[chat.id]
+            let other = (todayPrices ? reports : dailyReports)[provider]
+            let counterpart = other?[chat.id]?.displayCost ?? formattedCost(nil, pending: other == nil)
+            content = CostBreakdown.estimate(amount: displayedRows[index].amount, today: todayPrices,
+                counterpart: counterpart, stats: stats, model: detail?.model, spend: spend,
+                helpers: helpers(provider, chat.id), now: Date().timeIntervalSince1970)
         }
+        let visible = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? panel.frame
+        let width = min(max(panel.frame.width, 336*zoom), visible.width)
+        let h = breakdown.show(content, width: width, zoom: zoom)
         let y = panel.frame.minY - h - 4
-        let visible = panel.screen?.visibleFrame ?? panel.frame
-        let frame = NSRect(x: panel.frame.minX, y: y >= visible.minY ? y : min(panel.frame.maxY + 4, visible.maxY-h),
+        let frame = NSRect(x: min(panel.frame.minX, visible.maxX-width),
+                           y: y >= visible.minY ? y : min(panel.frame.maxY+4, visible.maxY-h),
                            width: width, height: h)
         if detailPanel.frame != frame { detailPanel.setFrame(frame, display: true) }
-        detailUsage.font = .systemFont(ofSize: 12.5*z, weight: .bold)
-        detailCalls.font = .systemFont(ofSize: 12*z, weight: .semibold)
-        detailTokens.font = .systemFont(ofSize: 12*z, weight: .semibold)
-        detailUsage.frame = NSRect(x: inset, y: h-24*z, width: maxWidth*0.68, height: 18*z)
-        detailCalls.frame = NSRect(x: inset+maxWidth*0.68, y: h-24*z, width: maxWidth*0.32, height: 18*z)
-        detailTokens.frame = NSRect(x: inset, y: 6*z + extra, width: maxWidth, height: 19*z)
-        tokenTrack.frame = NSRect(x: inset, y: 31*z + extra, width: maxWidth, height: 4*z)
-        tokenTrack.isHidden = index == hovered || stats?.inputTokens == nil || stats?.outputTokens == nil
-        inputFill.frame = NSRect(x: 0, y: 0, width: maxWidth*fraction, height: 4*z)
-        detailSpend.font = .systemFont(ofSize: 11.5*z, weight: .medium)
-        detailSpend.stringValue = notes.joined(separator: "\n")
-        detailSpend.frame = NSRect(x: inset, y: 5*z, width: maxWidth, height: extra)
-        detailSpend.isHidden = notes.isEmpty
-        content.needsDisplay = true
         if !detailPanel.isVisible { detailPanel.orderFrontRegardless() }
     }
 
