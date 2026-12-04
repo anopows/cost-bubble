@@ -72,7 +72,7 @@ final class BreakdownView: NSView {
         var y: CGFloat = 10
         func text(_ value: String, _ x: CGFloat, _ top: CGFloat, _ length: CGFloat, _ size: CGFloat,
                   _ weight: NSFont.Weight, _ color: NSColor, right: Bool = false, digits: Bool = false,
-                  label: String? = nil) {
+                  label: String? = nil, caption: Bool = false) {
             let field = NSTextField(labelWithString: value)
             field.font = digits ? .monospacedDigitSystemFont(ofSize: size*z, weight: weight)
                                 : .systemFont(ofSize: size*z, weight: weight)
@@ -81,6 +81,7 @@ final class BreakdownView: NSView {
             field.lineBreakMode = .byTruncatingTail
             field.maximumNumberOfLines = 1
             field.frame = NSRect(x:x*z, y:top*z, width:length*z, height:ceil((size+5)*z))
+            if caption { field.setAccessibilityElement(false) }
             if let label { field.setAccessibilityLabel(label + ", " + value) }
             addSubview(field)
         }
@@ -102,7 +103,7 @@ final class BreakdownView: NSView {
             let column = inner/CGFloat(metrics.count)
             for (i, metric) in metrics.enumerated() {
                 let x = inset + CGFloat(i)*column
-                text(metric.label, x, y, column-3, 11, .medium, quiet)
+                text(metric.label, x, y, column-3, 11, .medium, quiet, caption: true)
                 text(metric.value, x, y+15, column-3, 13, .semibold, i < colors.count ? colors[i] : ink,
                      digits: true, label: metric.label)
             }
@@ -113,7 +114,7 @@ final class BreakdownView: NSView {
         text(next.title, inset, y, inner*0.65, 12, .medium, quiet)
         if let calls = next.calls { text(calls, inset+inner*0.65, y, inner*0.35, 12, .semibold, cyan, right:true) }
         y += 16
-        text(next.total, inset, y, left, 22, .bold, next.windows.isEmpty ? cyan : .systemYellow,
+        text(next.total, inset, y, left, 22, .bold, .systemYellow,
              digits: true, label: next.title)
         if let model = next.model {
             if next.windows.isEmpty {
@@ -130,8 +131,8 @@ final class BreakdownView: NSView {
             divider()
             text("Tokens", inset, y, inner*0.55, 12, .semibold, ink)
             if let share = next.inputShare {
-                text(share.formatted(.percent.precision(.fractionLength(0))) + " input", inset+inner*0.55, y,
-                     inner*0.45, 11, .medium, quiet, right:true)
+                text(share.formatted(.percent.precision(.fractionLength(0))) + " of I/O is input", inset+inner*0.4, y,
+                     inner*0.6, 11, .medium, quiet, right:true)
                 strip(inset, y+20, inner, 4, purple)
                 strip(inset, y+20, inner*share, 4, cyan)
                 y += 29
@@ -148,6 +149,9 @@ final class BreakdownView: NSView {
         }
         if !next.helpers.isEmpty {
             divider()
+            text("Helpers", inset, y, inner*0.7, 12, .semibold, ink)
+            text("Lifetime", inset+inner*0.7, y, inner*0.3, 11, .medium, quiet, right:true)
+            y += 20
             for metric in next.helpers {
                 text(metric.label, inset, y, inner*0.45, 12, .medium, quiet)
                 text(metric.value, inset+inner*0.45, y, inner*0.55, 12, .semibold, ink, right:true,

@@ -284,7 +284,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         let content: CostBreakdown
         if index == hovered {
-            content = CostBreakdown(title: "Latest request input", total: detail?.context?.formatted() ?? "—",
+            content = CostBreakdown(title: "Latest request input tokens", total: detail?.context?.formatted() ?? "—",
                                     model: detail?.model)
         } else {
             let spend = provider == "claude" ? requestSpend(provider, chat: chat) : activity[provider]?[chat.id]

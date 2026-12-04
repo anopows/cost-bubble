@@ -62,7 +62,10 @@ enum SessionPresentation {
             let label = (reviewer ? "Auto-review" : "Subagents") + " ×" + String(group.count)
             var parts: [String] = []
             let calls = group.compactMap { $0.calls }
-            if calls.count == group.count { parts.append("\(calls.reduce(0,+)) calls") }
+            if calls.count == group.count {
+                let number = calls.reduce(0, +)
+                parts.append(number.formatted() + (number == 1 ? " call" : " calls"))
+            }
             let costs = group.compactMap { $0.cost }
             parts.append(formattedCost(costs.count == group.count ? costs.reduce(0,+) : nil, pending: false))
             return BreakdownMetric(label, parts.joined(separator: " · "))

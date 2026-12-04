@@ -82,6 +82,13 @@ precondition(hud.reports["claude"]?["paid"]?.cost == 1.25 && hud.dailyReports["c
 hud.applyReports("claude", lifetime: [:], today: [:], overview: [:])
 precondition(hud.reports["claude"]?.isEmpty == true)
 
+let todayPanel = CostBreakdown.estimate(amount: "$1.25", today: true, counterpart: "$5.00", stats: valid,
+    model: "Example", spend: try decode(#"{"unit":"turns","last":0.1,"peak":0.5,"average":0.2,"recent":[[999,0.1]]}"#),
+    helpers: combined, now: clock)
+precondition(todayPanel.title == "Today’s estimate" && todayPanel.windows.map(\.label) == ["Last 5 min","Last hour","Overall"])
+precondition(todayPanel.windows.first?.value == "$0.10" && todayPanel.rates.map(\.value) == ["$0.10","$0.20","$0.50"])
+precondition(todayPanel.unit == "Cost per turn" && abs((todayPanel.inputShare ?? 0)-10.0/11.0) < 0.00001)
+
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--preview" {
     let view = hud.breakdown
     let sample = Usage(cost: 8.46, ended: now, calls: 102, inputTokens: 1_072_018, outputTokens: 138_808,
