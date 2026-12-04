@@ -1,0 +1,37 @@
+name: macOS build
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Test session readers
+        run: /usr/bin/python3 -B -m unittest -v
+      - name: Test shared AppKit presentation
+        shell: bash
+        run: |
+          sources=()
+          for source in Sources/*.swift; do
+            [[ "$source" == Sources/main.swift ]] || sources+=("$source")
+          done
+          swiftc "${sources[@]}" Tests/main.swift -o "$RUNNER_TEMP/test-presentation"
+          "$RUNNER_TEMP/test-presentation"
+      - name: Build and verify app
+        run: |
+          bash -n install.sh
+          ./build.sh "$RUNNER_TEMP/Cost Bubble.app"
+          "$RUNNER_TEMP/Cost Bubble.app/Contents/MacOS/SessionHUD" --check-bundle
+      - name: Exercise the per-user installer
+        run: |
+          if ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+            echo "::notice::No GUI login on this runner. Only the standalone bundle check ran."
+            exit 0
+          fi
+          npm install --prefix "$RUNNER_TEMP/installer-tools" codeburn@0.9.28
+          export PATH="$RUNNER_TEMP/installer-tools/node_modules/.bin:$PATH"
+          ./install.sh
+          "$HOME/Applications/Cost Bubble.app/Contents/MacOS/SessionHUD" --check-bundle
+          launchctl print "gui/$(id -u)/io.github.anopows.cost-bubble"
+          launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"

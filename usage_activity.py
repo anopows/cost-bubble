@@ -1,0 +1,184 @@
+"""Normalize priced usage and explicit helper roles for the shared HUD."""
+from collections import defaultdict
+from datetime import datetime
+import json
+import math
+import os
+from pathlib import Path
+import sqlite3
+import time
+
+import codex_sessions
+from local_database import read_database
+from reviewer_records import review_index
+
+
+def is_reviewer(*roles):
+    known = {"guardian", "guardian-review", "auto-review", "auto-reviewer", "codex-auto-review",
+             "automatic-reviewer", "permission-reviewer"}
+    return any(isinstance(role, str) and role.lower().replace("_", "-") in known for role in roles)
+
+
+def helper(key, *roles):
+    return {"id": key, "reviewer": is_reviewer(*roles)}
+
+
+def codex_helpers(home):
+    with codex_sessions.connect(home) as conn:
+        conn.row_factory = sqlite3.Row
+        cols = {r[1] for r in conn.execute("pragma table_info(threads)")}
+        fields = [c for c in ("id", "thread_source", "model", "source", "attached_thread_parent_id", "agent_role", "rollout_path") if c in cols]
+        parents = {}
+        if conn.execute("select 1 from sqlite_master where name='thread_spawn_edges'").fetchone():
+            parents.update(conn.execute("select child_thread_id,parent_thread_id from thread_spawn_edges"))
+        groups = defaultdict(list)
+        reviews = {}
+        review_parents = {}
+        for row in conn.execute("select " + ",".join(fields) + " from threads"):
+            record = dict(row)
+            key = record["id"]
+            source = record.get("source") or ""
+            try:
+                origin = json.loads(source) if source.startswith("{") else {}
+                sub = origin.get("subagent", {}) if isinstance(origin, dict) else {}
+            except ValueError:
+                sub = {}
+            role = sub.get("other") if isinstance(sub, dict) else sub
+            item = helper(key, role, record.get("thread_source"), record.get("model"), record.get("agent_role"))
+            parent = parents.get(key) or record.get("attached_thread_parent_id")
+            if item["reviewer"] and record.get("rollout_path"):
+                reviews[key] = record["rollout_path"]
+                review_parents[key] = parent
+            elif parent and parent != key:
+                groups[parent].append(item)
+        cache = Path.home() / "Library/Caches/io.github.anopows.cost-bubble/review-index.json"
+        index = review_index(reviews, cache)
+        for key in reviews:
+            record = index.get(key, {})
+            parent = review_parents[key] or record.get("parent")
+            if parent and key != parent:
+                item = helper(key, "guardian")
+                if "calls" in record:
+                    item["calls"] = record["calls"]
+                groups[parent].append(item)
+        return groups
+
+
+def agy_helpers(db):
+    with read_database(db) as conn:
+        cols = {row[1] for row in conn.execute("pragma table_info(conversation_summaries)")}
+        role = "agent_name" if "agent_name" in cols else "NULL"
+        rows = conn.execute("select parent_conversation_id, conversation_id, " + role +
+                            ", source from conversation_summaries where coalesce(parent_conversation_id,'') != ''")
+        groups = defaultdict(list)
+        for parent, key, agent, source in rows:
+            if parent != key:
+                groups[parent].append(helper(key, agent, source))
+        return groups
+
+
+def claude_helpers(projects):
+    groups = defaultdict(list)
+    for transcript in projects.glob("*/*/subagents/agent-*.jsonl"):
+        try:
+            meta = json.loads(transcript.with_suffix(".meta.json").read_bytes())
+        except (OSError, ValueError):
+            meta = {}
+        groups[transcript.parent.parent.name].append(helper(transcript.stem[6:], meta.get("agentType")))
+    return groups
+
+
+def event_time(stamp):
+    if isinstance(stamp, str):
+        try:
+            return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+        except (ValueError, OverflowError):
+            pass
+    return None
+
+
+def amount(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def priced_calls(provider, cache):
+    filename, version, section = {"codex": ("codex-results.v25.json", 25, "files"),
+                                  "antigravity": ("antigravity-results.v11.json", 11, "cascades")}[provider]
+    try:
+        data = json.loads((cache / filename).read_bytes())
+    except (OSError, ValueError):
+        return
+    if data.get("version") != version:
+        return
+    seen = set()
+    for key, group in data.get(section, {}).items():
+        for call in group.get("calls", []):
+            session = call.get("sessionId")
+            if call.get("provider") != provider or not session or (provider == "antigravity" and key != session):
+                continue
+            uid = call.get("deduplicationKey")
+            if uid and (session, uid) in seen:
+                continue
+            if uid:
+                seen.add((session, uid))
+            yield session, call
+
+
+def rollup(events, now):
+    ordered = sorted(events)
+    return {"recent": [[stamp, cost] for stamp, cost in ordered if now - 3600 < stamp <= now + 60 and cost > 0]}
+
+
+def descendants(groups, root):
+    seen = {root}
+    pending = list(groups.get(root, []))
+    result = []
+    while pending:
+        item = pending.pop()
+        key = item["id"]
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(dict(item))
+        pending.extend(groups.get(key, []))
+    return sorted(result, key=lambda item: item["id"])
+
+
+def overview(provider, home, now=None):
+    cache = Path(os.environ.get("CODEBURN_CACHE_DIR") or home / ".cache/codeburn")
+    if provider == "codex":
+        groups = codex_helpers(codex_sessions.codex_home())
+    elif provider == "antigravity":
+        groups = agy_helpers(home / ".gemini/antigravity/conversation_summaries.db")
+    elif provider == "claude":
+        projects = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects"
+        return {key: {"helpers": items} for key, items in claude_helpers(projects).items()}
+    else:
+        return {}
+    events = defaultdict(list)
+    counts = defaultdict(int)
+    for session, call in priced_calls(provider, cache):
+        cost, stamp = call.get("costUSD"), event_time(call.get("timestamp"))
+        counts[session] += 1
+        if stamp is not None and amount(cost) and not call.get("costIsEstimated"):
+            events[session].append((stamp, cost))
+    now = time.time() if now is None else now
+    result = {}
+    for session in groups.keys() | events.keys():
+        children = descendants(groups, session)
+        own = events.get(session, [])
+        combined = list(own)
+        for child in children:
+            detail = events.get(child["id"], [])
+            combined.extend(detail)
+            if counts.get(child["id"]):
+                child["calls"] = counts[child["id"]]
+                if len(detail) == child["calls"]:
+                    child["cost"] = sum(cost for _, cost in detail)
+        record = rollup(combined, now) if combined else {}
+        record["helpers"] = children
+        if own:
+            costs = [cost for _, cost in own]
+            record.update(average=sum(costs)/len(costs), peak=max(costs), last=max(own)[1], unit="requests")
+        result[session] = record
+    return result

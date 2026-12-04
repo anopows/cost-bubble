@@ -1,0 +1,69 @@
+# Cost Bubble
+
+See the estimated cost of the chat you have open in Codex, Claude Code or Antigravity on macOS. One native floating pill sits beside the active app’s sidebar. The arrow marks the open chat. Up to two other recent chats appear beneath it when they have a positive recorded cost in the last five minutes, largest recent spend first. Each row shows its selected-period estimate. Hover to see recent chats, or click a title to switch to it.
+
+![Current chat and another chat with recent spend](docs/compact.png)
+
+![Example session list with the current chat first and estimates beside each title](docs/preview.png)
+
+## Install on macOS 14 or later
+
+1. Install Apple’s Command Line Tools. Run `xcode-select --install` in Terminal and wait for installation to finish. If you already have the tools, continue to the next step.
+2. Install [Node.js](https://nodejs.org/) version 22.15 or later, then run `npm install -g codeburn@0.9.28`. Check that `codeburn --version` works in the same Terminal.
+3. Run the following commands. The installer builds the app on your Mac, places it in your user Applications folder and starts it at login. It uses your account without sudo.
+
+```sh
+git clone --branch v0.1.0 --depth 1 https://github.com/anopows/cost-bubble.git
+cd cost-bubble
+./install.sh
+```
+
+You can also download the source archive from [Releases](https://github.com/anopows/cost-bubble/releases), extract it, open Terminal in the extracted folder and run `./install.sh`. Version 0.1.0 is distributed as source and signed locally during installation.
+
+## Enable Accessibility
+
+1. Click the gauge in the macOS menu bar and choose **Open Accessibility Settings…**. You can also open **System Settings → Privacy & Security → Accessibility**. Some macOS versions label this pane **Device Control and Data Access**.
+2. Turn on **Cost Bubble**. If it is missing, click **+**, press **Command–Shift–G**, enter `~/Applications/Cost Bubble.app` and click **Open**. Authenticate if macOS asks.
+3. Bring an existing chat to the front in Codex, the Code section of Claude Desktop, or Antigravity Desktop. Look for its title beside the sidebar. Home screens and ordinary Claude chats do not show a session estimate.
+
+Accessibility lets the app identify the focused chat, measure the sidebar and open a chat you click. If a rebuild stops recognizing chats even though the switch is on, remove its old entry with **−**, then add the installed app again. Restart the helper from Terminal if needed.
+
+```sh
+launchctl kickstart -k "gui/$(id -u)/io.github.anopows.cost-bubble"
+```
+
+## Use the pill
+
+| Action | What you see |
+| --- | --- |
+| Hover over the pill | The arrow marks your open chat. The list initially includes other chats active today among the 12 most recent. |
+| Click a chat title | Opens the chat in the same desktop app. Antigravity leaves the picker open if several titles match. |
+| Hover over the token bars | Shows the latest recorded request’s input tokens, including cached input, and the model when available. |
+| Hover over a price | Shows available token counts, cache usage and calls. Click to keep the detail open. |
+| Click the total | Switches between today and lifetime. The total covers listed chats with estimates. |
+| Drag the pill or use − / + | Moves or resizes it. Each app remembers its own position. |
+
+![Cost expansion showing ordinary subagents and automatic reviews separately](docs/cost-detail.png)
+
+## How estimates work
+
+Cost Bubble matches the selected chat to local session metadata and looks up that session’s estimate in [CodeBurn](https://github.com/getagentseal/codeburn). A dash means pricing is unavailable. Subscription invoices and API bills can differ from the estimate. The cost expansion shows recorded spend in the last five minutes and hour. A session’s average, peak and latest amounts use Claude turns or individual Codex and Antigravity requests. Purple dots represent ordinary subagents (up to four dots). Automatic reviewers appear only in the cost expansion. Their usage contributes to the estimate where the provider prices it. A dash beside a group means some of its pricing is unavailable. The HUD classifies helpers by recorded role or model; a chat title never establishes a reviewer role.
+
+The Swift app uses the same rows, gestures, sorting and cost expansion across all three apps. Local readers normalize desktop records and transcripts. Codex reviewer metadata is cached by file identity so older compressed rollouts are read only when they change. The installer preserves custom `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `CODEBURN_CACHE_DIR` paths set in your shell. Desktop updates that change local storage or sidebar navigation can affect detection.
+
+## Update or remove
+
+To update, run the new release’s installer. To stop the helper for this login, use its menu bar **Quit** command. To remove it, unload the login agent with the following command, then use Finder’s **Go → Go to Folder…** to locate and move both listed items to the Trash.
+
+```sh
+launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"
+```
+
+- `~/Applications/Cost Bubble.app`
+- `~/Library/LaunchAgents/io.github.anopows.cost-bubble.plist`
+
+You can also remove the Accessibility entry in System Settings.
+
+## Development
+
+Run `/usr/bin/python3 -B -m unittest -v` for session-reader tests. Use `./build.sh /absolute/path/Cost Bubble.app` to build without installing. Run the resulting app’s `Contents/MacOS/SessionHUD --check-bundle` to verify that its bundled reader loads. Released under the [MIT License](LICENSE).

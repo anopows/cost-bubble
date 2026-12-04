@@ -1,0 +1,80 @@
+import AppKit
+import ApplicationServices
+
+struct Snapshot: Decodable {
+    let id: String?
+    let title: String?
+}
+
+struct Usage: Decodable {
+    let cost: Double?
+    let ended: Double?
+    let calls: Int?
+    let inputTokens: Int?
+    let outputTokens: Int?
+    let cacheReadTokens: Int?
+    var cacheWriteTokens: Int? = nil
+
+    func including(_ children: [Usage]) -> Usage {
+        guard !children.isEmpty else { return self }
+        func total<T: AdditiveArithmetic>(_ field: KeyPath<Usage, T?>) -> T? {
+            guard let parent = self[keyPath: field] else { return nil }
+            return children.compactMap { $0[keyPath: field] }.reduce(parent, +)
+        }
+        return Usage(cost: total(\.cost), ended: ended, calls: total(\.calls), inputTokens: total(\.inputTokens),
+                     outputTokens: total(\.outputTokens), cacheReadTokens: total(\.cacheReadTokens),
+                     cacheWriteTokens: total(\.cacheWriteTokens))
+    }
+}
+
+struct TokenDetail: Decodable {
+    let context: Int?
+    let model: String?
+}
+
+struct RecentChat: Decodable, Equatable {
+    let id: String
+    let title: String
+    let updated: Double?
+    var route: String? = nil
+}
+
+struct DisplayRow: Equatable {
+    let amount: String
+    let title: String
+    let tooltip: String
+    let current: Bool
+    let strength: Int
+    let agentCount: Int
+    let activity: String
+}
+
+func usageTip(_ usage: Usage?, amount: String) -> String {
+    var parts = ["Session estimate  " + amount]
+    if let calls = usage?.calls { parts.append("\(calls.formatted()) model calls") }
+    if let input = usage?.inputTokens, let output = usage?.outputTokens {
+        parts.append("\(input.formatted()) input · \(output.formatted()) output tokens")
+    }
+    if let cached = usage?.cacheReadTokens, cached > 0 { parts.append("\(cached.formatted()) cache-read tokens") }
+    return parts.joined(separator: "\n")
+}
+
+func formattedCost(_ value: Double?, pending: Bool) -> String {
+    guard let value else { return pending ? "…" : "—" }
+    if value == 0 { return "$0.00" }
+    return value < 0.01 ? "<$0.01" : String(format: "$%.2f", value)
+}
+
+func readSnapshot<T: Decodable>(_ arguments: [String]) -> T? {
+    guard let reader = Bundle.main.url(forResource: "session_cost", withExtension: "py") else { return nil }
+    let process = Process(), pipe = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.arguments = ["-B", reader.path] + arguments
+    process.standardOutput = pipe
+    process.standardError = FileHandle.nullDevice
+    do { try process.run() } catch { return nil }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else { return nil }
+    return try? JSONDecoder().decode(T.self, from: data)
+}
