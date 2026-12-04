@@ -79,10 +79,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
         let bg = dragSurface
         bg.wantsLayer = true
-        bg.material = .hudWindow
-        bg.blendingMode = .behindWindow
-        bg.state = .active
-        bg.appearance = NSAppearance(named: .vibrantDark)
+        bg.appearance = NSAppearance(named: .darkAqua)
+        bg.layer?.backgroundColor = NSColor(srgbRed: 0.13, green: 0.13, blue: 0.14, alpha: 1).cgColor
         bg.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
         bg.layer?.borderWidth = 1
         bg.layer?.cornerRadius = 8

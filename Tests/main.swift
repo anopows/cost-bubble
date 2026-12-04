@@ -27,6 +27,15 @@ import AppKit
 _ = NSApplication.shared
 let hud = Controller()
 hud.configurePanels()
+precondition(hud.dragSurface.layer?.backgroundColor?.alpha == 1)
+let multiline = ChatLine(frame: NSRect(x: 0, y: 0, width: 310, height: 20))
+let pastedTitle = "Review output\r\n    line two\nline three"
+multiline.show(DisplayRow(amount: "$0.19", title: pastedTitle, tooltip: "", current: false,
+                          strength: 1, agentCount: 0, activity: ""), zoom: 1)
+multiline.layoutSubtreeIfNeeded()
+precondition(multiline.label.stringValue == "Review output line two line three")
+precondition(multiline.label.toolTip == pastedTitle)
+precondition(multiline.label.frame.height > 0 && multiline.bounds.contains(multiline.label.frame))
 let now = Date().timeIntervalSince1970
 for provider in ["codex","antigravity","claude"] {
     let open = RecentChat(id: "open", title: "Plan the release", updated: now)

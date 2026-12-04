@@ -46,6 +46,7 @@ final class ChatLine: NSView {
         tokenLabel.textColor = .systemCyan
         tokenLabel.isHidden = true
         label.lineBreakMode = .byTruncatingTail
+        label.cell?.usesSingleLineMode = true
         label.maximumNumberOfLines = 1
         label.setAccessibilityRole(.button)
         arrow.textColor = .systemCyan
@@ -56,11 +57,11 @@ final class ChatLine: NSView {
         self.zoom = zoom
         price.stringValue = row.amount
         price.font = .monospacedDigitSystemFont(ofSize: 15 * zoom, weight: .bold)
-        price.textColor = row.current ? .systemYellow : NSColor.white.withAlphaComponent(0.52)
+        price.textColor = row.current ? .systemYellow : NSColor.white.withAlphaComponent(0.76)
         price.toolTip = row.tooltip
-        label.stringValue = row.title
+        label.stringValue = row.title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         label.font = .systemFont(ofSize: 12.5 * zoom, weight: row.current ? .bold : .semibold)
-        label.textColor = row.current ? .white : NSColor.white.withAlphaComponent(0.45)
+        label.textColor = row.current ? .white : NSColor.white.withAlphaComponent(0.73)
         label.toolTip = row.title
         bars.agentCount = row.agentCount
         bars.strength = row.strength
@@ -75,8 +76,9 @@ final class ChatLine: NSView {
         super.layout()
         func fit(_ field: NSTextField, at x: CGFloat, width: CGFloat? = nil) -> CGFloat {
             let size = field.intrinsicContentSize
-            field.frame = CGRect(x: x, y: ((bounds.height-size.height)/2).rounded(),
-                                 width: width ?? ceil(size.width), height: size.height)
+            let height = min(bounds.height, size.height)
+            field.frame = CGRect(x: x, y: ((bounds.height-height)/2).rounded(),
+                                 width: width ?? ceil(size.width), height: height)
             return field.frame.maxX
         }
         var x = fit(price, at: 0) + 9 * zoom

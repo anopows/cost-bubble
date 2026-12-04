@@ -10,7 +10,7 @@ struct RowTarget: Equatable {
     let chat: RecentChat
 }
 
-final class DragSurface: NSVisualEffectView {
+final class DragSurface: NSView {
     var moveTo: ((CGPoint) -> Void)?
     var pillOrigin = CGPoint.zero
     var rowAt: ((CGPoint) -> RowTarget?)?
