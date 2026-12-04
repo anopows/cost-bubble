@@ -26,15 +26,20 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: Exercise the per-user installer
+      - name: Pack the npm installer
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          tar -tzf "$RUNNER_TEMP"/cost-bubble-*.tgz
+      - name: Exercise the npm install in a Mac login
         run: |
           if ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
             echo "::notice::No GUI login on this runner. Only the standalone bundle check ran."
             exit 0
           fi
-          npm install --prefix "$RUNNER_TEMP/installer-tools" codeburn@0.9.28
-          export PATH="$RUNNER_TEMP/installer-tools/node_modules/.bin:$PATH"
-          ./install.sh
+          archives=("$RUNNER_TEMP"/cost-bubble-*.tgz)
+          npm exec --yes --package="${archives[0]}" -- cost-bubble install
+          reader=$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:CODEBURN_BIN' "$HOME/Library/LaunchAgents/io.github.anopows.cost-bubble.plist")
+          "$reader" --version
           "$HOME/Applications/Cost Bubble.app/Contents/MacOS/SessionHUD" --check-bundle
           launchctl print "gui/$(id -u)/io.github.anopows.cost-bubble"
           launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"

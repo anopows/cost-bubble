@@ -17,14 +17,33 @@ if ! xcrun --find swiftc >/dev/null 2>&1 || ! /usr/bin/python3 -c 'import sqlite
     echo "Install Apple's Command Line Tools with xcode-select --install, then run this installer again." >&2
     exit 1
 fi
-codeburn="$(command -v codeburn || true)"
 node="$(command -v node || true)"
-if [[ "$codeburn" != /* || "$node" != /* ]]; then
-    echo "Install Node.js and CodeBurn first. See the README. Both node and codeburn must be on your PATH." >&2
+if [[ "$node" != /* ]]; then
+    echo "Install Node.js 22.15 or later, then run this installer again." >&2
     exit 1
 fi
 "$node" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || major === 22 && minor >= 15 ? 0 : 1)' ||
     { echo "CodeBurn requires Node.js 22.15 or later." >&2; exit 1; }
+case "${1:-}" in
+    --with-codeburn)
+        # The login agent must be able to run after npm's temporary cache is cleared.
+        version=0.9.28
+        runtime="$HOME/Library/Application Support/Cost Bubble/codeburn-$version"
+        codeburn="$runtime/node_modules/.bin/codeburn"
+        if [[ ! -x "$codeburn" ]] || ! "$codeburn" --version >/dev/null 2>&1; then
+            mkdir -p "$runtime"
+            npm install --prefix "$runtime" --global=false --no-save --package-lock=false --no-audit --no-fund "codeburn@$version"
+        fi
+        ;;
+    "")
+        codeburn="$(command -v codeburn || true)"
+        if [[ "$codeburn" != /* ]]; then
+            echo "Run ./install.sh --with-codeburn to install the pricing reader too." >&2
+            exit 1
+        fi
+        ;;
+    *) echo "Usage: ./install.sh [--with-codeburn]" >&2; exit 1 ;;
+esac
 "$codeburn" --version >/dev/null
 if [[ -e "$app" ]] && [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)" != "$label" ]]; then
     echo "An unrelated app already exists at $app. Choose a different location for it first." >&2

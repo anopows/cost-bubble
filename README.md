@@ -4,21 +4,19 @@ See the estimated cost of the chat you have open in Codex, Claude Code or Antigr
 
 ![Current chat and another chat with recent spend](docs/compact.png)
 
-![Example session list with the current chat first and estimates beside each title](docs/preview.png)
-
 ## Install on macOS 14 or later
 
-1. Install Apple’s Command Line Tools. Run `xcode-select --install` in Terminal and wait for installation to finish. If you already have the tools, continue to the next step.
-2. Install [Node.js](https://nodejs.org/) version 22.15 or later, then run `npm install -g codeburn@0.9.28`. Check that `codeburn --version` works in the same Terminal.
-3. Run the following commands. The installer builds the app on your Mac, places it in your user Applications folder and starts it at login. It uses your account without sudo.
+With Node.js 22.15 or later and Apple’s Command Line Tools installed, run this in Terminal:
 
 ```sh
-git clone --branch v0.1.0 --depth 1 https://github.com/anopows/cost-bubble.git
-cd cost-bubble
-./install.sh
+npx cost-bubble@latest install
 ```
 
-You can also download the source archive from [Releases](https://github.com/anopows/cost-bubble/releases), extract it, open Terminal in the extracted folder and run `./install.sh`. Version 0.1.0 is distributed as source and signed locally during installation.
+This installs the Cost Bubble app, its CodeBurn pricing reader and its login item for your Mac account. Once it launches, enable **Cost Bubble** under **System Settings → Privacy & Security → Accessibility** and open a supported chat.
+
+Prefer a globally installed command? Run `npm install --global cost-bubble`, then `cost-bubble install`. Use the same two commands to update.
+
+If you need the prerequisites, [install Node.js](https://nodejs.org/), then run `xcode-select --install` and let it finish. The installer builds and signs the app locally. To install from source, download and extract the [release archive](https://github.com/anopows/cost-bubble/releases), then run `./install.sh --with-codeburn` in the extracted folder.
 
 ## Enable Accessibility
 
@@ -45,6 +43,8 @@ launchctl kickstart -k "gui/$(id -u)/io.github.anopows.cost-bubble"
 
 ![Cost expansion showing ordinary subagents and automatic reviews separately](docs/cost-detail.png)
 
+![Example session list with the current chat first and estimates beside each title](docs/preview.png)
+
 ## How estimates work
 
 Cost Bubble matches the selected chat to local session metadata and looks up that session’s estimate in [CodeBurn](https://github.com/getagentseal/codeburn). A dash means pricing is unavailable. A ≥ amount is the priced portion of a session with incomplete cost data. When a refresh fails, the HUD keeps its last successful reading and continues to age recent spend out of the five-minute window. Subscription invoices and API bills can differ from the estimate. The cost expansion shows recorded spend in the last five minutes and hour. A session’s average, peak and latest amounts use Claude turns or individual Codex and Antigravity requests. Purple dots represent ordinary subagents (up to four dots). Automatic reviewers appear only in the cost expansion. Their usage contributes to the estimate where the provider prices it. A dash beside a group means some of its pricing is unavailable. The HUD identifies automatic reviewers from recorded roles and models. If a provider omits request-level prices or timestamps, that usage cannot qualify a chat for a recent-spend row.
@@ -55,7 +55,7 @@ The Swift app uses the same rows, gestures, sorting and cost expansion across al
 
 If you previously used Desktop Session HUD, install Cost Bubble and grant it Accessibility. Once you see the new pill, unload the earlier login agent with `launchctl bootout "gui/$(id -u)/local.costhud.desktop"`. Move the earlier agent plist out of `~/Library/LaunchAgents/` to prevent a second pill at the next login. You can keep the earlier app as a backup. The new app has its own saved positions and zoom setting.
 
-To update, run the new release’s installer. To stop the helper for this login, use its menu bar **Quit** command. To remove it, unload the login agent with the following command, then use Finder’s **Go → Go to Folder…** to locate and move both listed items to the Trash.
+To update, run the new release’s installer. To stop the helper for this login, use its menu bar **Quit** command. To remove it, unload the login agent with the following command, then use Finder’s **Go → Go to Folder…** to locate and move the listed items to the Trash.
 
 ```sh
 launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"
@@ -63,6 +63,7 @@ launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"
 
 - `~/Applications/Cost Bubble.app`
 - `~/Library/LaunchAgents/io.github.anopows.cost-bubble.plist`
+- `~/Library/Application Support/Cost Bubble/` (the pricing reader installed by the npm command)
 
 You can also remove the Accessibility entry in System Settings.
 
