@@ -1,5 +1,9 @@
 name: macOS build
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  release:
+    types: [published]
 permissions:
   contents: read
 jobs:
@@ -26,7 +30,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: Pack the npm installer
+      - name: Test signed distribution checks
+        run: Tests/signed-install.sh "$RUNNER_TEMP/Cost Bubble.app"
+      - name: Pack the signed npm installer
+        if: github.event_name == 'release'
         run: |
           npm pack --pack-destination "$RUNNER_TEMP"
           tar -tzf "$RUNNER_TEMP"/cost-bubble-*.tgz
@@ -36,8 +43,12 @@ jobs:
             echo "::notice::No GUI login on this runner. Only the standalone bundle check ran."
             exit 0
           fi
-          archives=("$RUNNER_TEMP"/cost-bubble-*.tgz)
-          npm exec --yes --package="${archives[0]}" -- cost-bubble install
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            archives=("$RUNNER_TEMP"/cost-bubble-*.tgz)
+            npm exec --yes --package="${archives[0]}" -- cost-bubble install
+          else
+            ./install.sh --with-codeburn
+          fi
           reader=$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:CODEBURN_BIN' "$HOME/Library/LaunchAgents/io.github.anopows.cost-bubble.plist")
           "$reader" --version
           "$HOME/Applications/Cost Bubble.app/Contents/MacOS/SessionHUD" --check-bundle

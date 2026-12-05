@@ -13,7 +13,11 @@ job="$domain/$label"
 [[ "$(uname -s)" == Darwin ]] || { echo "This installer requires macOS." >&2; exit 1; }
 major="$(sw_vers -productVersion | cut -d. -f1)"
 (( major >= 14 )) || { echo "macOS 14 or later is required." >&2; exit 1; }
-if ! xcrun --find swiftc >/dev/null 2>&1 || ! /usr/bin/python3 -c 'import sqlite3, plistlib' >/dev/null 2>&1; then
+if [[ "${1:-}" != "--signed" ]] && ! xcrun --find swiftc >/dev/null 2>&1; then
+    echo "A source build requires Apple's Command Line Tools." >&2
+    exit 1
+fi
+if ! /usr/bin/python3 -c 'import sqlite3, plistlib' >/dev/null 2>&1; then
     echo "Install Apple's Command Line Tools with xcode-select --install, then run this installer again." >&2
     exit 1
 fi
@@ -25,7 +29,7 @@ fi
 "$node" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || major === 22 && minor >= 15 ? 0 : 1)' ||
     { echo "CodeBurn requires Node.js 22.15 or later." >&2; exit 1; }
 case "${1:-}" in
-    --with-codeburn)
+    --signed|--with-codeburn)
         # The login agent must be able to run after npm's temporary cache is cleared.
         version=0.9.28
         runtime="$HOME/Library/Application Support/Cost Bubble/codeburn-$version"
@@ -82,7 +86,16 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-./build.sh "$stage/$name.app"
+if [[ "${1:-}" == "--signed" ]]; then
+    version=${2:?Expected release version}
+    archive="$stage/release.zip"
+    /usr/bin/curl --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' \
+        "https://github.com/anopows/cost-bubble/releases/download/v$version/Cost-Bubble-macOS.zip" -o "$archive"
+    ./scripts/unpack-release.sh "$archive" "$stage/unpacked" "$3" "$version" "$4"
+    mv "$stage/unpacked/$name.app" "$stage/$name.app"
+else
+    ./build.sh "$stage/$name.app"
+fi
 /usr/bin/python3 - "$stage/agent.plist" "$label" "$app" "$codeburn" "$node" <<'PY'
 import os, plistlib, sys
 from pathlib import Path
