@@ -18,7 +18,7 @@ Prefer a globally installed command? Run `npm install --global cost-bubble`, the
 
 You can also install the pinned GitHub release with `npx --allow-git=root github:anopows/cost-bubble#v0.1.3 install`.
 
-If you need the prerequisites, [install Node.js](https://nodejs.org/), then run `xcode-select --install` and let it finish. The installer builds and signs the app locally. To install from source, download and extract the [release archive](https://github.com/anopows/cost-bubble/releases), then run `./install.sh --with-codeburn` in the extracted folder.
+If you need the prerequisites, [install Node.js](https://nodejs.org/), then run `xcode-select --install` and let it finish. The published 0.1.3 installer builds and signs the app locally. The forthcoming Developer ID installer downloads a universal app signed and notarized by the publisher. The Command Line Tools also supply the Python interpreter used by the session reader. To install from source, download and extract the [release archive](https://github.com/anopows/cost-bubble/releases), then run `./install.sh --with-codeburn` in the extracted folder.
 
 ## Enable Accessibility
 
@@ -26,7 +26,7 @@ If you need the prerequisites, [install Node.js](https://nodejs.org/), then run 
 2. Turn on **Cost Bubble**. If it is missing, click **+**, press **Command–Shift–G**, enter `~/Applications/Cost Bubble.app` and click **Open**. Authenticate if macOS asks.
 3. Bring an existing chat to the front in Codex, the Code section of Claude Desktop, or Antigravity Desktop. Look for its title beside the sidebar. Home screens and ordinary Claude chats do not show a session estimate.
 
-Accessibility lets the app identify the focused chat, measure the sidebar and open a chat you click. If a rebuild stops recognizing chats even though the switch is on, remove its old entry with **−**, then add the installed app again. Restart the helper from Terminal if needed.
+Accessibility lets the app identify the focused chat, measure the sidebar and open a chat you click. When moving from a source build to the first Developer ID release, enable the signed app once. Normal updates from the same signing team should retain that grant. If a rebuild stops recognizing chats even though the switch is on, remove its old entry with **−**, then add the installed app again. Restart the helper from Terminal if needed.
 
 ```sh
 launchctl kickstart -k "gui/$(id -u)/io.github.anopows.cost-bubble"
@@ -71,4 +71,4 @@ You can also remove the Accessibility entry in System Settings.
 
 ## Development
 
-Run `/usr/bin/python3 -B -m unittest -v` for session-reader tests. Use `./build.sh /absolute/path/Cost Bubble.app` to build without installing. Run the resulting app’s `Contents/MacOS/SessionHUD --check-bundle` to verify that its bundled reader loads. Released under the [MIT License](LICENSE).
+Run `/usr/bin/python3 -B -m unittest -v` for session-reader tests. Use `./build.sh /absolute/path/Cost Bubble.app` to build without installing. Run the resulting app’s `Contents/MacOS/SessionHUD --check-bundle` to verify that its bundled reader loads. See [Publishing a signed macOS release](docs/signed-releases.md) for signing, notarization, npm packaging and upgrade verification. Released under the [MIT License](LICENSE).
