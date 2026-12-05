@@ -1,3 +1,4 @@
+from datetime import datetime
 import json
 from pathlib import Path
 import sqlite3
@@ -5,49 +6,122 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import local_usage
+import pricing
 import reviewer_records
 import session_cost
 import usage_activity as activity
+from test_session_cost import _agy_generation
 
 
 class ActivityTests(unittest.TestCase):
-    def test_provider_call_windows_and_child_classification(self):
+    def setUp(self):
+        env = patch.dict("os.environ", COST_BUBBLE_NO_NETWORK="1", CLAUDE_CONFIG_DIR="", CODEX_HOME="")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_codex_and_antigravity_call_windows_and_child_classification(self):
         stamp = "2026-12-04T17:00:00Z"
         now = activity.event_time(stamp)
-        for provider, version, section, filename in [
-            ("codex", 25, "files", "codex-results.v25.json"),
-            ("antigravity", 11, "cascades", "antigravity-results.v11.json")
-        ]:
-            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as folder:
-                cache = Path(folder)
-                def call(key, uid, cost):
-                    return dict(provider=provider, sessionId=key, timestamp=stamp, deduplicationKey=uid, costUSD=cost)
-                groups = {"main": {"calls": [call("main", "first", 0.04)]},
-                          "child": {"calls": [call("child", "second", 0.02), call("child", "second", 0.02)]},
-                          "review": {"calls": [call("review", "third", 0.0)]}}
-                (cache / filename).write_text(json.dumps(dict(version=version, **{section: groups})))
-                with patch.dict("os.environ", CODEBURN_CACHE_DIR=folder), patch(
-                    "usage_activity." + ("codex_helpers" if provider == "codex" else "agy_helpers"),
-                    return_value={"main": [activity.helper("child", "worker"), activity.helper("review", "guardian_review")]}
-                ):
-                    data = activity.overview(provider, cache, now)["main"]
-                self.assertAlmostEqual(sum(e[1] for e in data["recent"]), 0.06)
-                self.assertEqual([h["id"] for h in data["helpers"] if not h["reviewer"]], ["child"])
-                self.assertEqual(data["helpers"][1]["cost"], 0)
+        catalog = {"test-model": {"in": 1e-6, "out": 1e-6, "cr": 1e-7}}
 
-    def test_claude_uses_request_end_and_explicit_roles(self):
-        stamp = "2026-12-04T17:00:00Z"
-        now = activity.event_time(stamp) + 900
-        from datetime import datetime
-        explanation = {"sessionId": "main", "turns": [{"ts": stamp, "cost": 10, "steps": [
-            {"kind": "model", "end": 890000, "cost": 2}, {"kind": "tool", "end": 891000, "cost": 8}],
-            "helpers": [{"id": "a", "agentType": "auto-reviewer", "cost": 0.1, "calls": 1},
-                        {"id": "b", "agentType": "reviewer", "cost": 0.2, "calls": 2}]}]}
-        with patch("session_cost.codeburn_json", return_value=explanation), patch("session_cost.datetime", wraps=datetime) as clock:
-            clock.now.return_value = datetime.fromtimestamp(now)
-            result = session_cost.session_spend("claude", "main")
-        self.assertEqual(result["recent"], [[now-10, 2]])
-        self.assertEqual([v["reviewer"] for v in result["helpers"]], [True, False])
+        # Codex fixture
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            chome = home / ".codex"
+            sdir = chome / "sessions/2026/12/04"
+            sdir.mkdir(parents=True)
+
+            def write_codex(sid, tokens, resp_id):
+                p = sdir / f"rollout-{sid}.jsonl"
+                p.write_text("\n".join(map(json.dumps, [
+                    {"type": "session_meta", "payload": {"id": sid}},
+                    {"type": "turn_context", "payload": {"model": "test-model"}},
+                    {"type": "token_usage_record", "timestamp": stamp, "payload": {
+                        "response_id": resp_id,
+                        "usage": {"input_tokens": tokens, "cached_input_tokens": 0, "output_tokens": 0},
+                    }},
+                    # Duplicate response_id should be ignored.
+                    {"type": "token_usage_record", "timestamp": stamp, "payload": {
+                        "response_id": resp_id,
+                        "usage": {"input_tokens": tokens, "cached_input_tokens": 0, "output_tokens": 0},
+                    }},
+                ])) + "\n")
+
+            write_codex("main", 40_000, "r1")
+            write_codex("child", 20_000, "r2")
+            write_codex("review", 0, "r3")
+            with patch("usage_activity.codex_helpers",
+                       return_value={"main": [activity.helper("child", "worker"), activity.helper("review", "guardian_review")]}):
+                data = activity.overview("codex", home, now=now, catalog=catalog)["main"]
+            self.assertAlmostEqual(sum(e[1] for e in data["recent"]), 0.06)
+            self.assertEqual([h["id"] for h in data["helpers"] if not h["reviewer"]], ["child"])
+            self.assertEqual(data["helpers"][0]["calls"], 1)
+            self.assertAlmostEqual(data["helpers"][0]["cost"], 0.02)
+
+        # Antigravity fixture
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            cdir = home / ".gemini/antigravity/conversations"
+            cdir.mkdir(parents=True)
+
+            def write_agy(sid, tokens, resp):
+                with sqlite3.connect(cdir / f"{sid}.db") as conn:
+                    conn.execute("create table gen_metadata(idx integer primary key, data blob)")
+                    conn.executemany("insert into gen_metadata values(?,?)", [
+                        (1, _agy_generation(resp, input_tokens=tokens, output_tokens=0,
+                                            model=b"test-model", ts_iso=stamp.encode())),
+                        (2, _agy_generation(resp, input_tokens=tokens, output_tokens=0,
+                                            model=b"test-model", ts_iso=stamp.encode())),
+                    ])
+
+            write_agy("main", 40_000, b"first")
+            write_agy("child", 20_000, b"second")
+            with patch("usage_activity.agy_helpers",
+                       return_value={"main": [activity.helper("child", "worker"), activity.helper("review", "guardian_review")]}):
+                data = activity.overview("antigravity", home, now=now, catalog=catalog)["main"]
+            self.assertAlmostEqual(sum(e[1] for e in data["recent"]), 0.06)
+            self.assertEqual([h["id"] for h in data["helpers"] if not h["reviewer"]], ["child"])
+
+    def test_claude_spend_turns_helpers_and_streaming_dedupe(self):
+        now = activity.event_time("2026-12-04T17:15:00Z")
+        t1 = "2026-12-04T17:14:50Z"
+        catalog = {"claude-test": {"in": 1e-6, "out": 1e-6, "cr": 1e-7, "cw": 1.25e-6}}
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            proj = home / ".claude/projects/folder"
+            proj.mkdir(parents=True)
+            main_file = proj / "session.jsonl"
+            # Streaming chunks with same requestId should deduplicate to the final higher output_tokens.
+            main_file.write_text("\n".join(map(json.dumps, [
+                {"type": "user", "uuid": "u1"},
+                {"type": "assistant", "sessionId": "session", "requestId": "req-1", "timestamp": t1,
+                 "message": {"model": "claude-test", "usage": {"input_tokens": 1_000_000, "output_tokens": 100}}},
+                {"type": "assistant", "sessionId": "session", "requestId": "req-1", "timestamp": t1,
+                 "message": {"model": "claude-test", "usage": {"input_tokens": 1_000_000, "output_tokens": 1_000_000}}},
+            ])) + "\n")
+            sub_dir = proj / "session/subagents/nested"
+            sub_dir.mkdir(parents=True)
+            sub_file = sub_dir / "agent-123.jsonl"
+            sub_file.write_text(json.dumps({
+                "type": "assistant", "sessionId": "session", "requestId": "req-sub", "timestamp": t1,
+                "message": {"model": "claude-test", "usage": {"input_tokens": 420_000, "output_tokens": 0}},
+            }) + "\n")
+            sub_file.with_suffix(".meta.json").write_text(json.dumps({"agentType": "auto-reviewer"}))
+
+            meta, = activity.claude_helpers(home / ".claude/projects")["session"]
+            self.assertEqual(meta, {"id": "agent-123", "reviewer": True})
+            with patch.object(session_cost, "HOME", home):
+                result = session_cost.session_spend("claude", "session", now=now, catalog=catalog)
+                report = session_cost.session_report("claude", now=now, catalog=catalog)
+            self.assertEqual(result["unit"], "turns")
+            self.assertAlmostEqual(result["last"], 2.0)
+            self.assertEqual(len(result["helpers"]), 1)
+            self.assertTrue(result["helpers"][0]["reviewer"])
+            self.assertAlmostEqual(result["helpers"][0]["cost"], 0.42)
+            self.assertAlmostEqual(sum(e[1] for e in result["recent"]), 2.42)
+            # Parent session report includes subagent spend.
+            self.assertAlmostEqual(report["session"]["cost"], 2.42)
 
     def test_cached_reviewer_parent_and_exact_request_count(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -59,9 +133,9 @@ class ActivityTests(unittest.TestCase):
             path.write_text("\n".join(map(json.dumps, records)))
             cache = root / "index.json"
             result = reviewer_records.review_index({"r": str(path)}, cache)
-            self.assertEqual((result["r"]["parent"],result["r"]["calls"]), ("p",1))
+            self.assertEqual((result["r"]["parent"], result["r"]["calls"]), ("p", 1))
             with patch("reviewer_records.scan", side_effect=AssertionError("unchanged file rescanned")):
-                self.assertEqual(reviewer_records.review_index({"r":str(path)}, cache), result)
+                self.assertEqual(reviewer_records.review_index({"r": str(path)}, cache), result)
 
     def test_nested_helpers_and_cycle_are_counted_once(self):
         graph = {"main": [activity.helper("child")],
@@ -74,38 +148,135 @@ class ActivityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             path = root / "r.jsonl"
-            path.write_text("\n".join(json.dumps({"type":"session_meta", "payload":p}) for p in
-                                      [{"id":"r","parent_thread_id":"p"}, {"id":"r"}]))
+            path.write_text("\n".join(json.dumps({"type": "session_meta", "payload": p}) for p in
+                                      [{"id": "r", "parent_thread_id": "p"}, {"id": "r"}]))
             cache = root / "index.json"
-            before = reviewer_records.review_index({"r":str(path)},cache)
-            self.assertEqual(before["r"]["parent"],"p")
-            path.rename(root/"rotated")
-            self.assertEqual(reviewer_records.review_index({"r":str(path)},cache), before)
-
-    def test_claude_helper_metadata_and_explanation_join_on_physical_id(self):
-        from datetime import datetime
-        with tempfile.TemporaryDirectory() as tmp:
-            projects = Path(tmp)
-            folder = projects / "folder" / "session" / "subagents" / "nested"
-            folder.mkdir(parents=True)
-            transcript = folder / "agent-123.jsonl"
-            transcript.touch()
-            transcript.with_suffix(".meta.json").write_text(json.dumps({"agentType": "auto-reviewer"}))
-            meta, = activity.claude_helpers(projects)["session"]
-            self.assertEqual(meta, {"id": "agent-123", "reviewer": True})
-            now = datetime.now().timestamp()
-            stamp = datetime.fromtimestamp(now - 11).isoformat()
-            item = {"id": "agent-123", "agentType": "auto-reviewer", "firstCallAt": stamp,
-                    "cost": 0.42, "calls": 1, "steps": [{"kind": "model", "start": 0, "end": 1000, "cost": 0.42}]}
-            report = {"sessionId": "session", "turns": [{"helpers": [item, item], "steps": []}]}
-            with patch("session_cost.codeburn_json", return_value=report):
-                result = session_cost.session_spend("claude", "session")
-            measured, = result["helpers"]
-            self.assertEqual(measured["id"], meta["id"])
-            self.assertTrue(measured["reviewer"])
-            self.assertEqual(len(result["recent"]), 1)
-            self.assertEqual(result["recent"][0][1], 0.42)
+            before = reviewer_records.review_index({"r": str(path)}, cache)
+            self.assertEqual(before["r"]["parent"], "p")
+            path.rename(root / "rotated")
+            self.assertEqual(reviewer_records.review_index({"r": str(path)}, cache), before)
 
     def test_nanosecond_provider_timestamp(self):
         self.assertEqual(activity.event_time("2026-12-04T17:00:00.123456789Z"),
                          activity.event_time("2026-12-04T17:00:00.123456Z"))
+
+
+class PricingTests(unittest.TestCase):
+    def test_litellm_parsing_tiers_and_cache_rates(self):
+        raw = {
+            "openai/gpt-5.4": {
+                "input_cost_per_token": 2.5e-6,
+                "output_cost_per_token": 1.5e-5,
+                "cache_read_input_token_cost": 2.5e-7,
+                "input_cost_per_token_priority": 5e-6,
+                "input_cost_per_token_above_272k_tokens": 5e-6,
+                "output_cost_per_token_above_272k_tokens": 2.25e-5,
+                "cache_read_input_token_cost_above_272k_tokens": 5e-7,
+            },
+            "claude-opus-4-6": {
+                "input_cost_per_token": 5e-6,
+                "output_cost_per_token": 2.5e-5,
+                "cache_read_input_token_cost": 5e-7,
+                "cache_creation_input_token_cost": 6.25e-6,
+            },
+        }
+        cat = pricing.parse_litellm(raw)
+        # Standard GPT-5.4 call below 272k threshold
+        self.assertAlmostEqual(pricing.cost("gpt-5.4", 100_000, 10_000, cache_read=50_000, catalog=cat), 0.4125)
+        # Fast priority multiplier (2x)
+        self.assertAlmostEqual(pricing.cost("gpt-5.4", 100_000, 10_000, speed="fast", catalog=cat), 0.80)
+        # Above 272k tier
+        self.assertAlmostEqual(pricing.cost("gpt-5.4", 300_000, 10_000, catalog=cat), 1.725)
+        # Claude alias normalization (dots vs hyphens + date stamp) and 1h cache write (1.6x 5m rate = 10e-6)
+        self.assertAlmostEqual(
+            pricing.cost("anthropic/claude-opus-4.6-20260201", 0, 0, cache_write=100_000, cache_write_1h=100_000, catalog=cat),
+            1.0,
+        )
+        # Unknown model returns None
+        self.assertIsNone(pricing.cost("totally-unknown-model-xyz", 1000, 1000, catalog=cat))
+
+    def test_bundled_snapshot_loads_core_models(self):
+        snap = pricing._load_snapshot()
+        self.assertGreater(len(snap), 100)
+        for model in ("claude-opus-4-6", "claude-sonnet-4-6", "gpt-5.3-codex", "gpt-5.4", "gemini-2.5-pro"):
+            self.assertIsNotNone(pricing.lookup(model, snap), model)
+
+    def test_codex_uncached_input_subtracts_cached_and_avoids_double_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "rollout-11111111-1111-4111-8111-111111111111.jsonl"
+            p.write_text("\n".join(map(json.dumps, [
+                {"type": "turn_context", "payload": {"model": "gpt-5.3-codex"}},
+                {"type": "token_usage_record", "timestamp": "2026-12-04T10:00:00Z", "payload": {
+                    "response_id": "resp-1",
+                    "usage": {"input_tokens": 28_821, "cached_input_tokens": 14_976, "output_tokens": 74},
+                }},
+                # Legacy token_count for the same call must NOT double count when token_usage_record exists.
+                {"type": "event_msg", "timestamp": "2026-12-04T10:00:00Z", "payload": {
+                    "type": "token_count",
+                    "info": {"last_token_usage": {"input_tokens": 28_821, "cached_input_tokens": 14_976, "output_tokens": 74}},
+                }},
+            ])) + "\n")
+            sid, calls = local_usage.scan_codex_file(p)
+            self.assertEqual(sid, "11111111-1111-4111-8111-111111111111")
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["in"], 28_821 - 14_976)
+            self.assertEqual(calls[0]["cr"], 14_976)
+            self.assertEqual(calls[0]["out"], 74)
+
+    def test_codex_fast_tier_cache_write_mixed_format_and_fork_dedupe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            sdir = home / ".codex/sessions/2026/12/04"
+            sdir.mkdir(parents=True)
+            parent = sdir / "rollout-2026-12-04T10-00-00-11111111-1111-4111-8111-111111111111.jsonl"
+            parent.write_text("\n".join(map(json.dumps, [
+                {"type": "turn_context", "payload": {"model": "gpt-5.4"}},
+                # Legacy cumulative-only record before modern format
+                {"type": "event_msg", "timestamp": "2026-12-04T10:00:00Z", "payload": {
+                    "type": "token_count",
+                    "info": {"total_token_usage": {"input_tokens": 1000, "cached_input_tokens": 200,
+                                                   "cache_write_input_tokens": 100, "output_tokens": 50}},
+                }},
+                # Fast mode enabled via thread_settings_applied
+                {"type": "event_msg", "payload": {"type": "thread_settings_applied",
+                                                  "thread_settings": {"service_tier": "fast"}}},
+                # Modern record afterward (must keep legacy call AND apply fast tier + subtract cache_write)
+                {"type": "token_usage_record", "timestamp": "2026-12-04T10:01:00Z", "payload": {
+                    "response_id": "shared-resp",
+                    "usage": {"input_tokens": 5000, "cached_input_tokens": 1000,
+                              "cache_write_input_tokens": 500, "output_tokens": 100},
+                }},
+            ])) + "\n")
+            fork = sdir / "rollout-2026-12-04T10-02-00-22222222-2222-4222-8222-222222222222.jsonl"
+            fork.write_text("\n".join(map(json.dumps, [
+                {"type": "turn_context", "payload": {"model": "gpt-5.4"}},
+                # Replayed parent request should be deduplicated across rollouts
+                {"type": "token_usage_record", "timestamp": "2026-12-04T10:01:00Z", "payload": {
+                    "response_id": "shared-resp",
+                    "usage": {"input_tokens": 5000, "cached_input_tokens": 1000,
+                              "cache_write_input_tokens": 500, "output_tokens": 100},
+                }},
+            ])) + "\n")
+            calls = local_usage.provider_calls("codex", home)
+            p_calls = calls["11111111-1111-4111-8111-111111111111"]
+            self.assertEqual(len(p_calls), 2)
+            self.assertEqual((p_calls[0]["in"], p_calls[0]["cr"], p_calls[0]["cw"], p_calls[0]["speed"]), (700, 200, 100, "standard"))
+            self.assertEqual((p_calls[1]["in"], p_calls[1]["cr"], p_calls[1]["cw"], p_calls[1]["speed"]), (3500, 1000, 500, "fast"))
+            self.assertEqual(calls.get("22222222-2222-4222-8222-222222222222", []), [])
+
+    def test_claude_tool_result_stays_in_same_turn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "session.jsonl"
+            p.write_text("\n".join(map(json.dumps, [
+                {"type": "user", "uuid": "u1", "message": {"role": "user", "content": "Fix bug"}},
+                {"type": "assistant", "sessionId": "s", "requestId": "r1", "timestamp": "2026-12-04T10:00:00Z",
+                 "message": {"model": "claude-opus-4-6", "usage": {"input_tokens": 100, "output_tokens": 10}}},
+                {"type": "user", "uuid": "u2", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1"}]}},
+                {"type": "assistant", "sessionId": "s", "requestId": "r2", "timestamp": "2026-12-04T10:00:05Z",
+                 "message": {"model": "claude-opus-4-6", "usage": {"input_tokens": 200, "output_tokens": 20}}},
+                {"type": "user", "uuid": "u3", "message": {"role": "user", "content": "Next prompt"}},
+                {"type": "assistant", "sessionId": "s", "requestId": "r3", "timestamp": "2026-12-04T10:01:00Z",
+                 "message": {"model": "claude-opus-4-6", "usage": {"input_tokens": 300, "output_tokens": 30}}},
+            ])) + "\n")
+            calls = local_usage.scan_claude_file(p, expected_session="s")
+            self.assertEqual([c["turn"] for c in calls], [1, 1, 2])

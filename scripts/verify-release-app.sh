@@ -10,4 +10,7 @@ requirement="identifier \"io.github.anopows.cost-bubble\" and anchor apple gener
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" == "$version" ]] || {
     echo "The signed app does not match the requested release version." >&2; exit 1;
 }
-/usr/bin/lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/SessionHUD"
+arch_info=$(/usr/bin/file -b "$app/Contents/MacOS/SessionHUD")
+[[ "$arch_info" == *"(for architecture arm64):"* && "$arch_info" == *"(for architecture x86_64):"* ]] || {
+    echo "The signed app is not a universal arm64/x86_64 binary." >&2; exit 1;
+}

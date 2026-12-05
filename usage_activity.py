@@ -11,13 +11,13 @@ import time
 
 import codex_sessions
 from local_database import read_database
+import local_usage
+import pricing
 from reviewer_records import review_index
 
 
 def is_reviewer(*roles):
-    known = {"guardian", "guardian-review", "auto-review", "auto-reviewer", "codex-auto-review",
-             "automatic-reviewer", "permission-reviewer"}
-    return any(isinstance(role, str) and role.lower().replace("_", "-") in known for role in roles)
+    return local_usage.is_reviewer(*roles)
 
 
 def helper(key, *roles):
@@ -87,7 +87,6 @@ def claude_helpers(projects):
                 meta = json.loads(transcript.with_suffix(".meta.json").read_bytes())
             except (OSError, ValueError):
                 meta = {}
-            # CodeBurn identifies a helper by the complete transcript stem.
             groups[session].append(helper(transcript.stem, meta.get("agentType")))
     return groups
 
@@ -95,7 +94,6 @@ def claude_helpers(projects):
 def event_time(stamp):
     if isinstance(stamp, str):
         try:
-            # Python 3.9 accepts three or six fractional digits; providers also emit nanoseconds.
             stamp = re.sub(r"\.(\d+)", lambda m: "." + m[1][:6].ljust(6, "0"), stamp, count=1)
             return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
         except (ValueError, OverflowError):
@@ -105,26 +103,6 @@ def event_time(stamp):
 
 def amount(value):
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
-
-
-def priced_calls(provider, cache):
-    filename, version, section = {"codex": ("codex-results.v25.json", 25, "files"),
-                                  "antigravity": ("antigravity-results.v11.json", 11, "cascades")}[provider]
-    data = json.loads((cache / filename).read_bytes())
-    if data.get("version") != version:
-        raise ValueError("Unsupported CodeBurn usage cache")
-    seen = set()
-    for key, group in data.get(section, {}).items():
-        for call in group.get("calls", []):
-            session = call.get("sessionId")
-            if call.get("provider") != provider or not session or (provider == "antigravity" and key != session):
-                continue
-            uid = call.get("deduplicationKey")
-            if uid and (session, uid) in seen:
-                continue
-            if uid:
-                seen.add((session, uid))
-            yield session, call
 
 
 def rollup(events, now):
@@ -147,10 +125,10 @@ def descendants(groups, root):
     return sorted(result, key=lambda item: item["id"])
 
 
-def overview(provider, home, now=None, metadata_only=False):
-    cache = Path(os.environ.get("CODEBURN_CACHE_DIR") or home / ".cache/codeburn")
+def overview(provider, home, now=None, metadata_only=False, catalog=None):
+    home = Path(home)
     if provider == "codex":
-        groups = codex_helpers(codex_sessions.codex_home())
+        groups = codex_helpers(Path(os.environ.get("CODEX_HOME") or home / ".codex"))
     elif provider == "antigravity":
         groups = agy_helpers(home / ".gemini/antigravity/conversation_summaries.db")
     elif provider == "claude":
@@ -160,13 +138,30 @@ def overview(provider, home, now=None, metadata_only=False):
         return {}
     if metadata_only:
         return {key: {"helpers": descendants(groups, key)} for key in groups}
+
+    cat = catalog if catalog is not None else pricing.load_catalog(pricing.default_cache_path(home))
+    calls_by_session = local_usage.provider_calls(provider, home)
     events = defaultdict(list)
     counts = defaultdict(int)
-    for session, call in priced_calls(provider, cache):
-        cost, stamp = call.get("costUSD"), event_time(call.get("timestamp"))
-        counts[session] += 1
-        if stamp is not None and amount(cost) and not call.get("costIsEstimated"):
-            events[session].append((stamp, cost))
+    for session, calls in calls_by_session.items():
+        for call in calls:
+            if call.get("estimated"):
+                continue
+            counts[session] += 1
+            cost_usd = pricing.cost(
+                call.get("model"),
+                input_tokens=call.get("in", 0),
+                output_tokens=call.get("out", 0),
+                cache_read=call.get("cr", 0),
+                cache_write=call.get("cw", 0),
+                cache_write_1h=call.get("cw1h", 0),
+                speed=call.get("speed", "standard"),
+                catalog=cat,
+            )
+            stamp = call.get("ts")
+            if stamp is not None and amount(cost_usd):
+                events[session].append((stamp, cost_usd))
+
     now = time.time() if now is None else now
     result = {}
     for session in groups.keys() | events.keys():
@@ -184,6 +179,6 @@ def overview(provider, home, now=None, metadata_only=False):
         record["helpers"] = children
         if own:
             costs = [cost for _, cost in own]
-            record.update(average=sum(costs)/len(costs), peak=max(costs), last=max(own)[1], unit="requests")
+            record.update(average=sum(costs) / len(costs), peak=max(costs), last=max(own)[1], unit="requests")
         result[session] = record
     return result

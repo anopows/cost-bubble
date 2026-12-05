@@ -1,0 +1,691 @@
+"""Incremental local session-usage scanner for Codex, Claude Code, and Antigravity."""
+from collections import defaultdict
+from contextlib import closing
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import tempfile
+
+import antigravity_context
+import codex_sessions
+import pricing
+import reviewer_records
+
+CACHE_VERSION = 1
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+_REVIEWER_ROLES = {
+    "guardian",
+    "guardian-review",
+    "auto-review",
+    "auto-reviewer",
+    "codex-auto-review",
+    "automatic-reviewer",
+    "permission-reviewer",
+}
+
+
+def is_reviewer(*roles):
+    return any(isinstance(role, str) and role.lower().replace("_", "-") in _REVIEWER_ROLES for role in roles)
+
+
+def parse_timestamp(stamp):
+    if isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
+        return float(stamp)
+    if isinstance(stamp, str) and stamp:
+        try:
+            normalized = re.sub(r"\.(\d+)", lambda m: "." + m[1][:6].ljust(6, "0"), stamp, count=1)
+            return datetime.fromisoformat(normalized.replace("Z", "+00:00")).timestamp()
+        except (ValueError, OverflowError):
+            pass
+    return None
+
+
+def _nonneg_int(value):
+    return value if type(value) is int and value >= 0 else 0
+
+
+def _file_signature(path):
+    stat = path.stat()
+    sig = [stat.st_ino, stat.st_size, stat.st_mtime_ns]
+    if path.suffix == ".db":
+        wal = Path(str(path) + "-wal")
+        try:
+            ws = wal.stat()
+            sig.extend([ws.st_size, ws.st_mtime_ns])
+        except OSError:
+            sig.extend([0, 0])
+    return sig
+
+
+def default_cache_path(home=None):
+    base = Path(home) if home is not None else Path.home()
+    return base / "Library/Caches/io.github.anopows.cost-bubble/usage-v1.json"
+
+
+def _load_cache(path):
+    try:
+        raw = json.loads(path.read_bytes())
+        if isinstance(raw, dict) and raw.get("version") == CACHE_VERSION and isinstance(raw.get("files"), dict):
+            return raw["files"]
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _save_cache(path, files):
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+            json.dump({"version": CACHE_VERSION, "files": files}, stream, separators=(",", ":"))
+        os.replace(stream.name, path)
+    except OSError:
+        pass
+
+
+def _infer_codex_session_id(path):
+    matches = _UUID_RE.findall(path.name)
+    return matches[-1].lower() if matches else None
+
+
+def _speed_from_tier(tier):
+    if isinstance(tier, str) and tier.lower() in ("fast", "priority"):
+        return "fast"
+    if isinstance(tier, str) and tier:
+        return "standard"
+    return None
+
+
+def scan_codex_file(path, fallback_session=None, fallback_model=None):
+    session_id = fallback_session
+    current_model = fallback_model
+    current_speed = "standard"
+    calls = []
+    seen_response_ids = set()
+    seen_modern = False
+    prev_totals = None
+
+    with reviewer_records.lines(path) as stream:
+        for line in stream:
+            if not any(
+                marker in line
+                for marker in (
+                    b'"session_meta"',
+                    b'"turn_context"',
+                    b'"thread_settings_applied"',
+                    b'"token_usage_record"',
+                    b'"token_count"',
+                )
+            ):
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            kind = event.get("type")
+            payload = event.get("payload") or {}
+            if not isinstance(payload, dict):
+                continue
+            if kind == "session_meta":
+                sid = payload.get("id") or payload.get("session_id")
+                if isinstance(sid, str) and sid:
+                    session_id = sid.lower()
+                continue
+            if kind == "turn_context":
+                if isinstance(payload.get("model"), str) and payload["model"]:
+                    current_model = payload["model"]
+                spd = _speed_from_tier(payload.get("service_tier") or payload.get("speed"))
+                if spd:
+                    current_speed = spd
+                continue
+            if kind == "event_msg" and payload.get("type") == "thread_settings_applied":
+                settings = payload.get("thread_settings")
+                if isinstance(settings, dict):
+                    spd = _speed_from_tier(settings.get("service_tier") or settings.get("speed"))
+                    if spd:
+                        current_speed = spd
+                continue
+
+            ts = parse_timestamp(event.get("timestamp"))
+            if kind == "token_usage_record":
+                usage = payload.get("usage")
+                if not isinstance(usage, dict):
+                    continue
+                seen_modern = True
+                resp_id = payload.get("response_id")
+                if isinstance(resp_id, str) and resp_id:
+                    if resp_id in seen_response_ids:
+                        continue
+                    seen_response_ids.add(resp_id)
+                model = payload.get("model") or current_model or ""
+                total_in = _nonneg_int(usage.get("input_tokens"))
+                cached = _nonneg_int(usage.get("cached_input_tokens"))
+                cache_write = _nonneg_int(usage.get("cache_write_input_tokens"))
+                out = _nonneg_int(usage.get("output_tokens"))
+                uncached_in = max(0, total_in - cached - cache_write)
+                if total_in == 0 and out == 0:
+                    continue
+                record = {
+                    "ts": ts,
+                    "model": model,
+                    "in": uncached_in,
+                    "out": out,
+                    "cr": cached,
+                    "cw": cache_write,
+                    "cw1h": 0,
+                    "speed": current_speed,
+                }
+                if isinstance(resp_id, str) and resp_id:
+                    record["rid"] = resp_id
+                calls.append(record)
+            elif kind == "event_msg" and payload.get("type") == "token_count":
+                if seen_modern:
+                    # Modern rollouts emit a companion token_count right after token_usage_record.
+                    continue
+                info = payload.get("info")
+                if not isinstance(info, dict):
+                    continue
+                total_usage = info.get("total_token_usage")
+                cur_totals = None
+                if isinstance(total_usage, dict):
+                    cur_totals = (
+                        _nonneg_int(total_usage.get("input_tokens")),
+                        _nonneg_int(total_usage.get("cached_input_tokens")),
+                        _nonneg_int(total_usage.get("cache_write_input_tokens")),
+                        _nonneg_int(total_usage.get("output_tokens")),
+                    )
+                    if cur_totals == prev_totals:
+                        continue
+                usage = info.get("last_token_usage")
+                if isinstance(usage, dict):
+                    total_in = _nonneg_int(usage.get("input_tokens"))
+                    cached = _nonneg_int(usage.get("cached_input_tokens"))
+                    cache_write = _nonneg_int(usage.get("cache_write_input_tokens"))
+                    out = _nonneg_int(usage.get("output_tokens"))
+                elif cur_totals is not None:
+                    base = prev_totals or (0, 0, 0, 0)
+                    if any(c < b for c, b in zip(cur_totals, base)):
+                        prev_totals = cur_totals
+                        continue
+                    total_in, cached, cache_write, out = (c - b for c, b in zip(cur_totals, base))
+                else:
+                    continue
+                if cur_totals is not None:
+                    prev_totals = cur_totals
+                uncached_in = max(0, total_in - cached - cache_write)
+                if total_in == 0 and out == 0:
+                    continue
+                calls.append({
+                    "ts": ts,
+                    "model": current_model or "",
+                    "in": uncached_in,
+                    "out": out,
+                    "cr": cached,
+                    "cw": cache_write,
+                    "cw1h": 0,
+                    "speed": current_speed,
+                })
+
+    if not session_id:
+        session_id = _infer_codex_session_id(path)
+    return session_id, calls
+
+
+def _is_tool_result_message(event):
+    msg = event.get("message")
+    if not isinstance(msg, dict):
+        return False
+    content = msg.get("content")
+    return isinstance(content, list) and bool(content) and all(
+        isinstance(item, dict) and item.get("type") == "tool_result" for item in content
+    )
+
+
+def scan_claude_file(path, expected_session=None, is_subagent=False):
+    calls_by_key = {}
+    order = []
+    current_turn = 0
+    last_user_uuid = None
+
+    with path.open("rb") as stream:
+        for line in stream:
+            if b'"assistant"' not in line and b'"user"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            etype = event.get("type")
+            if etype == "user" and not event.get("isMeta") and not _is_tool_result_message(event):
+                uid = event.get("uuid")
+                if uid != last_user_uuid:
+                    current_turn += 1
+                    last_user_uuid = uid
+                continue
+            if etype != "assistant":
+                continue
+            if not is_subagent and event.get("isSidechain"):
+                continue
+            if expected_session and event.get("sessionId") and event.get("sessionId") != expected_session:
+                continue
+            msg = event.get("message")
+            if not isinstance(msg, dict):
+                continue
+            model = msg.get("model")
+            if not isinstance(model, str) or not model or model == "<synthetic>":
+                continue
+            usage = msg.get("usage")
+            if not isinstance(usage, dict):
+                continue
+            inp = _nonneg_int(usage.get("input_tokens"))
+            out = _nonneg_int(usage.get("output_tokens"))
+            cr = _nonneg_int(usage.get("cache_read_input_tokens"))
+            cw = _nonneg_int(usage.get("cache_creation_input_tokens"))
+            if inp == 0 and out == 0 and cr == 0 and cw == 0:
+                continue
+            cc_detail = usage.get("cache_creation")
+            cw1h = _nonneg_int(cc_detail.get("ephemeral_1h_input_tokens")) if isinstance(cc_detail, dict) else 0
+            speed = "fast" if usage.get("speed") == "fast" else "standard"
+            ts = parse_timestamp(event.get("timestamp"))
+            key = event.get("requestId") or msg.get("id") or f"line-{len(order)}"
+            record = {
+                "ts": ts,
+                "model": model,
+                "in": inp,
+                "out": out,
+                "cr": cr,
+                "cw": cw,
+                "cw1h": cw1h,
+                "speed": speed,
+                "turn": current_turn,
+            }
+            previous = calls_by_key.get(key)
+            if previous is None:
+                calls_by_key[key] = record
+                order.append(key)
+            elif out >= previous["out"]:
+                record["turn"] = previous["turn"]
+                calls_by_key[key] = record
+
+    return [calls_by_key[key] for key in order]
+
+
+def _codex_sources(codex_home):
+    sources = {}
+    try:
+        with closing(codex_sessions.connect(codex_home)) as conn:
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(threads)")}
+            if "rollout_path" in cols:
+                model_col = "model" if "model" in cols else "NULL"
+                for sid, rpath, model in conn.execute(f"SELECT id, rollout_path, {model_col} FROM threads"):
+                    if not sid or not rpath:
+                        continue
+                    candidate = Path(rpath)
+                    if not candidate.is_file():
+                        zst = Path(rpath + ".zst")
+                        candidate = zst if zst.is_file() else candidate
+                    if candidate.is_file():
+                        sources[str(candidate)] = (sid.lower(), model)
+    except (OSError, sqlite3.Error):
+        pass
+
+    sessions_dir = codex_home / "sessions"
+    if sessions_dir.is_dir():
+        for pattern in ("*/*/*/*.jsonl", "*/*/*/*.jsonl.zst"):
+            for path in sessions_dir.glob(pattern):
+                key = str(path)
+                if key not in sources:
+                    sources[key] = (_infer_codex_session_id(path), None)
+    return sources
+
+
+def _claude_projects(home):
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path(home) / ".claude") / "projects"
+
+
+def _antigravity_dbs(home):
+    dbs = {}
+    base = Path(home) / ".gemini"
+    for app in ("antigravity", "antigravity-cli", "antigravity-ide"):
+        folder = base / app / "conversations"
+        if not folder.is_dir():
+            continue
+        for path in folder.glob("*.db"):
+            sid = path.stem.lower()
+            dbs.setdefault(sid, []).append(path)
+    return {sid: paths[0] for sid, paths in dbs.items() if len(paths) == 1}
+
+
+def _cached_calls(cache, path, scanner):
+    key = str(path)
+    try:
+        sig = _file_signature(path)
+    except OSError:
+        return None, False
+    entry = cache.get(key)
+    if isinstance(entry, dict) and entry.get("sig") == sig:
+        return entry, False
+    try:
+        scanned = scanner()
+    except (OSError, ValueError, sqlite3.Error):
+        return entry if isinstance(entry, dict) else None, False
+    if scanned is None:
+        return None, False
+    record = dict(scanned, sig=sig)
+    cache[key] = record
+    return record, True
+
+
+def provider_calls(provider, home, cache_path=None):
+    """Return {session_id: [calls...]} for Codex or Antigravity, using the file cache."""
+    cpath = Path(cache_path) if cache_path is not None else default_cache_path(home)
+    cache = _load_cache(cpath)
+    dirty = False
+    by_session = defaultdict(list)
+
+    if provider == "codex":
+        chome = Path(os.environ.get("CODEX_HOME") or Path(home) / ".codex")
+        entries = []
+        for path_str, (fallback_sid, fallback_model) in _codex_sources(chome).items():
+            path = Path(path_str)
+            entry, changed = _cached_calls(
+                cache,
+                path,
+                lambda p=path, s=fallback_sid, m=fallback_model: (
+                    lambda res: {"session": res[0], "calls": res[1]} if res[0] else None
+                )(scan_codex_file(p, s, m)),
+            )
+            dirty = dirty or changed
+            if entry and entry.get("session"):
+                entries.append((path_str, entry["session"], entry.get("calls") or []))
+        # Sort by path (YYYY/MM/DD/rollout-timestamp) so original parent threads claim response_ids before forks.
+        seen_rids = set()
+        for _, sid, calls in sorted(entries, key=lambda item: item[0]):
+            for call in calls:
+                rid = call.get("rid")
+                if rid:
+                    if rid in seen_rids:
+                        continue
+                    seen_rids.add(rid)
+                by_session[sid].append(call)
+    elif provider == "antigravity":
+        for sid, db in _antigravity_dbs(home).items():
+            entry, changed = _cached_calls(
+                cache,
+                db,
+                lambda d=db, s=sid: {"session": s, "calls": antigravity_context.parse_calls(d)},
+            )
+            dirty = dirty or changed
+            if entry:
+                by_session[sid].extend(entry.get("calls") or [])
+
+    if dirty:
+        _save_cache(cpath, cache)
+    return dict(by_session)
+
+
+def _claude_session_files(home):
+    projects = _claude_projects(home)
+    main_files = defaultdict(list)
+    subagents = defaultdict(list)
+    if not projects.is_dir():
+        return main_files, subagents
+    for project in projects.iterdir():
+        if not project.is_dir():
+            continue
+        for transcript in project.glob("*.jsonl"):
+            main_files[transcript.stem].append(transcript)
+        for sub_dir in project.glob("*/subagents"):
+            parent = sub_dir.parent.name
+            for transcript in sub_dir.rglob("agent-*.jsonl"):
+                subagents[parent].append(transcript)
+    return main_files, subagents
+
+
+def _claude_helper_role(transcript):
+    try:
+        meta = json.loads(transcript.with_suffix(".meta.json").read_bytes())
+        return meta.get("agentType") if isinstance(meta, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _summarize_calls(calls, catalog, day_start=None):
+    total_cost = 0.0
+    priced_calls = 0
+    total_calls = 0
+    in_sum = out_sum = cr_sum = cw_sum = 0
+    latest_ts = None
+
+    for call in calls:
+        if call.get("estimated"):
+            continue
+        ts = call.get("ts")
+        if day_start is not None and (ts is None or ts < day_start):
+            continue
+        total_calls += 1
+        in_sum += call.get("in", 0)
+        out_sum += call.get("out", 0)
+        cr_sum += call.get("cr", 0)
+        cw_sum += call.get("cw", 0)
+        if ts is not None and (latest_ts is None or ts > latest_ts):
+            latest_ts = ts
+        amount = pricing.cost(
+            call.get("model"),
+            input_tokens=call.get("in", 0),
+            output_tokens=call.get("out", 0),
+            cache_read=call.get("cr", 0),
+            cache_write=call.get("cw", 0),
+            cache_write_1h=call.get("cw1h", 0),
+            speed=call.get("speed", "standard"),
+            catalog=catalog,
+        )
+        if amount is not None:
+            total_cost += amount
+            priced_calls += 1
+
+    if total_calls == 0:
+        return None
+    partial = 0 < priced_calls < total_calls
+    record = {
+        "cost": total_cost if priced_calls > 0 else None,
+        "calls": total_calls,
+        "inputTokens": in_sum,
+        "outputTokens": out_sum,
+        "cacheReadTokens": cr_sum,
+        "cacheWriteTokens": cw_sum,
+    }
+    if partial:
+        record["partialCost"] = True
+    if latest_ts is not None:
+        record["ended"] = latest_ts
+    return record
+
+
+def _today_start(now=None):
+    current = datetime.now() if now is None else datetime.fromtimestamp(now)
+    return current.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def session_report(provider, home, period="lifetime", now=None, catalog=None, cache_path=None):
+    cat = catalog if catalog is not None else pricing.load_catalog(pricing.default_cache_path(home))
+    day_start = _today_start(now) if period == "today" else None
+
+    if provider in ("codex", "antigravity"):
+        calls_map = provider_calls(provider, home, cache_path=cache_path)
+        report = {}
+        for sid, calls in calls_map.items():
+            summary = _summarize_calls(calls, cat, day_start=day_start)
+            if summary is not None:
+                report[sid] = summary
+        return report
+
+    if provider != "claude":
+        return {}
+
+    cpath = Path(cache_path) if cache_path is not None else default_cache_path(home)
+    cache = _load_cache(cpath)
+    dirty = False
+    main_files, subagents = _claude_session_files(home)
+    report = {}
+
+    for sid in set(main_files) | set(subagents):
+        paths = main_files.get(sid, [])
+        if len(paths) > 1:
+            continue
+        combined = []
+        if len(paths) == 1:
+            p = paths[0]
+            entry, changed = _cached_calls(
+                cache, p, lambda path=p, s=sid: {"calls": scan_claude_file(path, expected_session=s, is_subagent=False)}
+            )
+            dirty = dirty or changed
+            if entry:
+                combined.extend(entry.get("calls") or [])
+        for sub in subagents.get(sid, []):
+            entry, changed = _cached_calls(
+                cache, sub, lambda path=sub: {"calls": scan_claude_file(path, expected_session=None, is_subagent=True)}
+            )
+            dirty = dirty or changed
+            if entry:
+                combined.extend(entry.get("calls") or [])
+        summary = _summarize_calls(combined, cat, day_start=day_start)
+        if summary is not None:
+            report[sid] = summary
+
+    if dirty:
+        _save_cache(cpath, cache)
+    return report
+
+
+def claude_spend(session, home, now=None, catalog=None, cache_path=None):
+    """Compute per-turn rates, recent spend window, and helper breakdown for one Claude session."""
+    cat = catalog if catalog is not None else pricing.load_catalog(pricing.default_cache_path(home))
+    cpath = Path(cache_path) if cache_path is not None else default_cache_path(home)
+    cache = _load_cache(cpath)
+    dirty = False
+    main_files, subagents = _claude_session_files(home)
+    paths = main_files.get(session, [])
+    if len(paths) > 1:
+        return {}
+
+    now_ts = datetime.now().timestamp() if now is None else now
+    recent_events = []
+    turn_totals = defaultdict(float)
+    turn_times = {}
+    turn_unpriced = set()
+
+    if len(paths) == 1:
+        p = paths[0]
+        entry, changed = _cached_calls(
+            cache, p, lambda path=p, s=session: {"calls": scan_claude_file(path, expected_session=s, is_subagent=False)}
+        )
+        dirty = dirty or changed
+        for call in (entry or {}).get("calls") or []:
+            amt = pricing.cost(
+                call.get("model"),
+                input_tokens=call.get("in", 0),
+                output_tokens=call.get("out", 0),
+                cache_read=call.get("cr", 0),
+                cache_write=call.get("cw", 0),
+                cache_write_1h=call.get("cw1h", 0),
+                speed=call.get("speed", "standard"),
+                catalog=cat,
+            )
+            turn = call.get("turn", 0)
+            ts = call.get("ts")
+            if amt is None:
+                turn_unpriced.add(turn)
+            else:
+                turn_totals[turn] += amt
+                if ts is not None:
+                    turn_times[turn] = max(turn_times.get(turn, ts), ts)
+                    if now_ts - 3600 < ts <= now_ts + 60 and amt > 0:
+                        recent_events.append((ts, amt))
+
+    helpers = []
+    helper_total = 0.0
+    for sub in sorted(subagents.get(session, [])):
+        entry, changed = _cached_calls(
+            cache, sub, lambda path=sub: {"calls": scan_claude_file(path, expected_session=None, is_subagent=True)}
+        )
+        dirty = dirty or changed
+        sub_calls = (entry or {}).get("calls") or []
+        role = _claude_helper_role(sub)
+        item = {"id": sub.stem, "reviewer": is_reviewer(role)}
+        sub_cost = 0.0
+        priced = 0
+        for call in sub_calls:
+            amt = pricing.cost(
+                call.get("model"),
+                input_tokens=call.get("in", 0),
+                output_tokens=call.get("out", 0),
+                cache_read=call.get("cr", 0),
+                cache_write=call.get("cw", 0),
+                cache_write_1h=call.get("cw1h", 0),
+                speed=call.get("speed", "standard"),
+                catalog=cat,
+            )
+            ts = call.get("ts")
+            if amt is not None:
+                sub_cost += amt
+                priced += 1
+                if ts is not None and now_ts - 3600 < ts <= now_ts + 60 and amt > 0:
+                    recent_events.append((ts, amt))
+        if sub_calls:
+            item["calls"] = len(sub_calls)
+            if priced == len(sub_calls):
+                item["cost"] = sub_cost
+                helper_total += sub_cost
+        helpers.append(item)
+
+    if dirty:
+        _save_cache(cpath, cache)
+
+    priced_turns = sorted(
+        (turn_times.get(t, float(t)), cost_val)
+        for t, cost_val in turn_totals.items()
+        if t not in turn_unpriced
+    )
+    result = {}
+    if priced_turns:
+        amounts = [c for _, c in priced_turns]
+        result.update(
+            average=sum(amounts) / len(amounts),
+            peak=max(amounts),
+            last=amounts[-1],
+            unit="turns",
+            asOf=now_ts,
+            score=sum(c * 0.5 ** (max(0.0, now_ts - w) / 150.0) for w, c in priced_turns),
+        )
+    recent_events.sort()
+    result["recent"] = [[ts, amt] for ts, amt in recent_events]
+    if helpers:
+        result["helpers"] = helpers
+        result["agentCost"] = helper_total
+    return result
+
+
+def antigravity_detail(session, home, cache_path=None):
+    """Return latest measured request's context tokens, model, and context window."""
+    db = _antigravity_dbs(home).get(session.lower())
+    if db is None:
+        return {}
+    cpath = Path(cache_path) if cache_path is not None else default_cache_path(home)
+    cache = _load_cache(cpath)
+    entry, changed = _cached_calls(
+        cache, db, lambda d=db, s=session.lower(): {"session": s, "calls": antigravity_context.parse_calls(d)}
+    )
+    if changed:
+        _save_cache(cpath, cache)
+    calls = [c for c in (entry or {}).get("calls") or [] if not c.get("estimated")]
+    if not calls:
+        return {}
+    latest = max(enumerate(calls), key=lambda pair: (pair[1].get("ts") or -1.0, pair[0]))[1]
+    context = latest.get("in", 0) + latest.get("cr", 0) + latest.get("cw", 0)
+    result = {"context": context, "model": latest.get("model")}
+    if isinstance(latest.get("window"), int) and latest["window"] > 0:
+        result["contextWindow"] = latest["window"]
+    return result

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run from a release checkout. All installation paths belong to the current user.
+# Run from a release checkout or via `npx cost-bubble install`. All paths belong to the current user.
 set -euo pipefail
 cd "$(dirname "$0")"
 name="Cost Bubble"
@@ -13,42 +13,32 @@ job="$domain/$label"
 [[ "$(uname -s)" == Darwin ]] || { echo "This installer requires macOS." >&2; exit 1; }
 major="$(sw_vers -productVersion | cut -d. -f1)"
 (( major >= 14 )) || { echo "macOS 14 or later is required." >&2; exit 1; }
-if [[ "${1:-}" != "--signed" ]] && ! xcrun --find swiftc >/dev/null 2>&1; then
-    echo "A source build requires Apple's Command Line Tools." >&2
-    exit 1
-fi
-if ! /usr/bin/python3 -c 'import sqlite3, plistlib' >/dev/null 2>&1; then
-    echo "Install Apple's Command Line Tools with xcode-select --install, then run this installer again." >&2
-    exit 1
-fi
-node="$(command -v node || true)"
-if [[ "$node" != /* ]]; then
-    echo "Install Node.js 22.15 or later, then run this installer again." >&2
-    exit 1
-fi
-"$node" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || major === 22 && minor >= 15 ? 0 : 1)' ||
-    { echo "CodeBurn requires Node.js 22.15 or later." >&2; exit 1; }
 case "${1:-}" in
-    --signed|--with-codeburn)
-        # The login agent must be able to run after npm's temporary cache is cleared.
-        version=0.9.28
-        runtime="$HOME/Library/Application Support/Cost Bubble/codeburn-$version"
-        codeburn="$runtime/node_modules/.bin/codeburn"
-        if [[ ! -x "$codeburn" ]] || ! "$codeburn" --version >/dev/null 2>&1; then
-            mkdir -p "$runtime"
-            npm install --prefix "$runtime" --global=false --no-save --package-lock=false --no-audit --no-fund "codeburn@$version"
-        fi
-        ;;
-    "")
-        codeburn="$(command -v codeburn || true)"
-        if [[ "$codeburn" != /* ]]; then
-            echo "Run ./install.sh --with-codeburn to install the pricing reader too." >&2
-            exit 1
-        fi
-        ;;
-    *) echo "Usage: ./install.sh [--with-codeburn]" >&2; exit 1 ;;
+    --signed|"") ;;
+    *) echo "Usage: ./install.sh" >&2; exit 1 ;;
 esac
-"$codeburn" --version >/dev/null
+if [[ "${1:-}" != "--signed" ]] && ! xcrun --find swiftc >/dev/null 2>&1; then
+    echo "Building from source requires Apple's Command Line Tools (xcode-select --install)." >&2
+    exit 1
+fi
+python=""
+clt_installed=0
+if xcode-select -p >/dev/null 2>&1; then clt_installed=1; fi
+for candidate in "${PYTHON_BIN:-}" /opt/homebrew/bin/python3 /usr/local/bin/python3 "$(command -v python3 || true)" /usr/bin/python3; do
+    if [[ "$candidate" == "/usr/bin/python3" && "$clt_installed" -eq 0 ]]; then continue; fi
+    if [[ "$candidate" == /* && -x "$candidate" ]]; then
+        resolved="$("$candidate" -c 'import plistlib, sqlite3, sys; assert sys.version_info >= (3, 8); print(sys.executable)' 2>/dev/null || true)"
+        if [[ "$resolved" == /* && -x "$resolved" ]]; then
+            python="$resolved"
+            break
+        fi
+    fi
+done
+if [[ -z "$python" ]]; then
+    echo "Python 3.8+ with sqlite3 is required (install via Homebrew or xcode-select --install), then run this installer again." >&2
+    exit 1
+fi
+export PYTHON_BIN="$python"
 if [[ -e "$app" ]] && [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)" != "$label" ]]; then
     echo "An unrelated app already exists at $app. Choose a different location for it first." >&2
     exit 1
@@ -96,13 +86,17 @@ if [[ "${1:-}" == "--signed" ]]; then
 else
     ./build.sh "$stage/$name.app"
 fi
-/usr/bin/python3 - "$stage/agent.plist" "$label" "$app" "$codeburn" "$node" <<'PY'
+node_bin="$(command -v node || true)"
+"$python" - "$stage/agent.plist" "$label" "$app" "$python" "$node_bin" <<'PY'
 import os, plistlib, sys
 from pathlib import Path
-destination, label, app, codeburn, node = sys.argv[1:]
-bins = [str(Path(node).parent), str(Path(codeburn).parent), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
-env = {"PATH": os.pathsep.join(dict.fromkeys(bins)), "CODEBURN_BIN": codeburn}
-for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "CODEBURN_CACHE_DIR"):
+destination, label, app, python, node_bin = sys.argv[1:]
+bins = [str(Path(python).parent)]
+if node_bin.startswith("/"):
+    bins.append(str(Path(node_bin).parent))
+bins.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])
+env = {"PATH": os.pathsep.join(dict.fromkeys(bins)), "PYTHON_BIN": python}
+for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
     if os.environ.get(key):
         env[key] = str(Path(os.environ[key]).expanduser().resolve())
 with open(destination, "wb") as stream:

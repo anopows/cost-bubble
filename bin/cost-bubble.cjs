@@ -17,6 +17,6 @@ if (args.length === 1 && args[0] === 'install') {
   }
 } else {
   console.log('Usage: cost-bubble install');
-  console.log('Installs the macOS app, its pricing reader and its login agent for your account.');
+  console.log('Installs the macOS app and its login agent for your account.');
   if (args.length && !(args.length === 1 && ['--help', '-h'].includes(args[0]))) process.exitCode = 1;
 }

@@ -27,7 +27,7 @@ struct Usage: Decodable {
             return children.compactMap { $0[keyPath: field] }.reduce(parent, +)
         }
         let known = ([self] + children).compactMap(\.cost)
-        let partial = known.count < children.count + 1
+        let partial = known.count < children.count + 1 || ([self] + children).contains { $0.partialCost == true }
         let sum = known.reduce(0, +)
         let estimated = known.isEmpty || (partial && sum == 0) ? nil : sum
         return Usage(cost: estimated, ended: ended, calls: total(\.calls), inputTokens: total(\.inputTokens),
@@ -84,10 +84,22 @@ func formattedCost(_ value: Double?, pending: Bool) -> String {
     return value < 0.01 ? "<$0.01" : String(format: "$%.2f", value)
 }
 
+func pythonExecutable() -> URL {
+    var candidates: [String] = []
+    if let configured = ProcessInfo.processInfo.environment["PYTHON_BIN"], configured.hasPrefix("/") {
+        candidates.append(configured)
+    }
+    candidates += ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+    for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+        return URL(fileURLWithPath: path)
+    }
+    return URL(fileURLWithPath: "/usr/bin/python3")
+}
+
 func readSnapshot<T: Decodable>(_ arguments: [String]) -> T? {
     guard let reader = Bundle.main.url(forResource: "session_cost", withExtension: "py") else { return nil }
     let process = Process(), pipe = Pipe()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.executableURL = pythonExecutable()
     process.arguments = ["-B", reader.path] + arguments
     process.standardOutput = pipe
     process.standardError = FileHandle.nullDevice

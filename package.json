@@ -1,6 +1,6 @@
 {
   "name": "cost-bubble",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "A macOS cost HUD for Codex, Claude Code and Antigravity.",
   "license": "MIT",
   "repository": {
@@ -12,7 +12,7 @@
     "darwin"
   ],
   "engines": {
-    "node": ">=22.15.0"
+    "node": ">=18.0.0"
   },
   "bin": {
     "cost-bubble": "bin/cost-bubble.cjs"
@@ -24,7 +24,8 @@
     "scripts/unpack-release.sh",
     "scripts/verify-release-app.sh",
     "signed-release.json",
-    "docs/*.png"
+    "docs/*.png",
+    "docs/demo.gif"
   ],
   "scripts": {
     "prepack": "node scripts/signed-release.cjs"

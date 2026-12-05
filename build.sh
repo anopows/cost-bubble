@@ -19,7 +19,7 @@ case "${2:-}" in
     *) echo "Unknown build option: $2" >&2; exit 1 ;;
 esac
 install -m 644 Info.plist "$target/Contents/Info.plist"
-install -m 644 antigravity_context.py session_cost.py codex_sessions.py usage_activity.py reviewer_records.py local_database.py "$target/Contents/Resources/"
+install -m 644 antigravity_context.py session_cost.py codex_sessions.py usage_activity.py reviewer_records.py local_database.py pricing.py local_usage.py pricing_snapshot.json "$target/Contents/Resources/"
 # The release driver signs the assembled universal bundle with Developer ID.
 if [[ "${2:-}" != --release ]]; then
     /usr/bin/codesign --force --sign - "$target"

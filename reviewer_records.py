@@ -14,14 +14,22 @@ def lines(path):
         with path.open("rb") as stream:
             yield stream
         return
+    try:
+        from compression import zstd as py_zstd
+        with py_zstd.open(path, "rb") as stream:
+            yield stream
+        return
+    except ImportError:
+        pass
     binary = shutil.which("zstd")
     if binary:
         command = [binary, "-dc", "--", str(path)]
-    else:
-        # The installer already verifies a Node version with a streaming Zstandard decoder.
+    elif shutil.which("node"):
         command = ["node", "-e", "const fs=require('node:fs'),z=require('node:zlib');"
                    "require('node:stream').pipeline(fs.createReadStream(process.argv[1]),"
                    "z.createZstdDecompress(),process.stdout,e=>{if(e)process.exitCode=1})", str(path)]
+    else:
+        raise OSError("No Zstandard decoder available for compressed rollout")
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
         try:
             yield process.stdout

@@ -47,10 +47,8 @@ jobs:
             archives=("$RUNNER_TEMP"/cost-bubble-*.tgz)
             npm exec --yes --package="${archives[0]}" -- cost-bubble install
           else
-            ./install.sh --with-codeburn
+            ./install.sh
           fi
-          reader=$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:CODEBURN_BIN' "$HOME/Library/LaunchAgents/io.github.anopows.cost-bubble.plist")
-          "$reader" --version
           "$HOME/Applications/Cost Bubble.app/Contents/MacOS/SessionHUD" --check-bundle
           launchctl print "gui/$(id -u)/io.github.anopows.cost-bubble"
           launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"

@@ -1,19 +1,18 @@
-"""Resolve a visible desktop route to a local CodeBurn session estimate."""
+"""Resolve a visible desktop route to a local session estimate."""
 from collections import deque
 from datetime import datetime
 import json
 import math
 import os
 from pathlib import Path
-import shutil
 import sqlite3
-import subprocess
 import sys
 import uuid
 
-import antigravity_context
 import codex_sessions
 from local_database import read_database
+import local_usage
+import pricing
 import usage_activity
 
 HOME = Path.home()
@@ -116,7 +115,7 @@ def recent_sessions(provider, route, limit=12, extra_ids=()):
         try:
             data = json.loads(record.read_bytes())
             session = data.get("cliSessionId")
-            if (data.get("isArchived") or data.get("sessionId") != record.stem or not valid_id(session)):
+            if data.get("isArchived") or data.get("sessionId") != record.stem or not valid_id(session):
                 continue
             updated = data.get("lastActivityAt") or data.get("createdAt") or 0
             if session in sessions:
@@ -144,7 +143,6 @@ def claude_detail(session):
         return {}
     source = paths[0]
     result = {}
-    # Look at the tail only. A partial line or trailing progress event is common.
     with source.open("rb") as stream:
         start = max(0, source.stat().st_size - 8 * 1024 * 1024)
         stream.seek(start)
@@ -172,51 +170,8 @@ def claude_detail(session):
     return result
 
 
-def agy_detail(session, cascades=None):
-    result = {}
-    calls = agy_calls(session, cascades)
-    latest = None
-    for call in calls:
-        try:
-            stamp = datetime.fromisoformat(call["timestamp"].replace("Z", "+00:00")).timestamp()
-        except (ValueError, TypeError, KeyError, AttributeError):
-            continue
-        if latest is None or stamp >= latest[0]:
-            latest = stamp, call
-    if latest:
-        call = latest[1]
-        result.update(context=token_sum(call, "inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"),
-                      model=call.get("model"))
-        window = call.get("contextWindow")
-        if not (type(window) is int and window > 0) and valid_id(session):
-            key = call.get("deduplicationKey")
-            prefix = "antigravity:" + session + ":"
-            if isinstance(key, str) and key.startswith(prefix):
-                paths = [HOME / ".gemini" / app / "conversations" / (session + ".db")
-                         for app in ("antigravity", "antigravity-cli", "antigravity-ide")]
-                matches = [path for path in paths if path.is_file()]
-                if len(matches) == 1:
-                    window = antigravity_context.request_window(matches[0], key[len(prefix):])
-        if type(window) is int and window > 0:
-            result["contextWindow"] = window
-    return result
-
-
-def agy_cascades():
-    folder = Path(os.environ.get("CODEBURN_CACHE_DIR") or HOME / ".cache/codeburn")
-    cache = folder / "antigravity-results.v11.json"
-    if not cache.is_file():
-        return {}
-    data = json.loads(cache.read_bytes())
-    return data.get("cascades", {}) if data.get("version") == 11 else {}
-
-
-def agy_calls(session, cascades=None):
-    if cascades is None:
-        cascades = agy_cascades()
-    calls = cascades.get(session, {}).get("calls", [])
-    return [call for call in calls if call.get("provider") == "antigravity"
-            and call.get("sessionId") == session and not call.get("costIsEstimated")]
+def agy_detail(session):
+    return local_usage.antigravity_detail(session, HOME)
 
 
 def spend_stats(events, unit, now=None):
@@ -239,108 +194,45 @@ def cost_event(stamp, cost):
         return None
 
 
-def session_spend(provider, session):
+def session_spend(provider, session, now=None, catalog=None):
+    if provider == "claude":
+        return local_usage.claude_spend(session, HOME, now=now, catalog=catalog)
     if provider == "antigravity":
-        events = [cost_event(call.get("timestamp"), call.get("costUSD")) for call in agy_calls(session)]
-        return spend_stats([event for event in events if event is not None], "requests")
-    report = codeburn_json(["sessions", "--provider", "claude", "--id", session, "--why", "--format", "json"])
-    if not isinstance(report, dict) or report.get("sessionId") != session:
-        return {}
-    events = [cost_event(turn.get("ts"), turn.get("cost")) for turn in report.get("turns", [])]
-    result = spend_stats([event for event in events if event is not None], "turns")
-    # CodeBurn steps are offsets in milliseconds from the start of the turn.
-    # Only model steps carry request prices. Adding the turn total again would double-count.
-    requests = []
-    helpers = {}
-
-    def model_steps(base, steps):
-        if base is None:
-            return
-        for step in steps:
-            offset, cost = step.get("end"), step.get("cost")
-            if step.get("kind") == "model" and usage_activity.amount(offset) and usage_activity.amount(cost):
-                requests.append((base + offset / 1000, cost))
-
-    for turn in report.get("turns", []):
-        model_steps(usage_activity.event_time(turn.get("ts")), turn.get("steps", []))
-        for entry in turn.get("helpers", []):
-            key = entry.get("id")
-            if not key or key in helpers:
+        cat = catalog if catalog is not None else pricing.load_catalog(pricing.default_cache_path(HOME))
+        calls = local_usage.provider_calls("antigravity", HOME).get(session, [])
+        events = []
+        for call in calls:
+            if call.get("estimated") or call.get("ts") is None:
                 continue
-            item = usage_activity.helper(key, entry.get("agentType"), entry.get("model"))
-            for field in ("cost", "calls"):
-                if usage_activity.amount(entry.get(field)):
-                    item[field] = entry[field]
-            helpers[key] = item
-            steps = entry.get("steps") or []
-            model = next((s for s in steps if s.get("kind") == "model"), {})
-            base = usage_activity.event_time(entry.get("delegatedAt"))
-            first = usage_activity.event_time(entry.get("firstCallAt"))
-            if base is None and first is not None and usage_activity.amount(model.get("start")):
-                base = first - model["start"] / 1000
-            model_steps(base, steps)
-            # A single priced request still has an exact timestamp when step details are omitted.
-            if not steps and entry.get("calls") == 1:
-                event = cost_event(entry.get("lastCallAt"), item.get("cost"))
-                if event is not None:
-                    requests.append(event)
-    result.update(usage_activity.rollup(requests, datetime.now().timestamp()))
-    if helpers:
-        result["helpers"] = list(helpers.values())
-    helper_cost = report.get("helperCost")
-    if type(helper_cost) in (int, float) and math.isfinite(helper_cost) and helper_cost >= 0:
-        result["agentCost"] = helper_cost
-    return result
+            amt = pricing.cost(
+                call.get("model"),
+                input_tokens=call.get("in", 0),
+                output_tokens=call.get("out", 0),
+                cache_read=call.get("cr", 0),
+                cache_write=call.get("cw", 0),
+                cache_write_1h=call.get("cw1h", 0),
+                speed=call.get("speed", "standard"),
+                catalog=cat,
+            )
+            if amt is not None:
+                events.append((call["ts"], amt))
+        return spend_stats(events, "requests", now=now)
+    return {}
 
 
-def codeburn_json(arguments):
-    binary = os.environ.get("CODEBURN_BIN") or shutil.which("codeburn") or next((str(p) for p in (Path("/opt/homebrew/bin/codeburn"), Path("/usr/local/bin/codeburn")) if p.is_file()), None)
-    if not binary:
-        raise FileNotFoundError("CodeBurn is unavailable")
-    env = dict(os.environ)
-    env["PATH"] = os.pathsep.join(dict.fromkeys([*os.get_exec_path(env), str(Path(binary).parent)]))
-    run = subprocess.run([binary] + arguments,
-                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, timeout=20, check=True)
-    return json.loads(run.stdout)
+def session_report(provider, period="lifetime", now=None, catalog=None):
+    return local_usage.session_report(provider, HOME, period=period, now=now, catalog=catalog)
 
 
-def session_report(provider, period="lifetime"):
-    rows = codeburn_json(["sessions", "--provider", provider, "--period", period, "--format", "json"])
-    if not isinstance(rows, list):
-        raise ValueError("Unexpected CodeBurn session report")
-    report = {}
-    duplicates = set()
-    for row in rows:
-        session = row.get("sessionId")
-        if row.get("provider") != provider or not isinstance(session, str) or not session:
-            continue
-        if session in report:
-            duplicates.add(session)
-            continue
-        cost = row.get("cost")
-        priced = usage_activity.amount(cost) and (cost > 0 or bool(row.get("costBasis")))
-        report[session] = {
-            "cost": cost if priced else None,
-            **{k: row[k] for k in ("calls", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens")
-               if type(row.get(k)) is int and row[k] >= 0},
-        }
-        ended = usage_activity.event_time(row.get("endedAt"))
-        if ended is not None:
-            report[session]["ended"] = ended
-    for session in duplicates:
-        del report[session]
-    return report
-
-
-def read_cost(provider, session):
-    return session_report(provider).get(session, {}).get("cost")
+def read_cost(provider, session, catalog=None):
+    return session_report(provider, catalog=catalog).get(session, {}).get("cost")
 
 
 def main():
     if sys.argv[1:2] in (["--overview"], ["--helpers"]) and len(sys.argv) == 3:
         return usage_activity.overview(sys.argv[2], HOME, metadata_only=sys.argv[1] == "--helpers")
     if sys.argv[1:] == ["--check-bundle"]:
-        return {"reader": True}
+        return {"reader": True, "pricing": len(pricing._load_snapshot()) > 0}
     if sys.argv[1:2] in (["--report"], ["--today"]) and sys.argv[2:] in (["claude"], ["antigravity"], ["codex"]):
         return session_report(sys.argv[2], "today" if sys.argv[1] == "--today" else "lifetime")
     if sys.argv[1:2] == ["--picker-title"] and len(sys.argv) == 3 and valid_id(sys.argv[2]):
@@ -351,7 +243,6 @@ def main():
     if sys.argv[1:2] in (["--details"], ["--detail"]) and len(sys.argv) >= 4:
         provider = sys.argv[2]
         results = {}
-        cascades = agy_cascades() if provider == "antigravity" else None
         for session in dict.fromkeys(sys.argv[3:]):
             if not valid_id(session):
                 continue
@@ -361,7 +252,7 @@ def main():
                 elif provider == "claude":
                     results[session] = claude_detail(session)
                 elif provider == "antigravity":
-                    results[session] = agy_detail(session, cascades)
+                    results[session] = agy_detail(session)
             except (OSError, ValueError, sqlite3.Error):
                 continue
         return results if sys.argv[1] == "--details" else results.get(sys.argv[3], {})
@@ -390,7 +281,7 @@ def main():
     if "--identity" not in sys.argv[3:]:
         try:
             result["cost"] = read_cost(provider, session)
-        except (subprocess.SubprocessError, OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, sqlite3.Error):
             result["cost"] = None
     return result
 
@@ -398,5 +289,5 @@ def main():
 if __name__ == "__main__":
     try:
         print(json.dumps(main(), allow_nan=False))
-    except (ValueError, OSError, TypeError, KeyError, sqlite3.Error, subprocess.SubprocessError):
+    except (ValueError, OSError, TypeError, KeyError, sqlite3.Error):
         sys.exit(1)
