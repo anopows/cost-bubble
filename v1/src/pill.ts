@@ -86,12 +86,15 @@ function render(): void {
 
   const rowsHtml = state.rows
     .map((row) => {
-      const priceClass = `row-price digits ${row.current ? 'current' : 'other'}${row.burnHot ? ' hot' : ''}`;
+      const priceActive = state!.activeDetailRowId === row.id && state!.activeDetailPart === 'price';
+      const tokensActive = state!.activeDetailRowId === row.id && state!.activeDetailPart === 'tokens';
+      const priceClass = `row-price digits ${row.current ? 'current' : 'other'}${row.burnHot ? ' hot' : ''}${priceActive ? ' active' : ''}`;
+      const barsClass = `row-bars${tokensActive ? ' active' : ''}`;
       const toneColor = TONE_COLORS[row.tokenTone] ?? TONE_COLORS.mint;
       return `<div class="chat-row" data-row-id="${esc(row.id)}" style="opacity:${row.opacity.toFixed(3)}">
         ${row.burnHot ? `<span class="burn-dot"></span>` : ''}
         <span class="${priceClass}" data-part="price" aria-description="${esc(row.tooltip)}">${esc(row.amount)}</span>
-        <span class="row-bars" data-part="tokens">${signalBarsSvg(row)}</span>
+        <span class="${barsClass}" data-part="tokens">${signalBarsSvg(row)}</span>
         ${
           row.inlineTokens
             ? `<span class="row-inline-tokens digits" data-part="tokens" style="color:${toneColor}">${esc(row.inlineTokens)}</span>`
@@ -113,40 +116,6 @@ function render(): void {
     ${headerHtml}
     <div class="rows-wrap">${rowsHtml}</div>
   </div>`;
-
-  requestAnimationFrame(reportRowBoxes);
-}
-
-let lastBoxesSig = '';
-function reportRowBoxes(): void {
-  const rowEls = appEl.querySelectorAll<HTMLElement>('.chat-row[data-row-id]');
-  const boxes: Array<{
-    id: string;
-    price: { x: number; y: number; width: number; height: number };
-    bars: { x: number; y: number; width: number; height: number };
-  }> = [];
-  rowEls.forEach((rowEl) => {
-    const id = rowEl.dataset.rowId;
-    if (!id) return;
-    const priceEl = rowEl.querySelector<HTMLElement>('.row-price');
-    const barsEl = rowEl.querySelector<HTMLElement>('.row-bars');
-    const pr = priceEl?.getBoundingClientRect();
-    const br = barsEl?.getBoundingClientRect();
-    boxes.push({
-      id,
-      price: pr
-        ? { x: pr.left, y: pr.top, width: pr.width, height: pr.height }
-        : { x: 0, y: 0, width: 0, height: 0 },
-      bars: br
-        ? { x: br.left, y: br.top, width: br.width, height: br.height }
-        : { x: 0, y: 0, width: 0, height: 0 },
-    });
-  });
-  const sig = JSON.stringify(boxes);
-  if (sig !== lastBoxesSig) {
-    lastBoxesSig = sig;
-    void invoke('report_row_boxes', { boxes });
-  }
 }
 
 function findRowTarget(target: EventTarget | null): { id: string; part: RowPart } | null {
@@ -158,14 +127,6 @@ function findRowTarget(target: EventTarget | null): { id: string; part: RowPart 
   const partEl = target.closest<HTMLElement>('[data-part]');
   const part = (partEl?.dataset.part as RowPart | undefined) ?? 'title';
   return { id, part };
-}
-
-let lastHoveredKey = '';
-function emitHover(rowId: string | null, part: RowPart | null): void {
-  const key = `${rowId ?? ''}:${part ?? ''}`;
-  if (key === lastHoveredKey) return;
-  lastHoveredKey = key;
-  void invoke('hover_part', { rowId, part });
 }
 
 window.addEventListener('pointermove', (e) => {
@@ -185,16 +146,6 @@ window.addEventListener('pointermove', (e) => {
       return;
     }
   }
-  const hit = findRowTarget(e.target);
-  if (hit && hit.part !== 'title') {
-    emitHover(hit.id, hit.part);
-  } else {
-    emitHover(null, null);
-  }
-});
-
-appEl.addEventListener('pointerleave', () => {
-  if (!dragging && !resizing) emitHover(null, null);
 });
 
 appEl.addEventListener('pointerdown', (e) => {
@@ -289,8 +240,6 @@ window.addEventListener('keydown', (e) => {
 });
 
 async function init() {
-  document.fonts.addEventListener('loadingdone', reportRowBoxes);
-  new ResizeObserver(() => reportRowBoxes()).observe(appEl);
   await listen<PillState>('pill-state', (event) => {
     state = event.payload;
     render();

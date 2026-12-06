@@ -242,10 +242,21 @@ body {
   font-size: calc(15px * var(--z));
   font-weight: 650;
   line-height: 1;
-  margin-right: calc(9px * var(--z));
+  margin-left: calc(-3px * var(--z));
+  margin-right: calc(6px * var(--z));
   flex-shrink: 0;
   cursor: pointer;
-  padding: 1px 0;
+  padding: 1px calc(3px * var(--z));
+  border-radius: 4px;
+  transition: background-color 100ms ease;
+}
+
+.row-price:hover {
+  background: rgba(var(--fg-rgb), 0.10);
+}
+
+.row-price.active {
+  background: rgba(var(--fg-rgb), 0.16);
 }
 
 .row-price.current {
@@ -265,13 +276,25 @@ body {
 }
 
 .row-bars {
-  width: calc(17px * var(--z));
-  height: calc(15px * var(--z));
-  margin-right: calc(7px * var(--z));
+  width: calc(21px * var(--z));
+  height: calc(17px * var(--z));
+  padding: calc(1px * var(--z)) calc(2px * var(--z));
+  margin-left: calc(-2px * var(--z));
+  margin-right: calc(5px * var(--z));
+  border-radius: 4px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.row-bars:hover {
+  background: rgba(var(--fg-rgb), 0.10);
+}
+
+.row-bars.active {
+  background: rgba(var(--fg-rgb), 0.16);
 }
 
 .row-bars svg {

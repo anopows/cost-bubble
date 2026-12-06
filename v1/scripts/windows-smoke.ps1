@@ -141,7 +141,10 @@ try {
     Wait-For 'two expanded rows' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 60*$scale }
     $r=Bounds $pill
     $null=[Desktop]::SetCursorPos($r.Left+19*$scale,$r.Top+36*$scale)
-    Wait-For 'cost breakdown' { Visible 'Cost Bubble Detail' }
+    Start-Sleep -Milliseconds 600
+    if (Visible 'Cost Bubble Detail') { throw 'Cost breakdown opened on hover instead of click' }
+    Click
+    Wait-For 'cost breakdown on click' { Visible 'Cost Bubble Detail' }
     if ($env:RUNNER_TEMP) {
         Add-Type -AssemblyName System.Drawing
         $d = Bounds (Handle 'Cost Bubble Detail')
@@ -157,11 +160,10 @@ try {
             $image.Save((Join-Path $env:RUNNER_TEMP 'windows-hud.png'),[Drawing.Imaging.ImageFormat]::Png)
         } finally { $g.Dispose(); $image.Dispose() }
     }
-    Click
     $null=[Desktop]::SetCursorPos($point.X,$point.Y)
     if ([Desktop]::GetAncestor([Desktop]::WindowFromPoint($point),2) -ne $hostWindow) { throw 'Outside click did not target the provider' }
     Start-Sleep -Milliseconds 800
-    if (!(Visible 'Cost Bubble Detail') -or [Desktop]::GetForegroundWindow() -ne $hostWindow) { throw 'Pin or non-activating click failed' }
+    if (!(Visible 'Cost Bubble Detail') -or [Desktop]::GetForegroundWindow() -ne $hostWindow) { throw 'Click-open detail or non-activating click failed' }
     Click
     Wait-For 'outside-click dismissal' { !(Visible 'Cost Bubble Detail') }
     $r=Bounds $pill

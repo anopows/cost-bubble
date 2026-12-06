@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use controller::{HudController, RowHitBox, RowPart};
+use controller::{HudController, RowPart};
 use tauri::{AppHandle, Manager, State};
 
 pub struct SharedController(pub Arc<Mutex<HudController>>);
@@ -17,8 +17,6 @@ pub struct SharedController(pub Arc<Mutex<HudController>>);
 pub enum HudAction {
     Tick,
     FrontendReady(String),
-    HoverPart(Option<String>, Option<RowPart>),
-    ReportRowBoxes(Vec<RowHitBox>),
     ClickRow(String, RowPart),
     ClickSubagent(String),
     DismissDetail,
@@ -57,8 +55,6 @@ pub fn dispatch_action(app: &AppHandle, action: HudAction) {
         match action {
             HudAction::Tick => ctrl.tick(&handle),
             HudAction::FrontendReady(label) => ctrl.reemit_state(&handle, &label),
-            HudAction::HoverPart(row_id, part) => ctrl.on_hover_part(&handle, row_id, part),
-            HudAction::ReportRowBoxes(boxes) => ctrl.on_report_row_boxes(&handle, boxes),
             HudAction::ClickRow(row_id, part) => ctrl.on_click_row(&handle, row_id, part),
             HudAction::ClickSubagent(id) => ctrl.on_click_subagent(&handle, id),
             HudAction::DismissDetail => ctrl.dismiss_locked_detail(&handle),
@@ -90,16 +86,6 @@ pub fn dispatch_action(app: &AppHandle, action: HudAction) {
 #[tauri::command]
 fn frontend_ready(app: AppHandle, label: String) {
     dispatch_action(&app, HudAction::FrontendReady(label));
-}
-
-#[tauri::command]
-fn hover_part(app: AppHandle, row_id: Option<String>, part: Option<RowPart>) {
-    dispatch_action(&app, HudAction::HoverPart(row_id, part));
-}
-
-#[tauri::command]
-fn report_row_boxes(app: AppHandle, boxes: Vec<RowHitBox>) {
-    dispatch_action(&app, HudAction::ReportRowBoxes(boxes));
 }
 
 #[tauri::command]
@@ -205,8 +191,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             frontend_ready,
-            hover_part,
-            report_row_boxes,
             click_row,
             click_subagent,
             dismiss_detail,

@@ -42,8 +42,8 @@ function fmtClock(ts: number | null): string | null {
 function renderPinBar(b: CostBreakdown): string {
   if (!b.pinned) return '';
   return `<div class="pin-bar">
-    <span class="pin-label">Pinned · Click outside to close</span>
-    <button class="pin-close" id="dismiss-pin" aria-label="Unpin breakdown">×</button>
+    <span class="pin-label">Click outside to close</span>
+    <button class="pin-close" id="dismiss-pin" aria-label="Close breakdown">×</button>
   </div>`;
 }
 

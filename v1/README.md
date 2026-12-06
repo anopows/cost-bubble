@@ -38,7 +38,7 @@ npm --prefix v1 run tauri -- build --bundles app
 
 ### Linux
 
-On Ubuntu 24.04, install the Debian package for your processor with `sudo apt install ./cost-bubble_1.0.0_amd64.deb` (or the `arm64` package). Launch **Cost Bubble** from the applications menu. The floating pill follows supported chat windows on X11. Hover over a price or token meter to see its breakdown, click to pin it, and click outside to dismiss it. On Wayland, the tray menu shows spend on desktops with StatusNotifier/AppIndicator support.
+On Ubuntu 24.04, install the Debian package for your processor with `sudo apt install ./cost-bubble_1.0.0_amd64.deb` (or the `arm64` package). Launch **Cost Bubble** from the applications menu. The floating pill follows supported chat windows on X11. Click a price or token meter to open its breakdown, and click again, press `×`, or click outside to close it. On Wayland, the tray menu shows spend on desktops with StatusNotifier/AppIndicator support.
 
 The pill and detail popups share an appearance. Choose **≡ → Appearance → Automatic, Light or Dark**. Automatic follows the system on macOS. On X11 it checks three pixels along the active provider’s top edge and uses the system preference when the result is ambiguous. A running X11 compositor supplies translucent surfaces. Without one, the HUD uses a solid fill with rounded corners.
 

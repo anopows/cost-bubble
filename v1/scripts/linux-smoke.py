@@ -161,33 +161,37 @@ def test(binary):
             run("xdotool", "mousemove", str(px+dx*scale), str(py+dy*scale))
         point(60, 12)
         wait_for("expanded rows", lambda: geometry(pill)[3] >= 60*scale)
-        point(19, 36)
-        detail = wait_for("cost breakdown on hover", lambda: window("Cost Bubble Detail"))
-        wait_for("dark detail corners and fill", lambda: check_paint(detail, dark_bg, dark, .94))
-        # Park on the price past GTK's tooltip delay. Only the styled breakdown should open.
-        time.sleep(1.2)
-        for wid in re.findall(r"^\s+(0x[\da-f]+) ", run("xwininfo", "-root", "-children"), re.MULTILINE):
-            if "_NET_WM_WINDOW_TYPE_TOOLTIP" in run("xprop", "-id", wid, "_NET_WM_WINDOW_TYPE"):
-                assert "IsViewable" not in run("xwininfo", "-id", wid), "native tooltip covers the breakdown"
-        assert run("xdotool", "getactivewindow") == host
-        run("xdotool", "mousedown", "1")
-        time.sleep(.12)
-        run("xdotool", "mouseup", "1")
-        assert run("xdotool", "getactivewindow") == host
-        point(430, 240)
-        time.sleep(.7)
-        assert window("Cost Bubble Detail") == detail, "detail lost its pin"
-        run("xdotool", "click", "1")
         def hidden(title):
             try:
                 return not window(title)
             except subprocess.CalledProcessError:
                 return True
+        point(19, 36)
+        # Hovering the price must NOT open the breakdown or a native tooltip.
+        time.sleep(1.2)
+        assert hidden("Cost Bubble Detail"), "cost breakdown should not open on hover"
+        for wid in re.findall(r"^\s+(0x[\da-f]+) ", run("xwininfo", "-root", "-children"), re.MULTILINE):
+            if "_NET_WM_WINDOW_TYPE_TOOLTIP" in run("xprop", "-id", wid, "_NET_WM_WINDOW_TYPE"):
+                assert "IsViewable" not in run("xwininfo", "-id", wid), "native tooltip covers the HUD"
+        assert run("xdotool", "getactivewindow") == host
+        run("xdotool", "mousedown", "1")
+        time.sleep(.12)
+        run("xdotool", "mouseup", "1")
+        detail = wait_for("cost breakdown on click", lambda: window("Cost Bubble Detail"))
+        wait_for("dark detail corners and fill", lambda: check_paint(detail, dark_bg, dark, .94))
+        assert run("xdotool", "getactivewindow") == host
+        point(430, 240)
+        time.sleep(.7)
+        assert window("Cost Bubble Detail") == detail, "detail closed before outside click"
+        run("xdotool", "click", "1")
         wait_for("outside-click dismissal", lambda: hidden("Cost Bubble Detail"))
         point(60, 12)
         wait_for("second expansion", lambda: geometry(pill)[3] >= 60*scale)
         point(65, 36)
-        wait_for("token breakdown on hover", lambda: window("Cost Bubble Detail"))
+        time.sleep(.5)
+        assert hidden("Cost Bubble Detail"), "token breakdown should not open on hover"
+        run("xdotool", "click", "1")
+        wait_for("token breakdown on click", lambda: window("Cost Bubble Detail"))
         point(100, 56)
         run("xdotool", "click", "1")
         uri = home / "opened-uri"
@@ -199,7 +203,7 @@ def test(binary):
         wait_for("zoom reset", lambda: geometry(pill)[2] == 336 * scale)
         run("xdotool", "windowminimize", host)
         wait_for("HUD hiding on focus loss", lambda: hidden("Cost Bubble"))
-        print(f"PASS X11 at {scale}x: light/dark fill and corners (composited={composite}), focus, rows, hover, pin, outside click, URI handler, zoom, hide")
+        print(f"PASS X11 at {scale}x: light/dark fill and corners (composited={composite}), focus, rows, click-only detail, outside click, URI handler, zoom, hide")
 
 
 if __name__ == "__main__":

@@ -38,13 +38,6 @@ pub struct RowTarget {
     pub chat_route: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct RowHitBox {
-    pub id: String,
-    pub price: Rect,
-    pub bars: Rect,
-}
-
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct HudAppearance {
     pub theme: Theme,
@@ -185,10 +178,6 @@ pub struct HudController {
     hover_active: bool,
     collapse_deadline: Option<Instant>,
     locked_detail: Option<RowTarget>,
-    hovered_detail: Option<RowTarget>,
-    detail_grace_until: Option<Instant>,
-    pointer_part: Option<(String, RowPart)>,
-    row_boxes: Vec<RowHitBox>,
     last_detail_cursor: Option<(i32, i32)>,
     notice: Option<(String, Instant)>,
 
@@ -280,10 +269,6 @@ impl HudController {
             hover_active: false,
             collapse_deadline: None,
             locked_detail: None,
-            hovered_detail: None,
-            detail_grace_until: None,
-            pointer_part: None,
-            row_boxes: Vec::new(),
             last_detail_cursor: None,
             notice: None,
             dragging: false,
@@ -378,8 +363,6 @@ impl HudController {
                             {
                                 self.navigation_ticket += 1;
                                 self.locked_detail = None;
-                                self.hovered_detail = None;
-                                self.detail_grace_until = None;
                                 self.next_list = Instant::now() - Duration::from_secs(60);
                             }
                             self.idle_surface = false;
@@ -665,10 +648,6 @@ impl HudController {
         self.recent_chats.clear();
         self.row_chats.clear();
         self.locked_detail = None;
-        self.hovered_detail = None;
-        self.detail_grace_until = None;
-        self.pointer_part = None;
-        self.row_boxes.clear();
         self.last_detail_cursor = None;
         self.hover_active = false;
         self.collapse_deadline = None;
@@ -754,8 +733,6 @@ impl HudController {
                 self.idle_surface = true;
                 self.current_title.clear();
                 self.locked_detail = None;
-                self.hovered_detail = None;
-                self.detail_grace_until = None;
                 self.next_list = Instant::now() - Duration::from_secs(60);
             }
             self.refresh_list(provider);
@@ -1137,8 +1114,6 @@ impl HudController {
                 Some(dl) if Instant::now() >= dl => {
                     self.collapse_deadline = None;
                     self.hover_active = false;
-                    self.hovered_detail = None;
-                    self.pointer_part = None;
                     self.suppress_hover = false;
                 }
                 _ => {}
@@ -1360,82 +1335,19 @@ impl HudController {
 
         self.refresh_token_details(provider, &chats);
 
-        // Determine active hovered/locked detail target BEFORE building DisplayRows (so inlineTokens shows cleanly).
-        // Hit-test native cursor coordinates against reported row boxes so hover works even when Cost Bubble is unfocused.
+        // Cost and token detail popouts open only on click (`locked_detail`), never on hover.
         let cursor_pos = self.platform.cursor_position();
-        let in_detail_or_gap = self.detail_visible
-            && cursor_pos
-                .is_some_and(|(mx, my)| self.detail_frame.inset_by(-6.0, -12.0).contains(mx, my));
-
-        let native_hit: Option<(String, RowPart)> = if expanded && self.panel_visible {
-            cursor_pos.and_then(|(mx, my)| {
-                if !self.panel_frame.contains(mx, my) {
-                    return None;
-                }
-                let lx = mx - self.panel_frame.x;
-                let ly = my - self.panel_frame.y;
-                for rb in &self.row_boxes {
-                    if rb.bars.inset_by(-2.0, -2.0).contains(lx, ly) {
-                        return Some((rb.id.clone(), RowPart::Tokens));
-                    }
-                    if rb.price.inset_by(-2.0, -2.0).contains(lx, ly) {
-                        return Some((rb.id.clone(), RowPart::Price));
-                    }
-                }
-                None
-            })
-        } else {
-            None
-        };
 
         let locked_idx = self
             .locked_detail
             .as_ref()
             .and_then(|l| chats.iter().position(|c| c.id == l.chat_id));
 
-        let mut hovered_idx: Option<(usize, RowPart)> = None;
-        if expanded && locked_idx.is_none() {
-            let hit = native_hit.as_ref().or(self.pointer_part.as_ref());
-            if let Some((ref pid, part)) = hit {
-                if *part != RowPart::Title {
-                    if let Some(idx) = chats.iter().position(|c| &c.id == pid) {
-                        hovered_idx = Some((idx, *part));
-                        self.hovered_detail = Some(RowTarget {
-                            part: *part,
-                            revision: self.revision,
-                            chat_id: chats[idx].id.clone(),
-                            chat_title: chats[idx].title.clone(),
-                            chat_route: chats[idx].route.clone(),
-                        });
-                        self.detail_grace_until = Some(Instant::now() + Duration::from_millis(320));
-                    }
-                }
-            }
-            if hovered_idx.is_none() {
-                if in_detail_or_gap {
-                    self.detail_grace_until = Some(Instant::now() + Duration::from_millis(240));
-                }
-                let grace_ok = self
-                    .detail_grace_until
-                    .is_some_and(|dl| Instant::now() < dl);
-                if in_detail_or_gap || self.collapse_deadline.is_some() || grace_ok {
-                    if let Some(ref prev) = self.hovered_detail {
-                        if let Some(idx) = chats.iter().position(|c| c.id == prev.chat_id) {
-                            hovered_idx = Some((idx, prev.part));
-                        }
-                    }
-                } else {
-                    self.hovered_detail = None;
-                    self.detail_grace_until = None;
-                }
-            }
-        }
-
         let active_detail = if let (Some(idx), Some(ref locked)) = (locked_idx, &self.locked_detail)
         {
             Some((idx, locked.part, true))
         } else {
-            hovered_idx.map(|(idx, part)| (idx, part, false))
+            None
         };
 
         let show_arrow = self.scope.is_some() && chats.len() > 1;
@@ -1769,23 +1681,6 @@ impl HudController {
 
     // --- Frontend & Tray Actions ---
 
-    pub fn on_hover_part(&mut self, app: &AppHandle, row_id: Option<String>, part: Option<RowPart>) {
-        self.pointer_part = match (row_id, part) {
-            (Some(id), Some(p)) => Some((id, p)),
-            _ => None,
-        };
-        self.update_hover(app);
-    }
-
-    pub fn on_report_row_boxes(&mut self, app: &AppHandle, boxes: Vec<RowHitBox>) {
-        if self.row_boxes != boxes {
-            self.row_boxes = boxes;
-            if self.panel_visible && self.hover_active {
-                self.update_hover(app);
-            }
-        }
-    }
-
     pub fn on_report_detail_height(&mut self, app: &AppHandle, content_height: f64) {
         if !content_height.is_finite() || content_height < 40.0 {
             return;
@@ -1818,9 +1713,11 @@ impl HudController {
                 .locked_detail
                 .as_ref()
                 .is_some_and(|l| l.chat_id == chat.id && l.part == part);
+            self.detail_measured_height = None;
             self.locked_detail = if same {
                 None
             } else {
+                self.suppress_hover = false;
                 Some(RowTarget {
                     part,
                     revision: self.revision,
@@ -1834,6 +1731,7 @@ impl HudController {
         }
 
         self.locked_detail = None;
+        self.detail_measured_height = None;
         if self.scope.as_deref() == Some(chat.id.as_str()) {
             self.update_hover(app);
             return;
@@ -1899,8 +1797,6 @@ impl HudController {
             return;
         }
         self.locked_detail = None;
-        self.hovered_detail = None;
-        self.detail_grace_until = None;
         let url = format!("codex://threads/{}", sub_id);
         if self.platform.open_deep_link(Provider::Codex, &url).is_err() {
             self.notice = Some((
@@ -1913,8 +1809,6 @@ impl HudController {
 
     pub fn dismiss_locked_detail(&mut self, app: &AppHandle) {
         self.locked_detail = None;
-        self.hovered_detail = None;
-        self.detail_grace_until = None;
         if !self.pointer_inside_hud() {
             self.hover_active = false;
         }
@@ -2023,8 +1917,6 @@ impl HudController {
     pub fn close_list(&mut self, app: &AppHandle) {
         self.pinned = false;
         self.locked_detail = None;
-        self.hovered_detail = None;
-        self.detail_grace_until = None;
         self.suppress_hover = true;
         self.hover_active = false;
         self.collapse_deadline = None;
@@ -2033,8 +1925,7 @@ impl HudController {
 
     pub fn handle_escape(&mut self, app: &AppHandle) {
         if self.locked_detail.is_some() {
-            self.locked_detail = None;
-            self.update_hover(app);
+            self.dismiss_locked_detail(app);
         } else {
             self.close_list(app);
         }

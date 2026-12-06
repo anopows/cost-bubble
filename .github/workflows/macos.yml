@@ -29,6 +29,7 @@ jobs:
       - name: Build and verify app
         run: |
           bash -n install.sh
+          bash -n scripts/install.sh
           ./build.sh "$RUNNER_TEMP/Cost Bubble.app"
           "$RUNNER_TEMP/Cost Bubble.app/Contents/MacOS/cost-bubble" --check-bundle
       - name: Test signed distribution checks
