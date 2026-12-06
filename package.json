@@ -1,6 +1,6 @@
 {
   "name": "cost-bubble",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "macOS installer for the Cost Bubble cross-platform desktop HUD.",
   "license": "MIT",
   "repository": {
