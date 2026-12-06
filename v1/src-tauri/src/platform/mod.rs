@@ -1,0 +1,210 @@
+use serde::{Deserialize, Serialize};
+use tauri::WebviewWindow;
+
+#[cfg(target_os = "macos")]
+pub mod macos;
+
+#[cfg(target_os = "linux")]
+pub mod linux;
+
+#[cfg(target_os = "windows")]
+pub mod windows;
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod routes;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    Codex,
+    Claude,
+    Antigravity,
+}
+
+impl Provider {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Provider::Codex => "codex",
+            Provider::Claude => "claude",
+            Provider::Antigravity => "antigravity",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Rect {
+    pub fn is_empty(&self) -> bool {
+        self.width <= 0.0 || self.height <= 0.0
+    }
+
+    pub fn max_x(&self) -> f64 {
+        self.x + self.width
+    }
+
+    pub fn max_y(&self) -> f64 {
+        self.y + self.height
+    }
+
+    pub fn mid_y(&self) -> f64 {
+        self.y + self.height * 0.5
+    }
+
+    pub fn contains(&self, px: f64, py: f64) -> bool {
+        px >= self.x && px <= self.max_x() && py >= self.y && py <= self.max_y()
+    }
+
+    pub fn inset_by(&self, dx: f64, dy: f64) -> Rect {
+        Rect {
+            x: self.x + dx,
+            y: self.y + dy,
+            width: (self.width - 2.0 * dx).max(0.0),
+            height: (self.height - 2.0 * dy).max(0.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Surface {
+    pub provider: Provider,
+    pub app_id: String,
+    pub frame: Rect,
+    pub sidebar_edge: f64,
+    pub route: Option<String>,
+    pub screen_visible: Rect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyAction {
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Escape,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickerStepOutcome {
+    Opened,
+    Pending,
+    Message(String),
+}
+
+pub trait DesktopPlatform: Send {
+    fn host_theme(&self) -> crate::prefs::Theme {
+        crate::prefs::Theme::Auto
+    }
+    fn translucent(&self) -> bool {
+        true
+    }
+    fn is_accessibility_trusted(&self) -> bool;
+    fn prompt_accessibility(&self);
+    fn open_accessibility_settings(&self);
+    fn frontmost_surface(&mut self) -> Option<Surface>;
+    fn cursor_position(&self) -> Option<(f64, f64)>;
+    fn open_deep_link(&self, provider: Provider, url: &str) -> Result<(), String>;
+    fn try_press_antigravity_sidebar(&self, chat_id: &str) -> bool;
+    fn trigger_antigravity_picker(&mut self) -> bool;
+    fn step_antigravity_picker(
+        &self,
+        chat_title: &str,
+        title_verified: bool,
+        attempt_remaining: u8,
+    ) -> PickerStepOutcome;
+    fn configure_hud_window(&self, window: &WebviewWindow);
+    fn show_hud_window(&self, window: &WebviewWindow);
+    fn hide_hud_window(&self, window: &WebviewWindow);
+    fn set_hud_window_frame(&self, window: &WebviewWindow, rect: Rect);
+    fn sync_outside_click_monitor(
+        &mut self,
+        active: bool,
+        on_click: Box<dyn Fn(f64, f64) + Send + Sync>,
+    );
+    fn sync_zoom_hotkeys(
+        &mut self,
+        active: bool,
+        on_action: Box<dyn Fn(HotkeyAction) + Send + Sync>,
+    );
+}
+
+#[cfg(target_os = "macos")]
+pub fn create_platform() -> Box<dyn DesktopPlatform> {
+    Box::new(macos::MacPlatform::new())
+}
+
+#[cfg(target_os = "linux")]
+pub fn create_platform() -> Box<dyn DesktopPlatform> {
+    Box::new(linux::LinuxPlatform::new())
+}
+
+#[cfg(target_os = "windows")]
+pub fn create_platform() -> Box<dyn DesktopPlatform> {
+    Box::new(windows::WindowsPlatform::new())
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+pub fn create_platform() -> Box<dyn DesktopPlatform> {
+    Box::new(StubPlatform)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+struct StubPlatform;
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+impl DesktopPlatform for StubPlatform {
+    fn is_accessibility_trusted(&self) -> bool {
+        true
+    }
+    fn prompt_accessibility(&self) {}
+    fn open_accessibility_settings(&self) {}
+    fn frontmost_surface(&mut self) -> Option<Surface> {
+        None
+    }
+    fn cursor_position(&self) -> Option<(f64, f64)> {
+        None
+    }
+    fn open_deep_link(&self, _provider: Provider, _url: &str) -> Result<(), String> {
+        Err("Not implemented on this OS yet".to_string())
+    }
+    fn try_press_antigravity_sidebar(&self, _chat_id: &str) -> bool {
+        false
+    }
+    fn trigger_antigravity_picker(&mut self) -> bool {
+        false
+    }
+    fn step_antigravity_picker(
+        &self,
+        _chat_title: &str,
+        _title_verified: bool,
+        _attempt_remaining: u8,
+    ) -> PickerStepOutcome {
+        PickerStepOutcome::Message("Not implemented on this OS yet".to_string())
+    }
+    fn configure_hud_window(&self, _window: &WebviewWindow) {}
+    fn show_hud_window(&self, window: &WebviewWindow) {
+        let _ = window.show();
+    }
+    fn hide_hud_window(&self, window: &WebviewWindow) {
+        let _ = window.hide();
+    }
+    fn set_hud_window_frame(&self, window: &WebviewWindow, rect: Rect) {
+        let _ = window.set_position(tauri::LogicalPosition::new(rect.x, rect.y));
+        let _ = window.set_size(tauri::LogicalSize::new(rect.width, rect.height));
+    }
+    fn sync_outside_click_monitor(
+        &mut self,
+        _active: bool,
+        _on_click: Box<dyn Fn(f64, f64) + Send + Sync>,
+    ) {
+    }
+    fn sync_zoom_hotkeys(
+        &mut self,
+        _active: bool,
+        _on_action: Box<dyn Fn(HotkeyAction) + Send + Sync>,
+    ) {
+    }
+}

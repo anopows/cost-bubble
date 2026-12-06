@@ -1,0 +1,33 @@
+use std::collections::HashSet;
+use std::env;
+
+use cost_bubble_core::{AppPaths, SessionEngine};
+use serde_json::json;
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let paths = AppPaths::system();
+    let allow_network = env::var("COST_BUBBLE_NO_NETWORK").as_deref() != Ok("1");
+    let mut engine = SessionEngine::new(paths, allow_network);
+
+    let out = match args.first().map(String::as_str) {
+        Some("--check-bundle") => json!({ "reader": true, "pricing": engine.check_bundle() }),
+        Some("--daily-summary") => json!(engine.daily_summary()),
+        Some("--report") if args.len() == 2 => json!(engine.report(&args[1], "lifetime")),
+        Some("--today") if args.len() == 2 => json!(engine.report(&args[1], "today")),
+        Some("--overview") if args.len() == 2 => json!(engine.overview(&args[1], false)),
+        Some("--helpers") if args.len() == 2 => json!(engine.overview(&args[1], true)),
+        Some("--spend") if args.len() == 3 => json!(engine.spend(&args[1], &args[2])),
+        Some("--details") if args.len() >= 3 => {
+            json!(engine.details(&args[1], &args[2..]))
+        }
+        Some("--list") if args.len() >= 3 => {
+            let extra: HashSet<String> = args[3..].iter().cloned().collect();
+            json!(engine.list(&args[1], &args[2], &extra))
+        }
+        Some("--picker-title") if args.len() == 2 => json!(engine.picker_title(&args[1])),
+        Some(provider) if args.len() >= 2 => json!(engine.identity(provider, &args[1])),
+        _ => json!({}),
+    };
+    println!("{}", out);
+}

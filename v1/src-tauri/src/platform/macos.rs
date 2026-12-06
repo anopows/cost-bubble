@@ -1,0 +1,1181 @@
+use std::collections::VecDeque;
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{define_class, msg_send, ClassType};
+use objc2_app_kit::{
+    NSEvent, NSEventMask,
+    NSFloatingWindowLevel, NSPanel, NSScreen, NSWindow, NSWindowCollectionBehavior,
+    NSWindowStyleMask, NSWorkspace,
+};
+use objc2_core_foundation::{CGPoint, CGSize};
+use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
+use tauri::WebviewWindow;
+use uuid::Uuid;
+use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectState};
+
+use super::{DesktopPlatform, HotkeyAction, PickerStepOutcome, Provider, Rect, Surface};
+
+const BUNDLE_CODEX: &str = "com.openai.codex";
+const BUNDLE_AGY: &str = "com.google.antigravity";
+const BUNDLE_CLAUDE: &str = "com.anthropic.claudefordesktop";
+
+type CFTypeRef = *const c_void;
+type CFTypeID = usize;
+type CFStringRef = *const c_void;
+type CFArrayRef = *const c_void;
+type CFDictionaryRef = *const c_void;
+type CFURLRef = *const c_void;
+type AXUIElementRef = *const c_void;
+type AXValueRef = *const c_void;
+type AXError = i32;
+
+const K_AX_ERROR_SUCCESS: AXError = 0;
+const K_AX_VALUE_CGPOINT_TYPE: i32 = 1;
+const K_AX_VALUE_CGSIZE_TYPE: i32 = 2;
+const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+// Carbon HotKey types
+type EventTargetRef = *mut c_void;
+type EventHandlerRef = *mut c_void;
+type EventHandlerCallRef = *mut c_void;
+type EventRef = *mut c_void;
+type EventHotKeyRef = *mut c_void;
+type OSStatus = i32;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct EventTypeSpec {
+    event_class: u32,
+    event_kind: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct EventHotKeyID {
+    signature: u32,
+    id: u32,
+}
+
+const K_EVENT_CLASS_KEYBOARD: u32 = 0x6B65_7962; // 'keyb'
+const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
+const K_EVENT_PARAM_DIRECT_OBJECT: u32 = 0x2D2D_2D2D; // '----'
+const TYPE_EVENT_HOT_KEY_ID: u32 = 0x686B_6964; // 'hkid'
+
+const CMD_KEY: u32 = 1 << 8;
+const K_VK_ANSI_EQUAL: u32 = 24;
+const K_VK_ANSI_MINUS: u32 = 27;
+const K_VK_ANSI_0: u32 = 29;
+const K_VK_ANSI_KEYPAD_PLUS: u32 = 69;
+const K_VK_ANSI_KEYPAD_MINUS: u32 = 78;
+const K_VK_ANSI_KEYPAD_0: u32 = 82;
+const K_VK_ESCAPE: u32 = 53;
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
+    fn CFRelease(cf: CFTypeRef);
+    fn CFEqual(cf1: CFTypeRef, cf2: CFTypeRef) -> bool;
+    fn CFGetTypeID(cf: CFTypeRef) -> CFTypeID;
+    fn CFStringGetTypeID() -> CFTypeID;
+    fn CFURLGetTypeID() -> CFTypeID;
+    fn CFArrayGetTypeID() -> CFTypeID;
+    fn CFStringCreateWithCString(
+        alloc: CFTypeRef,
+        c_str: *const c_char,
+        encoding: u32,
+    ) -> CFStringRef;
+    fn CFStringGetLength(the_string: CFStringRef) -> isize;
+    fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
+    fn CFStringGetCString(
+        the_string: CFStringRef,
+        buffer: *mut c_char,
+        buffer_size: isize,
+        encoding: u32,
+    ) -> bool;
+    fn CFURLGetString(an_url: CFURLRef) -> CFStringRef;
+    fn CFArrayGetCount(the_array: CFArrayRef) -> isize;
+    fn CFArrayGetValueAtIndex(the_array: CFArrayRef, idx: isize) -> CFTypeRef;
+    fn CFDictionaryCreate(
+        allocator: CFTypeRef,
+        keys: *const CFTypeRef,
+        values: *const CFTypeRef,
+        num_values: isize,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> CFDictionaryRef;
+    static kCFBooleanTrue: CFTypeRef;
+    static kCFTypeDictionaryKeyCallBacks: c_void;
+    static kCFTypeDictionaryValueCallBacks: c_void;
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;
+    fn AXUIElementGetTypeID() -> CFTypeID;
+    fn AXValueGetTypeID() -> CFTypeID;
+    fn AXUIElementCreateApplication(pid: c_int) -> AXUIElementRef;
+    fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, timeout_in_seconds: f32) -> AXError;
+    fn AXUIElementCopyAttributeValue(
+        element: AXUIElementRef,
+        attribute: CFStringRef,
+        value: *mut CFTypeRef,
+    ) -> AXError;
+    fn AXUIElementSetAttributeValue(
+        element: AXUIElementRef,
+        attribute: CFStringRef,
+        value: CFTypeRef,
+    ) -> AXError;
+    fn AXUIElementPerformAction(element: AXUIElementRef, action: CFStringRef) -> AXError;
+    fn AXValueGetValue(value: AXValueRef, the_type: i32, value_ptr: *mut c_void) -> bool;
+    static kAXTrustedCheckOptionPrompt: CFStringRef;
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventCreateKeyboardEvent(
+        source: CFTypeRef,
+        virtual_key: u16,
+        key_down: bool,
+    ) -> CFTypeRef;
+    fn CGEventSetFlags(event: CFTypeRef, flags: u64);
+    fn CGEventPostToPid(pid: c_int, event: CFTypeRef);
+}
+
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    fn GetApplicationEventTarget() -> EventTargetRef;
+    fn InstallEventHandler(
+        in_target: EventTargetRef,
+        in_handler: extern "C" fn(EventHandlerCallRef, EventRef, *mut c_void) -> OSStatus,
+        in_num_types: u32,
+        in_list: *const EventTypeSpec,
+        in_user_data: *mut c_void,
+        out_ref: *mut EventHandlerRef,
+    ) -> OSStatus;
+    fn GetEventParameter(
+        in_event: EventRef,
+        in_name: u32,
+        in_desired_type: u32,
+        out_actual_type: *mut u32,
+        in_buffer_size: usize,
+        out_actual_size: *mut usize,
+        out_data: *mut c_void,
+    ) -> OSStatus;
+    fn RegisterEventHotKey(
+        in_hot_key_code: u32,
+        in_hot_key_modifiers: u32,
+        in_hot_key_id: EventHotKeyID,
+        in_target: EventTargetRef,
+        in_options: u32,
+        out_ref: *mut EventHotKeyRef,
+    ) -> OSStatus;
+    fn UnregisterEventHotKey(in_hot_key: EventHotKeyRef) -> OSStatus;
+}
+
+extern "C" {
+    fn object_getClass(obj: *const AnyObject) -> *const objc2::runtime::AnyClass;
+    fn class_getInstanceSize(cls: *const objc2::runtime::AnyClass) -> usize;
+    fn object_setClass(
+        obj: *mut AnyObject,
+        cls: *const objc2::runtime::AnyClass,
+    ) -> *const objc2::runtime::AnyClass;
+}
+
+struct CfOwned(CFTypeRef);
+
+unsafe impl Send for CfOwned {}
+
+impl CfOwned {
+    unsafe fn retain(raw: CFTypeRef) -> Option<Self> {
+        if raw.is_null() {
+            None
+        } else {
+            CFRetain(raw);
+            Some(Self(raw))
+        }
+    }
+
+    fn as_ptr(&self) -> CFTypeRef {
+        self.0
+    }
+}
+
+impl Clone for CfOwned {
+    fn clone(&self) -> Self {
+        unsafe {
+            CFRetain(self.0);
+        }
+        Self(self.0)
+    }
+}
+
+impl Drop for CfOwned {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CFRelease(self.0) };
+        }
+    }
+}
+
+impl PartialEq for CfOwned {
+    fn eq(&self, other: &Self) -> bool {
+        unsafe { CFEqual(self.0, other.0) }
+    }
+}
+
+fn cf_str(s: &str) -> Option<CfOwned> {
+    let c = CString::new(s).ok()?;
+    let ptr = unsafe { CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), K_CF_STRING_ENCODING_UTF8) };
+    if ptr.is_null() {
+        None
+    } else {
+        Some(CfOwned(ptr))
+    }
+}
+
+unsafe fn cf_string_to_rust(cf: CFStringRef) -> Option<String> {
+    if cf.is_null() {
+        return None;
+    }
+    let len = CFStringGetLength(cf);
+    let max_size = CFStringGetMaximumSizeForEncoding(len, K_CF_STRING_ENCODING_UTF8) + 1;
+    let mut buf = vec![0u8; max_size.max(1) as usize];
+    if CFStringGetCString(cf, buf.as_mut_ptr() as *mut c_char, max_size, K_CF_STRING_ENCODING_UTF8) {
+        CStr::from_ptr(buf.as_ptr() as *const c_char)
+            .to_str()
+            .ok()
+            .map(str::to_string)
+    } else {
+        None
+    }
+}
+
+fn ax_attr(element: &CfOwned, key: &str) -> Option<CfOwned> {
+    let k = cf_str(key)?;
+    let mut out: CFTypeRef = std::ptr::null();
+    let err = unsafe { AXUIElementCopyAttributeValue(element.as_ptr(), k.as_ptr(), &mut out) };
+    if err == K_AX_ERROR_SUCCESS && !out.is_null() {
+        Some(CfOwned(out))
+    } else {
+        None
+    }
+}
+
+fn ax_string(element: &CfOwned, key: &str) -> Option<String> {
+    let val = ax_attr(element, key)?;
+    unsafe {
+        if CFGetTypeID(val.as_ptr()) == CFStringGetTypeID() {
+            cf_string_to_rust(val.as_ptr())
+        } else {
+            None
+        }
+    }
+}
+
+fn ax_url(element: &CfOwned, key: &str) -> Option<String> {
+    let val = ax_attr(element, key)?;
+    unsafe {
+        let tid = CFGetTypeID(val.as_ptr());
+        if tid == CFURLGetTypeID() {
+            let s = CFURLGetString(val.as_ptr());
+            cf_string_to_rust(s)
+        } else if tid == CFStringGetTypeID() {
+            cf_string_to_rust(val.as_ptr())
+        } else {
+            None
+        }
+    }
+}
+
+fn ax_children(element: &CfOwned) -> Vec<CfOwned> {
+    let Some(arr) = ax_attr(element, "AXChildren") else {
+        return Vec::new();
+    };
+    unsafe {
+        if CFGetTypeID(arr.as_ptr()) != CFArrayGetTypeID() {
+            return Vec::new();
+        }
+        let count = CFArrayGetCount(arr.as_ptr());
+        let ax_tid = AXUIElementGetTypeID();
+        let mut out = Vec::with_capacity(count.max(0) as usize);
+        for i in 0..count {
+            let item = CFArrayGetValueAtIndex(arr.as_ptr(), i);
+            if !item.is_null() && CFGetTypeID(item) == ax_tid {
+                if let Some(owned) = CfOwned::retain(item) {
+                    out.push(owned);
+                }
+            }
+        }
+        out
+    }
+}
+
+fn ax_bounds(element: &CfOwned) -> Option<Rect> {
+    let pos = ax_attr(element, "AXPosition")?;
+    let size = ax_attr(element, "AXSize")?;
+    unsafe {
+        let vtid = AXValueGetTypeID();
+        if CFGetTypeID(pos.as_ptr()) != vtid || CFGetTypeID(size.as_ptr()) != vtid {
+            return None;
+        }
+        let mut pt = CGPoint::new(0.0, 0.0);
+        let mut sz = CGSize::new(0.0, 0.0);
+        if AXValueGetValue(
+            pos.as_ptr(),
+            K_AX_VALUE_CGPOINT_TYPE,
+            &mut pt as *mut CGPoint as *mut c_void,
+        ) && AXValueGetValue(
+            size.as_ptr(),
+            K_AX_VALUE_CGSIZE_TYPE,
+            &mut sz as *mut CGSize as *mut c_void,
+        ) {
+            Some(Rect {
+                x: pt.x,
+                y: pt.y,
+                width: sz.width,
+                height: sz.height,
+            })
+        } else {
+            None
+        }
+    }
+}
+
+fn ax_app(pid: i32) -> Option<CfOwned> {
+    let raw = unsafe { AXUIElementCreateApplication(pid) };
+    if raw.is_null() {
+        return None;
+    }
+    unsafe { AXUIElementSetMessagingTimeout(raw, 0.25) };
+    Some(CfOwned(raw))
+}
+
+fn first_match<F>(root: &CfOwned, mut predicate: F, enter_web: bool) -> Option<CfOwned>
+where
+    F: FnMut(&CfOwned, &str) -> bool,
+{
+    let mut queue = VecDeque::new();
+    queue.push_back(root.clone());
+    let mut visited = 0usize;
+    while let Some(e) = queue.pop_front() {
+        if visited >= 350 {
+            break;
+        }
+        visited += 1;
+        let role = ax_string(&e, "AXRole").unwrap_or_default();
+        if predicate(&e, &role) {
+            return Some(e);
+        }
+        if matches!(
+            role.as_str(),
+            "AXWindow" | "AXGroup" | "AXScrollArea" | "AXSplitGroup" | "AXTabGroup" | "AXUnknown"
+        ) || (role == "AXWebArea" && enter_web)
+        {
+            for child in ax_children(&e) {
+                queue.push_back(child);
+            }
+        }
+    }
+    None
+}
+
+fn matching_controls<F>(root: &CfOwned, mut predicate: F) -> Vec<CfOwned>
+where
+    F: FnMut(&CfOwned) -> bool,
+{
+    let mut queue = VecDeque::new();
+    queue.push_back(root.clone());
+    let mut visited = 0usize;
+    let mut out = Vec::new();
+    while let Some(e) = queue.pop_front() {
+        if visited >= 1400 {
+            break;
+        }
+        visited += 1;
+        if predicate(&e) {
+            out.push(e.clone());
+        }
+        for child in ax_children(&e) {
+            queue.push_back(child);
+        }
+    }
+    out
+}
+
+fn picker_label_matches(value: &str, title: &str) -> bool {
+    if title.is_empty() || !value.starts_with(title) {
+        return false;
+    }
+    let suffix = &value[title.len()..];
+    if suffix.is_empty() {
+        return true;
+    }
+    let Some(rest) = suffix.strip_prefix(' ') else {
+        return false;
+    };
+    if rest == "now" || rest == "just now" {
+        return true;
+    }
+    let digits_end = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits_end == 0 {
+        return false;
+    }
+    matches!(&rest[digits_end..], "s" | "m" | "h" | "d" | "w" | "mo" | "y")
+}
+
+fn conversation_picker(pid: i32) -> Option<CfOwned> {
+    let app = ax_app(pid)?;
+    let focus = ax_attr(&app, "AXFocusedUIElement")?;
+    unsafe {
+        if CFGetTypeID(focus.as_ptr()) != AXUIElementGetTypeID() {
+            return None;
+        }
+    }
+    let mut current = focus;
+    for _ in 0..12 {
+        if ax_string(&current, "AXSubrole").as_deref() == Some("AXApplicationDialog") {
+            let fields = matching_controls(&current, |e| {
+                ax_string(e, "AXRole").as_deref() == Some("AXComboBox")
+                    && ax_string(e, "AXPlaceholderValue")
+                        .is_some_and(|p| p.to_lowercase().contains("conversation"))
+            });
+            return if fields.is_empty() { None } else { Some(current) };
+        }
+        let parent = ax_attr(&current, "AXParent")?;
+        unsafe {
+            if CFGetTypeID(parent.as_ptr()) != AXUIElementGetTypeID() {
+                return None;
+            }
+        }
+        current = parent;
+    }
+    None
+}
+
+fn parse_url_parts(raw: &str) -> Option<(String, String, Vec<String>)> {
+    let (scheme, rest) = raw.split_once("://")?;
+    let without_query = rest.split(['?', '#']).next().unwrap_or("");
+    let (host_port, path_part) = match without_query.find('/') {
+        Some(idx) => (&without_query[..idx], &without_query[idx..]),
+        None => (without_query, "/"),
+    };
+    let host = host_port.split(':').next().unwrap_or("").to_lowercase();
+    let mut comps = vec!["/".to_string()];
+    for seg in path_part.split('/').skip(1) {
+        if !seg.is_empty() {
+            comps.push(seg.to_string());
+        }
+    }
+    Some((scheme.to_lowercase(), host, comps))
+}
+
+fn primary_screen_height() -> f64 {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return 0.0;
+    };
+    let screens = NSScreen::screens(mtm);
+    if let Some(first) = screens.firstObject() {
+        first.frame().size.height
+    } else {
+        0.0
+    }
+}
+
+fn visible_rect_for_frame(frame: Rect) -> Rect {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return frame;
+    };
+    let screens = NSScreen::screens(mtm);
+    let primary_h = screens
+        .firstObject()
+        .map(|s| s.frame().size.height)
+        .unwrap_or(0.0);
+    let center_x = frame.x + frame.width * 0.5;
+    let center_y = frame.y + frame.height * 0.5;
+
+    let mut fallback: Option<Rect> = None;
+    for screen in screens.iter() {
+        let sf = screen.frame();
+        let vf = screen.visibleFrame();
+        let screen_rect = Rect {
+            x: sf.origin.x,
+            y: primary_h - (sf.origin.y + sf.size.height),
+            width: sf.size.width,
+            height: sf.size.height,
+        };
+        let vis_rect = Rect {
+            x: vf.origin.x,
+            y: primary_h - (vf.origin.y + vf.size.height),
+            width: vf.size.width,
+            height: vf.size.height,
+        };
+        if fallback.is_none() {
+            fallback = Some(vis_rect);
+        }
+        if screen_rect.contains(center_x, center_y) {
+            return vis_rect;
+        }
+    }
+    fallback.unwrap_or(frame)
+}
+
+define_class!(
+    #[unsafe(super(NSPanel))]
+    #[name = "CostBubbleHUDPanel"]
+    struct CostBubbleHudPanel;
+
+    impl CostBubbleHudPanel {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key_window(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main_window(&self) -> bool {
+            false
+        }
+    }
+);
+
+fn hud_panel_class() -> &'static objc2::runtime::AnyClass {
+    CostBubbleHudPanel::class()
+}
+
+static HOTKEY_CALLBACK: OnceLock<Mutex<Option<Arc<dyn Fn(HotkeyAction) + Send + Sync>>>> =
+    OnceLock::new();
+
+extern "C" fn carbon_hotkey_handler(
+    _next: EventHandlerCallRef,
+    event_ref: EventRef,
+    _user_data: *mut c_void,
+) -> OSStatus {
+    if event_ref.is_null() {
+        return 0;
+    }
+    let mut hk_id = EventHotKeyID::default();
+    let status = unsafe {
+        GetEventParameter(
+            event_ref,
+            K_EVENT_PARAM_DIRECT_OBJECT,
+            TYPE_EVENT_HOT_KEY_ID,
+            std::ptr::null_mut(),
+            std::mem::size_of::<EventHotKeyID>(),
+            std::ptr::null_mut(),
+            &mut hk_id as *mut EventHotKeyID as *mut c_void,
+        )
+    };
+    if status != 0 {
+        return 0;
+    }
+    let action = match hk_id.id {
+        1 | 4 => Some(HotkeyAction::ZoomIn),
+        2 | 5 => Some(HotkeyAction::ZoomOut),
+        3 | 6 => Some(HotkeyAction::ZoomReset),
+        7 => Some(HotkeyAction::Escape),
+        _ => None,
+    };
+    if let Some(act) = action {
+        let cb = HOTKEY_CALLBACK
+            .get()
+            .and_then(|slot| slot.lock().ok())
+            .and_then(|guard| guard.clone());
+        if let Some(cb) = cb {
+            cb(act);
+        }
+    }
+    0
+}
+
+struct MonitorToken(*mut AnyObject);
+unsafe impl Send for MonitorToken {}
+
+pub struct MacPlatform {
+    last_window: Option<CfOwned>,
+    last_web: Option<CfOwned>,
+    last_sidebar: Option<CfOwned>,
+    last_frame: Rect,
+    last_scan: Instant,
+    last_pid: Option<i32>,
+    last_picker_shortcut: Instant,
+    outside_monitor: Option<MonitorToken>,
+    hotkey_handler_installed: bool,
+    hotkey_refs: Vec<EventHotKeyRef>,
+    hotkeys_active: bool,
+}
+
+unsafe impl Send for MacPlatform {}
+
+impl MacPlatform {
+    pub fn new() -> Self {
+        Self {
+            last_window: None,
+            last_web: None,
+            last_sidebar: None,
+            last_frame: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+            },
+            last_scan: Instant::now() - Duration::from_secs(60),
+            last_pid: None,
+            last_picker_shortcut: Instant::now() - Duration::from_secs(60),
+            outside_monitor: None,
+            hotkey_handler_installed: false,
+            hotkey_refs: Vec::new(),
+            hotkeys_active: false,
+        }
+    }
+
+    fn frontmost_app(&self) -> Option<(String, i32)> {
+        let workspace = NSWorkspace::sharedWorkspace();
+        let app = workspace.frontmostApplication()?;
+        let bundle = app.bundleIdentifier()?.to_string();
+        let pid = app.processIdentifier();
+        Some((bundle, pid))
+    }
+
+    fn ensure_hotkey_handler(&mut self) {
+        if self.hotkey_handler_installed {
+            return;
+        }
+        let spec = EventTypeSpec {
+            event_class: K_EVENT_CLASS_KEYBOARD,
+            event_kind: K_EVENT_HOT_KEY_PRESSED,
+        };
+        let mut handler_ref: EventHandlerRef = std::ptr::null_mut();
+        unsafe {
+            let target = GetApplicationEventTarget();
+            let status = InstallEventHandler(
+                target,
+                carbon_hotkey_handler,
+                1,
+                &spec,
+                std::ptr::null_mut(),
+                &mut handler_ref,
+            );
+            if status == 0 {
+                self.hotkey_handler_installed = true;
+            }
+        }
+    }
+}
+
+impl Drop for MacPlatform {
+    fn drop(&mut self) {
+        for r in self.hotkey_refs.drain(..) {
+            unsafe {
+                UnregisterEventHotKey(r);
+            }
+        }
+        if let Some(tok) = self.outside_monitor.take() {
+            unsafe {
+                if let Some(obj) = Retained::from_raw(tok.0) {
+                    NSEvent::removeMonitor(&obj);
+                }
+            }
+        }
+    }
+}
+
+impl DesktopPlatform for MacPlatform {
+    fn is_accessibility_trusted(&self) -> bool {
+        unsafe { AXIsProcessTrusted() }
+    }
+
+    fn prompt_accessibility(&self) {
+        unsafe {
+            let key: CFTypeRef = kAXTrustedCheckOptionPrompt as CFTypeRef;
+            let val: CFTypeRef = kCFBooleanTrue;
+            let dict = CFDictionaryCreate(
+                std::ptr::null(),
+                &key,
+                &val,
+                1,
+                &kCFTypeDictionaryKeyCallBacks,
+                &kCFTypeDictionaryValueCallBacks,
+            );
+            if !dict.is_null() {
+                let _ = AXIsProcessTrustedWithOptions(dict);
+                CFRelease(dict);
+            }
+        }
+    }
+
+    fn open_accessibility_settings(&self) {
+        let _ = Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            .spawn();
+    }
+
+    fn frontmost_surface(&mut self) -> Option<Surface> {
+        let (bundle_id, pid) = self.frontmost_app()?;
+        let provider = match bundle_id.as_str() {
+            BUNDLE_CODEX => Provider::Codex,
+            BUNDLE_AGY => Provider::Antigravity,
+            BUNDLE_CLAUDE => Provider::Claude,
+            _ => return None,
+        };
+        if !self.is_accessibility_trusted() {
+            return None;
+        }
+        let ax = ax_app(pid)?;
+        if let Some(manual_key) = cf_str("AXManualAccessibility") {
+            unsafe {
+                AXUIElementSetAttributeValue(ax.as_ptr(), manual_key.as_ptr(), kCFBooleanTrue);
+            }
+        }
+        let win = ax_attr(&ax, "AXFocusedWindow")?;
+        unsafe {
+            if CFGetTypeID(win.as_ptr()) != AXUIElementGetTypeID() {
+                return None;
+            }
+        }
+        let frame = ax_bounds(&win)?;
+        if frame.width <= 300.0 {
+            return None;
+        }
+        let window_changed = self.last_window.as_ref().is_none_or(|prev| prev != &win);
+        if window_changed
+            || self.last_frame != frame
+            || self.last_scan.elapsed() >= Duration::from_secs(1)
+        {
+            self.last_scan = Instant::now();
+            self.last_frame = frame;
+            self.last_window = Some(win.clone());
+            self.last_pid = Some(pid);
+
+            let bundle_ref = bundle_id.as_str();
+            self.last_web = first_match(
+                &win,
+                |e, role| {
+                    if role != "AXWebArea" {
+                        return false;
+                    }
+                    let Some(raw_url) = ax_url(e, "AXURL") else {
+                        return false;
+                    };
+                    let Some((scheme, host, _)) = parse_url_parts(&raw_url) else {
+                        return false;
+                    };
+                    match bundle_ref {
+                        BUNDLE_CODEX => scheme == "app",
+                        BUNDLE_AGY => {
+                            scheme == "https"
+                                && host == "127.0.0.1"
+                                && ax_string(e, "AXTitle")
+                                    .unwrap_or_default()
+                                    .contains("Antigravity")
+                        }
+                        BUNDLE_CLAUDE => scheme == "https" && host == "claude.ai",
+                        _ => false,
+                    }
+                },
+                false,
+            );
+
+            self.last_sidebar = self.last_web.as_ref().and_then(|web| {
+                first_match(
+                    web,
+                    |e, role| {
+                        if role != "AXGroup" {
+                            return false;
+                        }
+                        let Some(rect) = ax_bounds(e) else {
+                            return false;
+                        };
+                        if rect.width < 100.0
+                            || rect.width >= frame.width * 0.7
+                            || rect.height <= frame.height * 0.65
+                            || (rect.x - frame.x).abs() >= 15.0
+                        {
+                            return false;
+                        }
+                        bundle_ref == BUNDLE_CODEX
+                            || ax_string(e, "AXDescription").as_deref() == Some("Sidebar")
+                            || ax_string(e, "AXTitle").as_deref() == Some("Sidebar")
+                    },
+                    true,
+                )
+            });
+        }
+
+        let web = self.last_web.as_ref()?;
+        let sidebar_edge = self
+            .last_sidebar
+            .as_ref()
+            .and_then(ax_bounds)
+            .map(|r| r.max_x())
+            .unwrap_or(frame.x);
+
+        let Some(raw_url) = ax_url(web, "AXURL") else {
+            self.last_scan = Instant::now() - Duration::from_secs(60);
+            return None;
+        };
+        let (scheme, host, path) = parse_url_parts(&raw_url)?;
+
+        let mut route: Option<String> = None;
+        if provider == Provider::Antigravity && host == "127.0.0.1" && scheme == "https" {
+            if path.len() == 3 && path[1] == "c" {
+                if let Ok(u) = Uuid::parse_str(&path[2]) {
+                    route = Some(u.to_string());
+                }
+            } else if path.len() <= 1
+                || (path.len() == 2 && matches!(path[1].as_str(), "new" | "c"))
+            {
+                route = Some("new".to_string());
+            }
+        } else if provider == Provider::Claude
+            && host == "claude.ai"
+            && scheme == "https"
+            && path.len() >= 2
+            && matches!(path[1].as_str(), "epitaxy" | "code")
+        {
+            if path.len() == 3 {
+                if let Some(rest) = path[2].strip_prefix("local_") {
+                    if let Ok(u) = Uuid::parse_str(rest) {
+                        route = Some(u.to_string());
+                    }
+                } else if path[2] == "new" {
+                    route = Some("new".to_string());
+                }
+            } else if path.len() == 2 {
+                route = Some("new".to_string());
+            }
+        } else if provider == Provider::Codex {
+            if path.len() >= 3 && path[1] == "local" {
+                if let Ok(u) = Uuid::parse_str(&path[2]) {
+                    route = Some(u.to_string());
+                } else {
+                    route = Some("current".to_string());
+                }
+            } else {
+                route = Some("current".to_string());
+            }
+        }
+
+        Some(Surface {
+            provider,
+            app_id: bundle_id,
+            frame,
+            sidebar_edge,
+            route,
+            screen_visible: visible_rect_for_frame(frame),
+        })
+    }
+
+    fn cursor_position(&self) -> Option<(f64, f64)> {
+        let pt = NSEvent::mouseLocation();
+        let primary_h = primary_screen_height();
+        if primary_h <= 0.0 {
+            return None;
+        }
+        Some((pt.x, primary_h - pt.y))
+    }
+
+    fn open_deep_link(&self, provider: Provider, url: &str) -> Result<(), String> {
+        let bundle = match provider {
+            Provider::Codex => BUNDLE_CODEX,
+            Provider::Claude => BUNDLE_CLAUDE,
+            Provider::Antigravity => BUNDLE_AGY,
+        };
+        let status = Command::new("/usr/bin/open")
+            .args(["-b", bundle, url])
+            .status()
+            .map_err(|e| e.to_string())?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("Couldn’t open this chat".to_string())
+        }
+    }
+
+    fn try_press_antigravity_sidebar(&self, chat_id: &str) -> bool {
+        let target_path = format!("/c/{}", chat_id);
+        let Some(ref sidebar) = self.last_sidebar else {
+            return false;
+        };
+        let links = matching_controls(sidebar, |e| {
+            if ax_string(e, "AXRole").as_deref() != Some("AXLink") {
+                return false;
+            }
+            let Some(raw) = ax_url(e, "AXURL") else {
+                return false;
+            };
+            if let Some((scheme, host, comps)) = parse_url_parts(&raw) {
+                let reconstructed = format!("/{}", comps[1..].join("/"));
+                return scheme == "https" && host == "127.0.0.1" && reconstructed == target_path;
+            }
+            false
+        });
+        if let Some(link) = links.first() {
+            if let Some(press) = cf_str("AXPress") {
+                let res = unsafe { AXUIElementPerformAction(link.as_ptr(), press.as_ptr()) };
+                return res == K_AX_ERROR_SUCCESS;
+            }
+        }
+        false
+    }
+
+    fn trigger_antigravity_picker(&mut self) -> bool {
+        let Some((bundle, pid)) = self.frontmost_app() else {
+            return false;
+        };
+        if bundle != BUNDLE_AGY {
+            return false;
+        }
+        self.last_pid = Some(pid);
+        if conversation_picker(pid).is_none()
+            && self.last_picker_shortcut.elapsed() >= Duration::from_secs(1)
+        {
+            self.last_picker_shortcut = Instant::now();
+            const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 0x0010_0000;
+            for down in [true, false] {
+                unsafe {
+                    let ev = CGEventCreateKeyboardEvent(std::ptr::null(), 40, down);
+                    if !ev.is_null() {
+                        CGEventSetFlags(ev, K_CG_EVENT_FLAG_MASK_COMMAND);
+                        CGEventPostToPid(pid, ev);
+                        CFRelease(ev);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn step_antigravity_picker(
+        &self,
+        chat_title: &str,
+        title_verified: bool,
+        attempt_remaining: u8,
+    ) -> PickerStepOutcome {
+        let Some((bundle, pid)) = self.frontmost_app() else {
+            return PickerStepOutcome::Message("Conversation picker unavailable".to_string());
+        };
+        if bundle != BUNDLE_AGY {
+            return PickerStepOutcome::Opened;
+        }
+        if let Some(dialog) = conversation_picker(pid) {
+            if title_verified {
+                let matches = matching_controls(&dialog, |e| {
+                    ax_string(e, "AXRole").as_deref() == Some("AXStaticText")
+                        && ax_string(e, "AXValue")
+                            .is_some_and(|v| picker_label_matches(&v, chat_title))
+                });
+                if matches.len() == 1 {
+                    if let Some(press) = cf_str("AXPress") {
+                        let res = unsafe {
+                            AXUIElementPerformAction(matches[0].as_ptr(), press.as_ptr())
+                        };
+                        if res == K_AX_ERROR_SUCCESS {
+                            return PickerStepOutcome::Opened;
+                        }
+                    }
+                }
+            }
+            if attempt_remaining == 3 {
+                let search = matching_controls(&dialog, |e| {
+                    ax_string(e, "AXRole").as_deref() == Some("AXComboBox")
+                        && ax_string(e, "AXPlaceholderValue")
+                            .is_some_and(|p| p.to_lowercase().contains("conversation"))
+                });
+                if search.len() == 1
+                    && ax_string(&search[0], "AXValue").unwrap_or_default().is_empty()
+                {
+                    if let (Some(k), Some(v)) = (cf_str("AXValue"), cf_str(chat_title)) {
+                        unsafe {
+                            AXUIElementSetAttributeValue(
+                                search[0].as_ptr(),
+                                k.as_ptr(),
+                                v.as_ptr(),
+                            );
+                        }
+                    }
+                }
+            }
+            if attempt_remaining == 0 {
+                return PickerStepOutcome::Message(
+                    "Choose the chat in Antigravity’s picker".to_string(),
+                );
+            }
+        }
+        if attempt_remaining == 0 {
+            PickerStepOutcome::Message("Conversation picker unavailable".to_string())
+        } else {
+            PickerStepOutcome::Pending
+        }
+    }
+
+    fn configure_hud_window(&self, window: &WebviewWindow) {
+        let _ = window.set_focusable(false);
+        let _ = apply_vibrancy(
+            window,
+            NSVisualEffectMaterial::Popover,
+            Some(NSVisualEffectState::Active),
+            Some(9.0),
+        );
+        if let Ok(ns_win_ptr) = window.ns_window() {
+            unsafe {
+                let obj = ns_win_ptr as *mut AnyObject;
+                // Convert to our non-activating NSPanel subclass only if ivar allocation is large enough.
+                let orig_cls = object_getClass(obj);
+                let panel_cls = hud_panel_class();
+                if class_getInstanceSize(panel_cls) <= class_getInstanceSize(orig_cls) {
+                    object_setClass(obj, panel_cls);
+                }
+
+                let ns_win = &*(ns_win_ptr as *const NSWindow);
+                ns_win.setStyleMask(
+                    NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+                );
+                ns_win.setLevel(NSFloatingWindowLevel);
+                ns_win.setHidesOnDeactivate(false);
+                ns_win.setOpaque(false);
+                ns_win.setHasShadow(true);
+                ns_win.setAcceptsMouseMovedEvents(true);
+                ns_win.setCollectionBehavior(
+                    NSWindowCollectionBehavior::MoveToActiveSpace
+                        | NSWindowCollectionBehavior::FullScreenAuxiliary
+                        | NSWindowCollectionBehavior::IgnoresCycle,
+                );
+                let _: () = msg_send![ns_win, setBecomesKeyOnlyIfNeeded: true];
+                let _: () = msg_send![ns_win, setFloatingPanel: true];
+            }
+        }
+    }
+
+    fn show_hud_window(&self, window: &WebviewWindow) {
+        if let Ok(ns_win_ptr) = window.ns_window() {
+            unsafe {
+                let ns_win = &*(ns_win_ptr as *const NSWindow);
+                ns_win.orderFrontRegardless();
+            }
+        } else {
+            let _ = window.show();
+        }
+    }
+
+    fn hide_hud_window(&self, window: &WebviewWindow) {
+        if let Ok(ns_win_ptr) = window.ns_window() {
+            unsafe {
+                let ns_win = &*(ns_win_ptr as *const NSWindow);
+                ns_win.orderOut(None);
+            }
+        } else {
+            let _ = window.hide();
+        }
+    }
+
+    fn set_hud_window_frame(&self, window: &WebviewWindow, rect: Rect) {
+        if let Ok(ns_win_ptr) = window.ns_window() {
+            let primary_h = primary_screen_height();
+            if primary_h > 0.0 {
+                let cocoa_y = primary_h - (rect.y + rect.height);
+                let ns_rect = NSRect::new(
+                    NSPoint::new(rect.x, cocoa_y),
+                    NSSize::new(rect.width, rect.height),
+                );
+                unsafe {
+                    let ns_win = &*(ns_win_ptr as *const NSWindow);
+                    ns_win.setFrame_display(ns_rect, true);
+                }
+                return;
+            }
+        }
+        let _ = window.set_position(tauri::LogicalPosition::new(rect.x, rect.y));
+        let _ = window.set_size(tauri::LogicalSize::new(rect.width, rect.height));
+    }
+
+    fn sync_outside_click_monitor(
+        &mut self,
+        active: bool,
+        on_click: Box<dyn Fn(f64, f64) + Send + Sync>,
+    ) {
+        if active {
+            if self.outside_monitor.is_some() {
+                return;
+            }
+            let cb = Arc::new(on_click);
+            let block = RcBlock::new(move |_event: std::ptr::NonNull<NSEvent>| {
+                let pt = NSEvent::mouseLocation();
+                let primary_h = primary_screen_height();
+                if primary_h > 0.0 {
+                    cb(pt.x, primary_h - pt.y);
+                }
+            });
+            let mask = NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown;
+            let monitor =
+                NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &block);
+            if let Some(m) = monitor {
+                let ptr = Retained::into_raw(m);
+                self.outside_monitor = Some(MonitorToken(ptr));
+            }
+        } else if let Some(tok) = self.outside_monitor.take() {
+            unsafe {
+                let obj = Retained::from_raw(tok.0);
+                if let Some(o) = obj {
+                    NSEvent::removeMonitor(&o);
+                }
+            }
+        }
+    }
+
+    fn sync_zoom_hotkeys(
+        &mut self,
+        active: bool,
+        on_action: Box<dyn Fn(HotkeyAction) + Send + Sync>,
+    ) {
+        if active == self.hotkeys_active {
+            return;
+        }
+        if active {
+            self.ensure_hotkey_handler();
+            let slot = HOTKEY_CALLBACK.get_or_init(|| Mutex::new(None));
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(Arc::from(on_action));
+            }
+            let sig: u32 = 0x4342_5A4D; // 'CBZM'
+            let specs: [(u32, u32, u32); 7] = [
+                (1, K_VK_ANSI_EQUAL, CMD_KEY),
+                (2, K_VK_ANSI_MINUS, CMD_KEY),
+                (3, K_VK_ANSI_0, CMD_KEY),
+                (4, K_VK_ANSI_KEYPAD_PLUS, CMD_KEY),
+                (5, K_VK_ANSI_KEYPAD_MINUS, CMD_KEY),
+                (6, K_VK_ANSI_KEYPAD_0, CMD_KEY),
+                (7, K_VK_ESCAPE, 0),
+            ];
+            let target = unsafe { GetApplicationEventTarget() };
+            for (id, code, mods) in specs {
+                let mut hk_ref: EventHotKeyRef = std::ptr::null_mut();
+                let hk_id = EventHotKeyID { signature: sig, id };
+                let status = unsafe {
+                    RegisterEventHotKey(code, mods, hk_id, target, 0, &mut hk_ref)
+                };
+                if status == 0 && !hk_ref.is_null() {
+                    self.hotkey_refs.push(hk_ref);
+                }
+            }
+            self.hotkeys_active = true;
+        } else {
+            for r in self.hotkey_refs.drain(..) {
+                unsafe {
+                    UnregisterEventHotKey(r);
+                }
+            }
+            if let Some(slot) = HOTKEY_CALLBACK.get() {
+                if let Ok(mut guard) = slot.lock() {
+                    *guard = None;
+                }
+            }
+            self.hotkeys_active = false;
+        }
+    }
+}

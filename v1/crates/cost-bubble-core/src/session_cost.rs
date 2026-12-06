@@ -1,0 +1,644 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::codex_sessions::{self, RecentChat};
+use crate::local_database::open_read_only;
+use crate::local_usage::{self, round_n, DailySummary, SpendDetail, TokenDetail, Usage};
+use crate::paths::AppPaths;
+use crate::pricing::{self, PricingCatalog};
+use crate::usage_activity;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SessionIdentity {
+    pub id: String,
+    pub title: String,
+}
+
+pub fn valid_id(value: &str) -> bool {
+    value.len() == 36
+        && Uuid::parse_str(value)
+            .map(|u| u.to_string() == value.to_lowercase())
+            .unwrap_or(false)
+}
+
+pub fn agy_session(paths: &AppPaths, route: &str) -> Option<SessionIdentity> {
+    let storage = paths.antigravity_app_storage();
+    let layouts: Value = serde_json::from_slice(&fs::read(storage).ok()?).ok()?;
+    let layout_str = layouts
+        .get(format!("antigravity-multi-conversation-layout-v3-{}", route))
+        .and_then(Value::as_str)
+        .unwrap_or("{}");
+    let layout: Value = serde_json::from_str(layout_str).ok()?;
+    let pane = layout.get("focusedPaneId").and_then(Value::as_str);
+
+    let mut pending: Vec<&Value> = Vec::new();
+    if let Some(root_node) = layout.get("rootNode") {
+        pending.push(root_node);
+    }
+    let mut target = route.to_string();
+    let mut found = false;
+    while let Some(node) = pending.pop() {
+        let Some(obj) = node.as_object() else { continue };
+        if obj.get("type").and_then(Value::as_str) == Some("pane")
+            && obj.get("id").and_then(Value::as_str) == pane
+        {
+            if let Some(cid) = obj.get("cascadeId").and_then(Value::as_str) {
+                target = cid.to_string();
+            } else {
+                target.clear();
+            }
+            found = true;
+            break;
+        }
+        for child in obj.values() {
+            if child.is_object() {
+                pending.push(child);
+            } else if let Some(arr) = child.as_array() {
+                pending.extend(arr.iter());
+            }
+        }
+    }
+
+    if (pane.is_some() && !found) || !valid_id(&target) {
+        return None;
+    }
+
+    let db = open_read_only(&paths.antigravity_summaries_db()).ok()?;
+    let title: Option<String> = db
+        .query_row(
+            "SELECT title FROM conversation_summaries WHERE conversation_id=?1",
+            [&target],
+            |r| r.get(0),
+        )
+        .ok()?;
+    Some(SessionIdentity {
+        id: target,
+        title: title
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Antigravity session".to_string()),
+    })
+}
+
+fn find_claude_records(root: &Path, filename_filter: Option<&str>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(lvl1) = fs::read_dir(root) else { return out };
+    for e1 in lvl1.flatten() {
+        let p1 = e1.path();
+        if !p1.is_dir() {
+            continue;
+        }
+        let Ok(lvl2) = fs::read_dir(&p1) else {
+            continue;
+        };
+        for e2 in lvl2.flatten() {
+            let p2 = e2.path();
+            if !p2.is_dir() {
+                continue;
+            }
+            if let Some(exact) = filename_filter {
+                let candidate = p2.join(exact);
+                if candidate.is_file() {
+                    out.push(candidate);
+                }
+            } else if let Ok(files) = fs::read_dir(&p2) {
+                for f in files.flatten() {
+                    let fp = f.path();
+                    if let Some(name) = fp.file_name().and_then(|s| s.to_str()) {
+                        if name.starts_with("local_") && name.ends_with(".json") && fp.is_file() {
+                            out.push(fp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn claude_record(paths: &AppPaths, route: &str) -> Option<PathBuf> {
+    let exact = format!("local_{}.json", route);
+    let mut files = find_claude_records(&paths.claude_desktop_sessions_dir(), Some(&exact));
+    if files.len() != 1 {
+        None
+    } else {
+        Some(files.remove(0))
+    }
+}
+
+pub fn claude_session(paths: &AppPaths, route: &str) -> Option<SessionIdentity> {
+    let record = claude_record(paths, route)?;
+    let data: Value = serde_json::from_slice(&fs::read(record).ok()?).ok()?;
+    let target = data.get("cliSessionId").and_then(Value::as_str)?;
+    let expected = format!("local_{}", route);
+    if data.get("sessionId").and_then(Value::as_str) != Some(expected.as_str()) || !valid_id(target)
+    {
+        return None;
+    }
+    let title = data
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Claude Code session")
+        .to_string();
+    Some(SessionIdentity {
+        id: target.to_string(),
+        title,
+    })
+}
+
+pub fn picker_title(paths: &AppPaths, session: &str) -> Option<String> {
+    if !valid_id(session) {
+        return None;
+    }
+    let db = open_read_only(&paths.antigravity_summaries_db()).ok()?;
+    db.query_row(
+        "SELECT title FROM conversation_summaries main WHERE conversation_id = ?1
+          AND title != '' AND NOT EXISTS (
+            SELECT 1 FROM conversation_summaries other
+            WHERE other.conversation_id != main.conversation_id AND
+                  (other.title = main.title OR instr(other.title, main.title || ' ') = 1))",
+        [session],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+}
+
+pub fn recent_sessions(
+    paths: &AppPaths,
+    provider: &str,
+    route: &str,
+    limit: usize,
+    extra_ids: &HashSet<String>,
+) -> Vec<RecentChat> {
+    if provider == "codex" {
+        return codex_sessions::chats(&paths.codex_home, None, limit, extra_ids)
+            .unwrap_or_default();
+    }
+    if provider == "antigravity" {
+        let Ok(db) = open_read_only(&paths.antigravity_summaries_db()) else {
+            return Vec::new();
+        };
+        let sql_limit: i64 = if !extra_ids.is_empty() {
+            -1
+        } else {
+            limit as i64
+        };
+        let Ok(mut stmt) = db.prepare(
+            "SELECT conversation_id, title, unixepoch(last_modified_time) FROM conversation_summaries
+             WHERE coalesce(parent_conversation_id, '') = '' AND coalesce(nesting_depth, 0) = 0
+               AND coalesce(source, '') != 'CORTEX_TRAJECTORY_SOURCE_CLI'
+               AND coalesce(killed, 0) = 0
+             ORDER BY julianday(last_modified_time) DESC, conversation_id LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        let rows: Vec<_> = stmt
+            .query_map([sql_limit], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<f64>>(2)?,
+                ))
+            })
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        return rows
+            .into_iter()
+            .enumerate()
+            .filter(|(i, (sid, _, _))| *i < limit || extra_ids.contains(sid))
+            .map(|(_, (sid, title, stamp))| RecentChat {
+                id: sid,
+                title: title
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "Antigravity session".to_string()),
+                updated: Some(stamp.unwrap_or(0.0)),
+                route: None,
+            })
+            .collect();
+    }
+    if provider != "claude" {
+        return Vec::new();
+    }
+
+    let records = if route == "new" {
+        find_claude_records(&paths.claude_desktop_sessions_dir(), None)
+    } else {
+        let Some(current) = claude_record(paths, route) else {
+            return Vec::new();
+        };
+        let Some(parent) = current.parent() else {
+            return Vec::new();
+        };
+        fs::read_dir(parent)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|n| n.starts_with("local_") && n.ends_with(".json"))
+            })
+            .collect()
+    };
+
+    let mut sessions: HashMap<String, (i64, String, String)> = HashMap::new();
+    let mut duplicates: HashSet<String> = HashSet::new();
+
+    for record in records {
+        let Ok(bytes) = fs::read(&record) else {
+            continue;
+        };
+        let Ok(data) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let Some(stem) = record.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(session) = data.get("cliSessionId").and_then(Value::as_str) else {
+            continue;
+        };
+        if data
+            .get("isArchived")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || data.get("sessionId").and_then(Value::as_str) != Some(stem)
+            || !valid_id(session)
+        {
+            continue;
+        }
+        let updated = data
+            .get("lastActivityAt")
+            .and_then(Value::as_i64)
+            .or_else(|| data.get("createdAt").and_then(Value::as_i64))
+            .unwrap_or(0);
+        if sessions.contains_key(session) {
+            duplicates.insert(session.to_string());
+        }
+        let title = data
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Claude Code session")
+            .to_string();
+        let route_id = stem.strip_prefix("local_").unwrap_or(stem).to_string();
+        sessions.insert(session.to_string(), (updated, title, route_id));
+    }
+
+    let mut ordered: Vec<String> = sessions
+        .keys()
+        .filter(|k| !duplicates.contains(*k))
+        .cloned()
+        .collect();
+    ordered.sort_by(|a, b| sessions[b].0.cmp(&sessions[a].0).then_with(|| a.cmp(b)));
+
+    ordered
+        .into_iter()
+        .enumerate()
+        .filter(|(i, key)| *i < limit || extra_ids.contains(key))
+        .map(|(_, key)| {
+            let (upd, title, route_id) = &sessions[&key];
+            RecentChat {
+                id: key,
+                title: title.clone(),
+                updated: Some(*upd as f64 / 1000.0),
+                route: Some(route_id.clone()),
+            }
+        })
+        .collect()
+}
+
+fn token_sum(usage: &serde_json::Map<String, Value>) -> Option<i64> {
+    let first = usage.get("input_tokens").and_then(Value::as_i64)?;
+    if first < 0 {
+        return None;
+    }
+    let cr = match usage.get("cache_read_input_tokens") {
+        None => 0,
+        Some(v) => v.as_i64().filter(|&n| n >= 0)?,
+    };
+    let cw = match usage.get("cache_creation_input_tokens") {
+        None => 0,
+        Some(v) => v.as_i64().filter(|&n| n >= 0)?,
+    };
+    Some(first + cr + cw)
+}
+
+pub fn claude_detail(paths: &AppPaths, session: &str) -> Option<TokenDetail> {
+    let root = paths.claude_projects_dir();
+    let target_name = format!("{}.jsonl", session);
+    let mut matches = Vec::new();
+    if let Ok(entries) = fs::read_dir(&root) {
+        for e in entries.flatten() {
+            let p = e.path().join(&target_name);
+            if p.is_file() {
+                matches.push(p);
+            }
+        }
+    }
+    if matches.len() != 1 {
+        return None;
+    }
+    let source = &matches[0];
+    let mut file = File::open(source).ok()?;
+    let size = file.metadata().ok()?.len();
+    let start = size.saturating_sub(8 * 1024 * 1024);
+    let _ = file.seek(SeekFrom::Start(start));
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::new();
+    if start > 0 {
+        let _ = reader.read_until(b'\n', &mut buf);
+    }
+
+    let mut lines: VecDeque<Vec<u8>> = VecDeque::with_capacity(1024);
+    loop {
+        buf.clear();
+        let Ok(n) = reader.read_until(b'\n', &mut buf) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        if lines.len() == 8192 {
+            lines.pop_front();
+        }
+        lines.push_back(buf.clone());
+    }
+
+    for raw in lines.iter().rev() {
+        let Ok(line) = std::str::from_utf8(raw) else {
+            continue;
+        };
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if event.get("sessionId").and_then(Value::as_str) != Some(session)
+            || event.get("type").and_then(Value::as_str) != Some("assistant")
+            || event
+                .get("isSidechain")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        let Some(msg) = event.get("message").and_then(Value::as_object) else {
+            continue;
+        };
+        if msg.get("model").and_then(Value::as_str) == Some("<synthetic>") {
+            continue;
+        }
+        let Some(usage) = msg.get("usage").and_then(Value::as_object) else {
+            continue;
+        };
+        if let Some(tokens) = token_sum(usage) {
+            if tokens > 0 {
+                let cached = usage
+                    .get("cache_read_input_tokens")
+                    .and_then(Value::as_i64)
+                    .filter(|&n| n >= 0)
+                    .unwrap_or(0)
+                    .min(tokens);
+                let window = usage
+                    .get("context_window_size")
+                    .and_then(Value::as_i64)
+                    .filter(|&n| n > 0);
+                return Some(TokenDetail {
+                    context: Some(tokens),
+                    cached_input: Some(cached),
+                    fresh_input: Some((tokens - cached).max(0)),
+                    model: msg.get("model").and_then(Value::as_str).map(str::to_string),
+                    context_window: window,
+                    tier_threshold: None,
+                    tier_multiplier: None,
+                });
+            }
+        }
+    }
+    None
+}
+
+pub fn session_spend(
+    paths: &AppPaths,
+    provider: &str,
+    session: &str,
+    now: Option<f64>,
+    catalog: &PricingCatalog,
+    cache_path: Option<&Path>,
+) -> SpendDetail {
+    if !valid_id(session) {
+        return SpendDetail::default();
+    }
+    if provider == "claude" {
+        return local_usage::claude_spend(session, paths, now, catalog, cache_path);
+    }
+    if provider == "antigravity" {
+        let calls = local_usage::provider_calls("antigravity", paths, cache_path)
+            .remove(session)
+            .unwrap_or_default();
+        let mut events: Vec<(f64, f64)> = Vec::new();
+        for call in calls {
+            if call.estimated {
+                continue;
+            }
+            let Some(ts) = call.ts else { continue };
+            if let Some(amt) = pricing::cost(
+                Some(&call.model),
+                call.input,
+                call.output,
+                call.cr,
+                call.cw,
+                call.cw1h,
+                &call.speed,
+                catalog,
+            ) {
+                events.push((ts, amt));
+            }
+        }
+        if events.is_empty() {
+            return SpendDetail::default();
+        }
+        events.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let now_ts = now.unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0)
+        });
+        let amounts: Vec<f64> = events.iter().map(|(_, c)| *c).collect();
+        let sum: f64 = amounts.iter().sum();
+        let peak = amounts.iter().copied().fold(0.0f64, f64::max);
+        let last = *amounts.last().unwrap();
+        let score: f64 = events
+            .iter()
+            .map(|(w, c)| c * 0.5f64.powf((now_ts - w).max(0.0) / 150.0))
+            .sum();
+        let start = amounts.len().saturating_sub(12);
+        return SpendDetail {
+            average: Some(sum / amounts.len() as f64),
+            peak: Some(peak),
+            last: Some(last),
+            unit: Some("requests".to_string()),
+            as_of: Some(now_ts),
+            score: Some(score),
+            turns: Some(amounts[start..].iter().map(|c| round_n(*c, 5)).collect()),
+            ..Default::default()
+        };
+    }
+    SpendDetail::default()
+}
+
+pub fn token_details(
+    paths: &AppPaths,
+    provider: &str,
+    ids: &[String],
+    catalog: &PricingCatalog,
+    cache_path: Option<&Path>,
+) -> HashMap<String, TokenDetail> {
+    let mut results = HashMap::new();
+    let mut seen = HashSet::new();
+    for sid in ids {
+        if !seen.insert(sid) || !valid_id(sid) {
+            continue;
+        }
+        let item = match provider {
+            "codex" => codex_sessions::detail(&paths.codex_home, sid).ok().flatten(),
+            "claude" => claude_detail(paths, sid),
+            "antigravity" => local_usage::antigravity_detail(sid, paths, cache_path),
+            _ => None,
+        };
+        if let Some(mut detail) = item {
+            if let Some(ref model) = detail.model {
+                if let Some(tier) = pricing::model_tier_info(Some(model), catalog) {
+                    detail.tier_threshold = Some(tier.threshold);
+                    detail.tier_multiplier = tier.multiplier;
+                }
+            }
+            results.insert(sid.clone(), detail);
+        }
+    }
+    results
+}
+
+pub fn resolve_identity(paths: &AppPaths, provider: &str, route: &str) -> Option<SessionIdentity> {
+    if provider == "codex" {
+        let selected = if route == "current" {
+            codex_sessions::selected_id(&paths.codex_home, &paths.codex_logs_dir)?
+        } else {
+            route.to_string()
+        };
+        if !valid_id(&selected) {
+            return None;
+        }
+        let empty = HashSet::new();
+        let rows = codex_sessions::chats(&paths.codex_home, Some(&selected), 1, &empty).ok()?;
+        let row = rows.into_iter().next()?;
+        return Some(SessionIdentity {
+            id: row.id,
+            title: row.title,
+        });
+    }
+    if !valid_id(route) {
+        return None;
+    }
+    match provider {
+        "claude" => claude_session(paths, route),
+        "antigravity" => agy_session(paths, route),
+        _ => None,
+    }
+}
+
+/// Unified in-process session data & pricing engine.
+pub struct SessionEngine {
+    pub paths: AppPaths,
+    catalog: PricingCatalog,
+    catalog_loaded_at: f64,
+    allow_network: bool,
+}
+
+impl SessionEngine {
+    pub fn new(paths: AppPaths, allow_network: bool) -> Self {
+        let catalog = pricing::load_catalog(&paths.pricing_cache_path(), allow_network, None);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        Self {
+            paths,
+            catalog,
+            catalog_loaded_at: now,
+            allow_network,
+        }
+    }
+
+    pub fn catalog(&mut self) -> &PricingCatalog {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        if now - self.catalog_loaded_at >= 1800.0 {
+            self.catalog =
+                pricing::load_catalog(&self.paths.pricing_cache_path(), self.allow_network, Some(now));
+            self.catalog_loaded_at = now;
+        }
+        &self.catalog
+    }
+
+    pub fn check_bundle(&self) -> bool {
+        !pricing::load_bundled_snapshot().is_empty()
+    }
+
+    pub fn identity(&self, provider: &str, route: &str) -> Option<SessionIdentity> {
+        resolve_identity(&self.paths, provider, route)
+    }
+
+    pub fn list(&self, provider: &str, route: &str, extra_ids: &HashSet<String>) -> Vec<RecentChat> {
+        let allowed = (provider == "codex" && route == "current")
+            || (matches!(provider, "antigravity" | "claude") && route == "new")
+            || valid_id(route);
+        if !allowed {
+            return Vec::new();
+        }
+        recent_sessions(&self.paths, provider, route, 12, extra_ids)
+    }
+
+    pub fn report(&mut self, provider: &str, period: &str) -> HashMap<String, Usage> {
+        let cat = self.catalog().clone();
+        local_usage::session_report(provider, &self.paths, period, None, &cat, None)
+    }
+
+    pub fn overview(&mut self, provider: &str, metadata_only: bool) -> HashMap<String, SpendDetail> {
+        let cat = self.catalog().clone();
+        usage_activity::overview(provider, &self.paths, None, metadata_only, &cat, None)
+    }
+
+    pub fn daily_summary(&mut self) -> DailySummary {
+        let cat = self.catalog().clone();
+        local_usage::daily_summary(&self.paths, None, &cat, None)
+    }
+
+    pub fn spend(&mut self, provider: &str, session: &str) -> SpendDetail {
+        let cat = self.catalog().clone();
+        session_spend(&self.paths, provider, session, None, &cat, None)
+    }
+
+    pub fn details(&mut self, provider: &str, ids: &[String]) -> HashMap<String, TokenDetail> {
+        let cat = self.catalog().clone();
+        token_details(&self.paths, provider, ids, &cat, None)
+    }
+
+    pub fn picker_title(&self, session: &str) -> Option<String> {
+        picker_title(&self.paths, session)
+    }
+}

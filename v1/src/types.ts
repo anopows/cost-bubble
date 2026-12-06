@@ -1,0 +1,134 @@
+import type { HudAppearance } from './appearance';
+
+export type TokenTone = 'mint' | 'cyan' | 'yellow' | 'orange' | 'red';
+export type RowPart = 'title' | 'tokens' | 'price';
+
+export interface DisplayRow {
+  id: string;
+  amount: string;
+  title: string;
+  tooltip: string;
+  current: boolean;
+  showArrow: boolean;
+  contextFraction: number | null;
+  contextTokens: number | null;
+  tokenTone: TokenTone;
+  tokenFill: number;
+  agentCount: number;
+  opacity: number;
+  burnHot: boolean;
+  cacheWarnPercent: number | null;
+  inlineTokens: string | null;
+}
+
+export interface PillState {
+  appearance: HudAppearance;
+  visible: boolean;
+  expanded: boolean;
+  zoom: number;
+  width: number;
+  order: 'Decay' | 'Cost' | 'Recent';
+  pinned: boolean;
+  fitTitles: boolean;
+  showAll: boolean;
+  headerTotal: string;
+  headerSuffix: string;
+  notice: string | null;
+  rows: DisplayRow[];
+  activeDetailRowId: string | null;
+  activeDetailPart: RowPart | null;
+}
+
+export interface BreakdownMetric {
+  label: string;
+  value: string;
+}
+
+export interface CostSplit {
+  uncached: number;
+  cached: number;
+  output: number;
+  subagents: number;
+}
+
+export interface HourlyBucket {
+  start: number;
+  uncached: number;
+  cached: number;
+  output: number;
+  subagents: number;
+}
+
+export interface CostDriver {
+  ts: number | null;
+  cost: number;
+  kind: string;
+  label: string;
+}
+
+export interface TokenBreakdown {
+  tokens: number | null;
+  contextWindow: number | null;
+  cachedInput: number | null;
+  freshInput: number | null;
+  model: string | null;
+  tone: TokenTone | null;
+  badge: string | null;
+  tierThreshold: number | null;
+  tierMultiplier: number | null;
+}
+
+export interface SubagentRow {
+  id: string;
+  role: string;
+  model: string | null;
+  detail: string;
+  clickable: boolean;
+}
+
+export interface CostBreakdown {
+  title: string;
+  total: string;
+  model: string | null;
+  lifetime: string | null;
+  pinned: boolean;
+  windowDescription: string | null;
+  tokenTone: TokenTone | null;
+  tokenBadge: string | null;
+  tokenSummary: TokenBreakdown | null;
+  calls: string | null;
+  burnHot: boolean;
+  windows: BreakdownMetric[];
+  costSplit: CostSplit | null;
+  cacheHitPercent: number | null;
+  cacheWarning: boolean;
+  cacheMissOverhead: number | null;
+  tokens: BreakdownMetric[];
+  inputShare: number | null;
+  cache: BreakdownMetric[];
+  unit: string | null;
+  turns: number[];
+  buckets: HourlyBucket[];
+  drivers: CostDriver[];
+  rates: BreakdownMetric[];
+  subagents: SubagentRow[];
+  extraSubagents: BreakdownMetric | null;
+  reviewSummary: BreakdownMetric | null;
+  helpers: BreakdownMetric[];
+}
+
+export interface DetailState {
+  appearance: HudAppearance;
+  visible: boolean;
+  zoom: number;
+  width: number;
+  breakdown: CostBreakdown | null;
+}
+
+export const TONE_COLORS: Record<TokenTone, string> = {
+  mint: 'var(--emerald)',
+  cyan: 'var(--cyan)',
+  yellow: 'var(--yellow)',
+  orange: 'var(--orange)',
+  red: 'var(--red)',
+};

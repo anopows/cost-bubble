@@ -1,0 +1,218 @@
+mod controller;
+mod platform;
+mod prefs;
+mod tray;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use controller::{HudController, RowHitBox, RowPart};
+use tauri::{AppHandle, Manager, State};
+
+pub struct SharedController(pub Arc<Mutex<HudController>>);
+
+#[derive(Debug, Clone)]
+pub enum HudAction {
+    Tick,
+    FrontendReady(String),
+    HoverPart(Option<String>, Option<RowPart>),
+    ReportRowBoxes(Vec<RowHitBox>),
+    ClickRow(String, RowPart),
+    ClickSubagent(String),
+    DismissDetail,
+    GlobalClick(f64, f64),
+    SetTheme(prefs::Theme),
+    ToggleOrder,
+    ToggleHistory,
+    TogglePin,
+    ToggleFit,
+    ZoomStep(i32),
+    ZoomReset,
+    ResetPosition,
+    ToggleHudVisible,
+    OpenOptionsMenu,
+    CloseList,
+    Escape,
+    OpenAccessibility,
+    StartDrag,
+    MoveDrag,
+    EndDrag,
+    StartResize,
+    MoveResize,
+    EndResize,
+    ReportDetailHeight(f64),
+}
+
+pub fn dispatch_action(app: &AppHandle, action: HudAction) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(state) = handle.try_state::<SharedController>() else {
+            return;
+        };
+        let Ok(mut ctrl) = state.0.lock() else {
+            return;
+        };
+        match action {
+            HudAction::Tick => ctrl.tick(&handle),
+            HudAction::FrontendReady(label) => ctrl.reemit_state(&handle, &label),
+            HudAction::HoverPart(row_id, part) => ctrl.on_hover_part(&handle, row_id, part),
+            HudAction::ReportRowBoxes(boxes) => ctrl.on_report_row_boxes(&handle, boxes),
+            HudAction::ClickRow(row_id, part) => ctrl.on_click_row(&handle, row_id, part),
+            HudAction::ClickSubagent(id) => ctrl.on_click_subagent(&handle, id),
+            HudAction::DismissDetail => ctrl.dismiss_locked_detail(&handle),
+            HudAction::GlobalClick(x, y) => ctrl.on_global_click(&handle, x, y),
+            HudAction::SetTheme(theme) => ctrl.set_theme(&handle, theme),
+            HudAction::ToggleOrder => ctrl.toggle_order(&handle),
+            HudAction::ToggleHistory => ctrl.toggle_history(&handle),
+            HudAction::TogglePin => ctrl.toggle_pin(&handle),
+            HudAction::ToggleFit => ctrl.toggle_fit(&handle),
+            HudAction::ZoomStep(delta) => ctrl.change_zoom(&handle, delta),
+            HudAction::ZoomReset => ctrl.zoom_reset(&handle),
+            HudAction::ResetPosition => ctrl.reset_position(&handle),
+            HudAction::ToggleHudVisible => ctrl.toggle_hud_visible(&handle),
+            HudAction::OpenOptionsMenu => ctrl.open_options_menu(&handle),
+            HudAction::CloseList => ctrl.close_list(&handle),
+            HudAction::Escape => ctrl.handle_escape(&handle),
+            HudAction::OpenAccessibility => ctrl.platform.open_accessibility_settings(),
+            HudAction::StartDrag => ctrl.start_drag(&handle),
+            HudAction::MoveDrag => ctrl.move_drag(&handle),
+            HudAction::EndDrag => ctrl.end_drag(&handle),
+            HudAction::StartResize => ctrl.start_resize(),
+            HudAction::MoveResize => ctrl.move_resize(&handle),
+            HudAction::EndResize => ctrl.end_resize(&handle),
+            HudAction::ReportDetailHeight(h) => ctrl.on_report_detail_height(&handle, h),
+        }
+    });
+}
+
+#[tauri::command]
+fn frontend_ready(app: AppHandle, label: String) {
+    dispatch_action(&app, HudAction::FrontendReady(label));
+}
+
+#[tauri::command]
+fn hover_part(app: AppHandle, row_id: Option<String>, part: Option<RowPart>) {
+    dispatch_action(&app, HudAction::HoverPart(row_id, part));
+}
+
+#[tauri::command]
+fn report_row_boxes(app: AppHandle, boxes: Vec<RowHitBox>) {
+    dispatch_action(&app, HudAction::ReportRowBoxes(boxes));
+}
+
+#[tauri::command]
+fn click_row(app: AppHandle, row_id: String, part: RowPart) {
+    dispatch_action(&app, HudAction::ClickRow(row_id, part));
+}
+
+#[tauri::command]
+fn click_subagent(app: AppHandle, sub_id: String) {
+    dispatch_action(&app, HudAction::ClickSubagent(sub_id));
+}
+
+#[tauri::command]
+fn dismiss_detail(app: AppHandle) {
+    dispatch_action(&app, HudAction::DismissDetail);
+}
+
+#[tauri::command]
+fn hud_command(app: AppHandle, cmd: String, value: Option<f64>) {
+    let action = match cmd.as_str() {
+        "toggle_order" => HudAction::ToggleOrder,
+        "toggle_history" => HudAction::ToggleHistory,
+        "toggle_pin" => HudAction::TogglePin,
+        "toggle_fit" => HudAction::ToggleFit,
+        "zoom_step" => HudAction::ZoomStep(value.unwrap_or(0.0) as i32),
+        "zoom_reset" => HudAction::ZoomReset,
+        "reset_position" => HudAction::ResetPosition,
+        "toggle_hud_visible" => HudAction::ToggleHudVisible,
+        "open_options" => HudAction::OpenOptionsMenu,
+        "close_list" => HudAction::CloseList,
+        "escape" => HudAction::Escape,
+        "start_drag" => HudAction::StartDrag,
+        "move_drag" => HudAction::MoveDrag,
+        "end_drag" => HudAction::EndDrag,
+        "start_resize" => HudAction::StartResize,
+        "move_resize" => HudAction::MoveResize,
+        "end_resize" => HudAction::EndResize,
+        "detail_height" => HudAction::ReportDetailHeight(value.unwrap_or(0.0)),
+        _ => return,
+    };
+    dispatch_action(&app, action);
+}
+
+#[tauri::command]
+fn check_bundle(state: State<'_, SharedController>) -> bool {
+    state
+        .0
+        .lock()
+        .ok()
+        .and_then(|ctrl| ctrl.engine.lock().ok().map(|e| e.check_bundle()))
+        .unwrap_or(false)
+}
+
+pub fn run() {
+    // Support `--check-bundle` CLI self-check matching the v0.3 macOS release verification contract.
+    if std::env::args().skip(1).any(|a| a == "--check-bundle") {
+        let engine = cost_bubble_core::SessionEngine::new(cost_bubble_core::AppPaths::system(), false);
+        std::process::exit(if engine.check_bundle() { 0 } else { 1 });
+    }
+
+    tauri::Builder::default()
+        .on_menu_event(|app, event| {
+            tray::handle_tray_menu_event(app, event.id().as_ref());
+        })
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let platform = platform::create_platform();
+            let ctrl = HudController::new(platform);
+            ctrl.configure_windows(app.handle());
+            let _ = tray::build_tray(app.handle())?;
+
+            let shared = Arc::new(Mutex::new(ctrl));
+            app.manage(SharedController(Arc::clone(&shared)));
+
+            // 200ms main-thread tick loop with single-flight coalescing so slow AX calls never build a backlog.
+            let handle = app.handle().clone();
+            let tick_pending = Arc::new(AtomicBool::new(false));
+            thread::spawn(move || loop {
+                if tick_pending
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    let h = handle.clone();
+                    let flag = Arc::clone(&tick_pending);
+                    let res = handle.run_on_main_thread(move || {
+                        if let Some(state) = h.try_state::<SharedController>() {
+                            if let Ok(mut ctrl) = state.0.lock() {
+                                ctrl.tick(&h);
+                            }
+                        }
+                        flag.store(false, Ordering::SeqCst);
+                    });
+                    if res.is_err() {
+                        tick_pending.store(false, Ordering::SeqCst);
+                    }
+                }
+                thread::sleep(Duration::from_millis(120));
+            });
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            frontend_ready,
+            hover_part,
+            report_row_boxes,
+            click_row,
+            click_subagent,
+            dismiss_detail,
+            hud_command,
+            check_bundle,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Cost Bubble");
+}

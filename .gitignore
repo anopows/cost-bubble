@@ -1,3 +1,7 @@
 .DS_Store
 __pycache__/
 *.app/
+v1/node_modules/
+v1/dist/
+v1/target/
+v1/src-tauri/gen/

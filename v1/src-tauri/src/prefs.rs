@@ -1,0 +1,139 @@
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum SessionOrder {
+    Decay,
+    Cost,
+    Recent,
+}
+
+impl SessionOrder {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SessionOrder::Decay => "Decay",
+            SessionOrder::Cost => "Cost",
+            SessionOrder::Recent => "Recent",
+        }
+    }
+
+    pub fn next(&self) -> Self {
+        match self {
+            SessionOrder::Decay => SessionOrder::Cost,
+            SessionOrder::Cost => SessionOrder::Recent,
+            SessionOrder::Recent => SessionOrder::Decay,
+        }
+    }
+}
+
+impl Default for SessionOrder {
+    fn default() -> Self {
+        SessionOrder::Decay
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct DragOffset {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub theme: Theme,
+    pub pill_width: f64,
+    pub fit_titles: bool,
+    pub show_all_chats: bool,
+    pub hud_hidden: bool,
+    pub session_order: SessionOrder,
+    pub list_zoom_steps: i32,
+    pub accessibility_available: bool,
+    pub did_request_accessibility: bool,
+    pub drag_offsets: HashMap<String, DragOffset>,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            theme: Theme::Auto,
+            pill_width: 336.0,
+            fit_titles: false,
+            show_all_chats: false,
+            hud_hidden: false,
+            session_order: SessionOrder::Decay,
+            list_zoom_steps: 0,
+            accessibility_available: false,
+            did_request_accessibility: false,
+            drag_offsets: HashMap::new(),
+        }
+    }
+}
+
+impl Prefs {
+    pub fn path() -> PathBuf {
+        let base = dirs::config_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        base.join("io.github.anopows.cost-bubble").join("prefs.json")
+    }
+
+    pub fn load() -> Self {
+        Self::load_from(&Self::path())
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        let Ok(bytes) = fs::read(path) else {
+            return Self::default();
+        };
+        let mut prefs: Self = serde_json::from_slice(&bytes).unwrap_or_default();
+        prefs.list_zoom_steps = prefs.list_zoom_steps.clamp(-2, 4);
+        if !(240.0..=520.0).contains(&prefs.pill_width) {
+            prefs.pill_width = 336.0;
+        }
+        prefs
+    }
+
+    pub fn save(&self) {
+        self.save_to(&Self::path());
+    }
+
+    pub fn save_to(&self, path: &Path) {
+        let Some(parent) = path.parent() else { return };
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+        let tmp = parent.join("prefs.json.tmp");
+        if let Ok(mut file) = fs::File::create(&tmp) {
+            if serde_json::to_writer_pretty(&mut file, self).is_ok() {
+                let _ = file.flush();
+                let _ = fs::rename(&tmp, path);
+            }
+        }
+    }
+
+    pub fn zoom(&self) -> f64 {
+        1.12f64.powi(self.list_zoom_steps.clamp(-2, 4))
+    }
+
+    pub fn preferred_width(&self) -> f64 {
+        if (240.0..=520.0).contains(&self.pill_width) {
+            self.pill_width
+        } else {
+            336.0
+        }
+    }
+}

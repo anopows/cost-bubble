@@ -1,0 +1,220 @@
+use cost_bubble_core::DailySummary;
+use tauri::image::Image;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::tray::{TrayIcon, TrayIconBuilder};
+use tauri::{AppHandle, Manager};
+
+use crate::prefs::{SessionOrder, Theme};
+
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../icons/tray-template.png");
+
+pub const TRAY_ID: &str = "cost-bubble-tray";
+
+pub fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
+    let icon = Image::from_bytes(TRAY_ICON_PNG)?;
+    let menu = build_tray_menu(app, None, false, 1.0)?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("Cost Bubble")
+        .menu(&menu)
+        .show_menu_on_left_click(true);
+
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.icon_templated(icon);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.icon(icon);
+    }
+
+    builder.build(app)
+}
+
+pub fn build_tray_menu(
+    app: &AppHandle,
+    summary: Option<&DailySummary>,
+    hud_hidden: bool,
+    zoom: f64,
+) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::new(app)?;
+
+    if let Some(s) = summary {
+        let header = MenuItem::with_id(
+            app,
+            "info_total",
+            format!("Today across apps   {}", s.total.display()),
+            false,
+            None::<&str>,
+        )?;
+        menu.append(&header)?;
+        for (id, label, entry) in [
+            ("info_codex", "  Codex", s.codex.as_ref()),
+            ("info_claude", "  Claude Code", s.claude.as_ref()),
+            ("info_agy", "  Antigravity", s.antigravity.as_ref()),
+        ] {
+            let val = entry.map(|e| e.display()).unwrap_or_else(|| "unavailable".to_string());
+            let item = MenuItem::with_id(app, id, format!("{}: {}", label, val), false, None::<&str>)?;
+            menu.append(&item)?;
+        }
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    } else {
+        let title = MenuItem::with_id(app, "info_name", "Cost Bubble", false, None::<&str>)?;
+        menu.append(&title)?;
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    }
+
+    let toggle = MenuItem::with_id(
+        app,
+        "toggle_hud",
+        if hud_hidden {
+            "Show Floating HUD"
+        } else {
+            "Hide Floating HUD"
+        },
+        true,
+        None::<&str>,
+    )?;
+    menu.append(&toggle)?;
+
+    let zin = MenuItem::with_id(app, "zoom_in", "Zoom In", true, None::<&str>)?;
+    let zout = MenuItem::with_id(app, "zoom_out", "Zoom Out", true, None::<&str>)?;
+    let zreset = MenuItem::with_id(
+        app,
+        "zoom_reset",
+        format!("Actual Size ({}%)", (zoom * 100.0).round() as i32),
+        true,
+        None::<&str>,
+    )?;
+    menu.append(&zin)?;
+    menu.append(&zout)?;
+    menu.append(&zreset)?;
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let access = MenuItem::with_id(
+            app,
+            "open_accessibility",
+            "Open Accessibility Settings…",
+            true,
+            None::<&str>,
+        )?;
+        menu.append(&access)?;
+    }
+
+    let quit = MenuItem::with_id(app, "quit", "Quit Cost Bubble", true, None::<&str>)?;
+    menu.append(&quit)?;
+    Ok(menu)
+}
+
+pub fn update_tray(
+    app: &AppHandle,
+    summary: Option<&DailySummary>,
+    hud_hidden: bool,
+    zoom: f64,
+) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    if let Some(s) = summary {
+        let formatted = s.total.display();
+        #[cfg(target_os = "macos")]
+        let _ = tray.set_title(Some(format!(" {}", formatted)));
+        let _ = tray.set_tooltip(Some(format!("Cost Bubble — Today: {}", formatted)));
+    } else {
+        #[cfg(target_os = "macos")]
+        let _ = tray.set_title(Some(""));
+        let _ = tray.set_tooltip(Some("Cost Bubble"));
+    }
+    if let Ok(menu) = build_tray_menu(app, summary, hud_hidden, zoom) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
+pub fn popup_options_menu(
+    app: &AppHandle,
+    show_all: bool,
+    order: SessionOrder,
+    pinned: bool,
+    fit_titles: bool,
+    theme: Theme,
+) {
+    let Some(window) = app.get_webview_window("pill") else {
+        return;
+    };
+    let Ok(menu) = Menu::new(app) else { return };
+    if let Ok(appearance) = Submenu::new(app, "Appearance", true) {
+        for (value, id, label) in [
+            (Theme::Auto, "theme_auto", "Automatic"),
+            (Theme::Light, "theme_light", "Light"),
+            (Theme::Dark, "theme_dark", "Dark"),
+        ] {
+            if let Ok(item) = CheckMenuItem::with_id(app, id, label, true, theme == value, None::<&str>) {
+                let _ = appearance.append(&item);
+            }
+        }
+        let _ = menu.append(&appearance);
+    }
+    let next_order = match order {
+        SessionOrder::Decay => "Sort by today’s cost",
+        SessionOrder::Cost => "Sort by most recent",
+        SessionOrder::Recent => "Sort by decay",
+    };
+    let items = [
+        (
+            "opt_history",
+            if show_all {
+                "Show today’s chats"
+            } else {
+                "Show 12 recent chats"
+            },
+        ),
+        ("opt_order", next_order),
+        (
+            "opt_pin",
+            if pinned {
+                "Unlock list"
+            } else {
+                "Lock list open"
+            },
+        ),
+        (
+            "opt_fit",
+            if fit_titles {
+                "Use saved width"
+            } else {
+                "Auto-fit titles"
+            },
+        ),
+        ("zoom_reset", "Actual size (⌘0)"),
+        ("opt_reset_pos", "Reset position & width"),
+        ("toggle_hud", "Hide Floating HUD"),
+    ];
+    for (id, label) in items {
+        if let Ok(item) = MenuItem::with_id(app, id, label, true, None::<&str>) {
+            let _ = menu.append(&item);
+        }
+    }
+    let _ = window.popup_menu(&menu);
+}
+
+pub fn handle_tray_menu_event(app: &AppHandle, id: &str) {
+    match id {
+        "theme_auto" => crate::dispatch_action(app, crate::HudAction::SetTheme(Theme::Auto)),
+        "theme_light" => crate::dispatch_action(app, crate::HudAction::SetTheme(Theme::Light)),
+        "theme_dark" => crate::dispatch_action(app, crate::HudAction::SetTheme(Theme::Dark)),
+        "toggle_hud" => crate::dispatch_action(app, crate::HudAction::ToggleHudVisible),
+        "zoom_in" => crate::dispatch_action(app, crate::HudAction::ZoomStep(1)),
+        "zoom_out" => crate::dispatch_action(app, crate::HudAction::ZoomStep(-1)),
+        "zoom_reset" => crate::dispatch_action(app, crate::HudAction::ZoomReset),
+        "open_accessibility" => crate::dispatch_action(app, crate::HudAction::OpenAccessibility),
+        "opt_history" => crate::dispatch_action(app, crate::HudAction::ToggleHistory),
+        "opt_order" => crate::dispatch_action(app, crate::HudAction::ToggleOrder),
+        "opt_pin" => crate::dispatch_action(app, crate::HudAction::TogglePin),
+        "opt_fit" => crate::dispatch_action(app, crate::HudAction::ToggleFit),
+        "opt_reset_pos" => crate::dispatch_action(app, crate::HudAction::ResetPosition),
+        "quit" => app.exit(0),
+        _ => {}
+    }
+}

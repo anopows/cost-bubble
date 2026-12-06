@@ -1,0 +1,2195 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use chrono::{Local, TimeZone};
+use cost_bubble_core::presentation::{
+    self, compact_chats, formatted_cost, inline_tokens, merge_helpers, row_opacity, token_fill,
+    token_tone, usage_tip, CostBreakdown, DisplayRow,
+};
+use cost_bubble_core::{
+    AppPaths, DailySummary, DailyTotal, RecentChat, SessionEngine, SessionHelper, SessionIdentity,
+    SpendDetail, TokenDetail, Usage,
+};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::platform::{
+    DesktopPlatform, HotkeyAction, PickerStepOutcome, Provider, Rect, Surface,
+};
+use crate::prefs::{DragOffset, Prefs, SessionOrder, Theme};
+use crate::tray;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RowPart {
+    Title,
+    Tokens,
+    Price,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowTarget {
+    pub part: RowPart,
+    pub revision: u64,
+    pub chat_id: String,
+    pub chat_title: String,
+    pub chat_route: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RowHitBox {
+    pub id: String,
+    pub price: Rect,
+    pub bars: Rect,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct HudAppearance {
+    pub theme: Theme,
+    pub opaque: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PillState {
+    pub appearance: HudAppearance,
+    pub visible: bool,
+    pub expanded: bool,
+    pub zoom: f64,
+    pub width: f64,
+    pub order: String,
+    pub pinned: bool,
+    #[serde(rename = "fitTitles")]
+    pub fit_titles: bool,
+    #[serde(rename = "showAll")]
+    pub show_all: bool,
+    #[serde(rename = "headerTotal")]
+    pub header_total: String,
+    #[serde(rename = "headerSuffix")]
+    pub header_suffix: String,
+    pub notice: Option<String>,
+    pub rows: Vec<DisplayRow>,
+    #[serde(rename = "activeDetailRowId")]
+    pub active_detail_row_id: Option<String>,
+    #[serde(rename = "activeDetailPart")]
+    pub active_detail_part: Option<RowPart>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DetailState {
+    pub appearance: HudAppearance,
+    pub visible: bool,
+    pub zoom: f64,
+    pub width: f64,
+    pub breakdown: Option<CostBreakdown>,
+}
+
+fn now_unix() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn is_today(ts: f64) -> bool {
+    let today = Local::now().date_naive();
+    let secs = ts.floor() as i64;
+    Local
+        .timestamp_opt(secs, 0)
+        .single()
+        .is_some_and(|dt| dt.date_naive() == today)
+}
+
+fn target_x(s: &Surface, width: f64) -> f64 {
+    (s.sidebar_edge + 6.0)
+        .min(s.frame.max_x() - width - 6.0)
+        .max(s.frame.x + 6.0)
+        .round()
+}
+
+pub enum WorkerResult {
+    Identity {
+        generation: u64,
+        provider: Provider,
+        app_id: String,
+        identity: Option<SessionIdentity>,
+    },
+    List {
+        generation: u64,
+        chats: Vec<RecentChat>,
+    },
+    Reports {
+        provider: Provider,
+        lifetime: HashMap<String, Usage>,
+        today: HashMap<String, Usage>,
+        overview: HashMap<String, SpendDetail>,
+    },
+    DailySummary(DailySummary),
+    TokenDetails {
+        provider: Provider,
+        requested: Vec<String>,
+        values: HashMap<String, TokenDetail>,
+    },
+    Spend {
+        provider: Provider,
+        chat_id: String,
+        value: SpendDetail,
+    },
+    PickerTitle {
+        ticket: u64,
+        revision: u64,
+        source_route: String,
+        chat_title: String,
+        picker_title: Option<String>,
+    },
+}
+
+struct PendingPickerNav {
+    ticket: u64,
+    revision: u64,
+    source_route: String,
+    chat_title: String,
+    title_verified: bool,
+    attempts_left: u8,
+    next_attempt: Instant,
+}
+
+pub struct HudController {
+    pub platform: Box<dyn DesktopPlatform>,
+    pub prefs: Prefs,
+    pub engine: Arc<Mutex<SessionEngine>>,
+
+    // Live surface & navigation state
+    active: Option<String>,
+    active_provider: Option<Provider>,
+    active_app_id: Option<String>,
+    last_surface: Option<Surface>,
+    scope: Option<String>,
+    idle_surface: bool,
+    current_title: String,
+    revision: u64,
+    navigation_ticket: u64,
+
+    // Visibility & geometry (top-left screen coords)
+    panel_visible: bool,
+    detail_visible: bool,
+    pill_frame: Rect,
+    panel_frame: Rect,
+    detail_frame: Rect,
+    detail_measured_height: Option<f64>,
+
+    // Interaction state
+    pinned: bool,
+    suppress_hover: bool,
+    hover_active: bool,
+    collapse_deadline: Option<Instant>,
+    locked_detail: Option<RowTarget>,
+    hovered_detail: Option<RowTarget>,
+    detail_grace_until: Option<Instant>,
+    pointer_part: Option<(String, RowPart)>,
+    row_boxes: Vec<RowHitBox>,
+    last_detail_cursor: Option<(i32, i32)>,
+    notice: Option<(String, Instant)>,
+
+    // Drag & left-edge resize state
+    dragging: bool,
+    drag_start_cursor: (f64, f64),
+    drag_start_origin: (f64, f64),
+    resizing_left: bool,
+    resize_start_width: f64,
+    resize_start_right_edge: f64,
+    resize_start_cursor_x: f64,
+
+    // Cached session data
+    recent_chats: Vec<RecentChat>,
+    row_chats: Vec<RecentChat>,
+    reports: HashMap<Provider, HashMap<String, Usage>>,
+    daily_reports: HashMap<Provider, HashMap<String, Usage>>,
+    raw_daily_total: HashMap<Provider, DailyTotal>,
+    raw_daily_count: HashMap<Provider, usize>,
+    activity: HashMap<Provider, HashMap<String, SpendDetail>>,
+    spending: HashMap<String, (Instant, SpendDetail)>,
+    token_details: HashMap<String, (Instant, Option<TokenDetail>)>,
+    daily_summary: Option<DailySummary>,
+
+    // Refresh scheduling & deduplication
+    pending_identity: Option<u64>,
+    next_identity: Instant,
+    pending_list: Option<u64>,
+    next_list: Instant,
+    report_pending: HashSet<Provider>,
+    report_time: HashMap<Provider, Instant>,
+    daily_summary_pending: bool,
+    last_daily_summary: Instant,
+    detail_pending: HashSet<String>,
+    spend_in_flight: bool,
+
+    // Outbound worker queue & last emitted UI payloads
+    inbox: Arc<Mutex<Vec<WorkerResult>>>,
+    pending_picker: Option<PendingPickerNav>,
+    last_pill_state: Option<PillState>,
+    last_detail_state: Option<DetailState>,
+    outside_monitor_active: bool,
+    hotkeys_active: bool,
+}
+
+impl HudController {
+    pub fn new(platform: Box<dyn DesktopPlatform>) -> Self {
+        let mut prefs = Prefs::load();
+        let trusted = platform.is_accessibility_trusted();
+        let previously_trusted = prefs.accessibility_available;
+        prefs.accessibility_available = trusted;
+        if !trusted && (previously_trusted || !prefs.did_request_accessibility) {
+            prefs.did_request_accessibility = true;
+            platform.prompt_accessibility();
+        }
+        prefs.save();
+
+        let paths = AppPaths::system();
+        let engine = Arc::new(Mutex::new(SessionEngine::new(paths, true)));
+        let past = Instant::now() - Duration::from_secs(3600);
+        let zero = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        };
+
+        Self {
+            platform,
+            prefs,
+            engine,
+            active: None,
+            active_provider: None,
+            active_app_id: None,
+            last_surface: None,
+            scope: None,
+            idle_surface: false,
+            current_title: String::new(),
+            revision: 0,
+            navigation_ticket: 0,
+            panel_visible: false,
+            detail_visible: false,
+            pill_frame: zero,
+            panel_frame: zero,
+            detail_frame: zero,
+            detail_measured_height: None,
+            pinned: false,
+            suppress_hover: false,
+            hover_active: false,
+            collapse_deadline: None,
+            locked_detail: None,
+            hovered_detail: None,
+            detail_grace_until: None,
+            pointer_part: None,
+            row_boxes: Vec::new(),
+            last_detail_cursor: None,
+            notice: None,
+            dragging: false,
+            drag_start_cursor: (0.0, 0.0),
+            drag_start_origin: (0.0, 0.0),
+            resizing_left: false,
+            resize_start_width: 336.0,
+            resize_start_right_edge: 0.0,
+            resize_start_cursor_x: 0.0,
+            recent_chats: Vec::new(),
+            row_chats: Vec::new(),
+            reports: HashMap::new(),
+            daily_reports: HashMap::new(),
+            raw_daily_total: HashMap::new(),
+            raw_daily_count: HashMap::new(),
+            activity: HashMap::new(),
+            spending: HashMap::new(),
+            token_details: HashMap::new(),
+            daily_summary: None,
+            pending_identity: None,
+            next_identity: past,
+            pending_list: None,
+            next_list: past,
+            report_pending: HashSet::new(),
+            report_time: HashMap::new(),
+            daily_summary_pending: false,
+            last_daily_summary: past,
+            detail_pending: HashSet::new(),
+            spend_in_flight: false,
+            inbox: Arc::new(Mutex::new(Vec::new())),
+            pending_picker: None,
+            last_pill_state: None,
+            last_detail_state: None,
+            outside_monitor_active: false,
+            hotkeys_active: false,
+        }
+    }
+
+    pub fn configure_windows(&self, app: &AppHandle) {
+        if let Some(w) = app.get_webview_window("pill") {
+            self.platform.configure_hud_window(&w);
+        }
+        if let Some(w) = app.get_webview_window("detail") {
+            self.platform.configure_hud_window(&w);
+        }
+    }
+
+    pub fn reemit_state(&self, app: &AppHandle, label: &str) {
+        if label == "pill" {
+            if let Some(ref st) = self.last_pill_state {
+                let _ = app.emit_to("pill", "pill-state", st);
+            }
+        } else if label == "detail" {
+            if let Some(ref st) = self.last_detail_state {
+                let _ = app.emit_to("detail", "detail-state", st);
+            }
+        }
+    }
+
+    fn drain_inbox(&mut self, app: &AppHandle) {
+        let items: Vec<WorkerResult> = {
+            let Ok(mut guard) = self.inbox.lock() else {
+                return;
+            };
+            std::mem::take(&mut *guard)
+        };
+
+        for item in items {
+            match item {
+                WorkerResult::Identity {
+                    generation,
+                    provider,
+                    app_id,
+                    identity,
+                } => {
+                    if self.revision != generation {
+                        continue;
+                    }
+                    self.pending_identity = None;
+                    if self.prefs.hud_hidden || self.active_app_id.as_deref() != Some(app_id.as_str())
+                    {
+                        self.next_identity = Instant::now() + Duration::from_millis(350);
+                        self.scope = None;
+                        self.idle_surface = false;
+                        self.hide_detail(app);
+                        self.hide_panel(app);
+                        continue;
+                    }
+                    match identity {
+                        Some(ident) => {
+                            if self.scope.as_deref() != Some(ident.id.as_str()) || self.idle_surface
+                            {
+                                self.navigation_ticket += 1;
+                                self.locked_detail = None;
+                                self.hovered_detail = None;
+                                self.detail_grace_until = None;
+                                self.next_list = Instant::now() - Duration::from_secs(60);
+                            }
+                            self.idle_surface = false;
+                            self.scope = Some(ident.id);
+                            self.current_title = ident.title;
+                            self.refresh_list(provider);
+                            self.show_panel(app);
+                        }
+                        None => {
+                            let delay = if provider == Provider::Claude { 3000 } else { 700 };
+                            self.next_identity = Instant::now() + Duration::from_millis(delay);
+                            self.scope = None;
+                            // Keep bubble visible on New Chat / draft screens across all 3 apps.
+                            self.idle_surface = true;
+                            self.current_title.clear();
+                            self.refresh_list(provider);
+                            self.show_panel(app);
+                        }
+                    }
+                }
+                WorkerResult::List { generation, chats } => {
+                    if self.revision != generation {
+                        continue;
+                    }
+                    self.pending_list = None;
+                    self.next_list = Instant::now() + Duration::from_secs(10);
+                    self.recent_chats = chats;
+                }
+                WorkerResult::Reports {
+                    provider,
+                    lifetime,
+                    today,
+                    overview,
+                } => {
+                    self.apply_reports(app, provider, lifetime, today, overview);
+                    self.report_pending.remove(&provider);
+                    self.report_time.insert(provider, Instant::now());
+                }
+                WorkerResult::DailySummary(summary) => {
+                    self.daily_summary_pending = false;
+                    self.last_daily_summary = Instant::now();
+                    if self.daily_summary.as_ref() != Some(&summary) {
+                        self.daily_summary = Some(summary);
+                        self.update_tray_ui(app);
+                    }
+                }
+                WorkerResult::TokenDetails {
+                    provider,
+                    requested,
+                    values,
+                } => {
+                    let now = Instant::now();
+                    for id in requested {
+                        let key = format!("{}/{}", provider.as_str(), id);
+                        self.detail_pending.remove(&key);
+                        let next_val = values
+                            .get(&id)
+                            .cloned()
+                            .or_else(|| self.token_details.get(&key).and_then(|(_, v)| v.clone()));
+                        self.token_details.insert(key, (now, next_val));
+                    }
+                }
+                WorkerResult::Spend {
+                    provider,
+                    chat_id,
+                    value,
+                } => {
+                    let key = format!("{}/{}", provider.as_str(), chat_id);
+                    self.spending.insert(key, (Instant::now(), value));
+                    self.spend_in_flight = false;
+                }
+                WorkerResult::PickerTitle {
+                    ticket,
+                    revision,
+                    source_route,
+                    chat_title,
+                    picker_title,
+                } => {
+                    if self.navigation_ticket != ticket || self.revision != revision {
+                        continue;
+                    }
+                    let current_route = self.last_surface.as_ref().and_then(|s| s.route.as_deref());
+                    if self.active_provider != Some(Provider::Antigravity)
+                        || current_route != Some(source_route.as_str())
+                    {
+                        continue;
+                    }
+                    let verified = picker_title.as_deref() == Some(chat_title.as_str());
+                    if self.platform.trigger_antigravity_picker() {
+                        self.pending_picker = Some(PendingPickerNav {
+                            ticket,
+                            revision,
+                            source_route,
+                            chat_title,
+                            title_verified: verified,
+                            attempts_left: 6,
+                            next_attempt: Instant::now(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn inclusive_report(
+        &self,
+        raw: &HashMap<String, Usage>,
+        provider: Provider,
+    ) -> HashMap<String, Usage> {
+        if provider == Provider::Claude {
+            return raw.clone();
+        }
+        let Some(sessions) = self.activity.get(&provider) else {
+            return raw.clone();
+        };
+        let mut result = raw.clone();
+        for (parent, detail) in sessions {
+            let children: Vec<Usage> = detail
+                .helpers
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|h| raw.get(&h.id).cloned())
+                .collect();
+            if children.is_empty() {
+                continue;
+            }
+            let own = raw.get(parent).cloned().unwrap_or_default();
+            result.insert(parent.clone(), own.including(&children));
+        }
+        result
+    }
+
+    fn apply_reports(
+        &mut self,
+        app: &AppHandle,
+        provider: Provider,
+        lifetime: HashMap<String, Usage>,
+        today: HashMap<String, Usage>,
+        overview: HashMap<String, SpendDetail>,
+    ) {
+        self.activity.insert(provider, overview);
+        let folded_life = self.inclusive_report(&lifetime, provider);
+        self.reports.insert(provider, folded_life);
+
+        let total_summary = if today.is_empty() {
+            DailyTotal {
+                cost: Some(0.0),
+                partial: false,
+            }
+        } else {
+            let known: Vec<f64> = today.values().filter_map(|u| u.cost).collect();
+            let partial = known.len() < today.len()
+                || today.values().any(|u| u.partial_cost == Some(true));
+            if known.is_empty() {
+                DailyTotal {
+                    cost: None,
+                    partial: false,
+                }
+            } else {
+                DailyTotal {
+                    cost: Some(known.iter().sum()),
+                    partial,
+                }
+            }
+        };
+
+        let folded_today = self.inclusive_report(&today, provider);
+        let child_ids: HashSet<String> = if provider != Provider::Claude {
+            self.activity
+                .get(&provider)
+                .map(|m| {
+                    m.values()
+                        .flat_map(|s| s.helpers.as_deref().unwrap_or(&[]).iter().map(|h| h.id.clone()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            HashSet::new()
+        };
+        let top_count = folded_today
+            .iter()
+            .filter(|(k, v)| {
+                !child_ids.contains(*k)
+                    && (v.cost.unwrap_or(0.0) > 0.0 || v.calls.unwrap_or(0) > 0)
+            })
+            .count();
+
+        self.raw_daily_total.insert(provider, total_summary.clone());
+        self.raw_daily_count.insert(provider, top_count);
+        self.daily_reports.insert(provider, folded_today);
+
+        if let Some(ref mut summary) = self.daily_summary {
+            match provider {
+                Provider::Codex => summary.codex = Some(total_summary),
+                Provider::Claude => summary.claude = Some(total_summary),
+                Provider::Antigravity => summary.antigravity = Some(total_summary),
+            }
+            let entries = [
+                summary.codex.as_ref(),
+                summary.claude.as_ref(),
+                summary.antigravity.as_ref(),
+            ];
+            let known: Vec<f64> = entries.iter().filter_map(|e| e.and_then(|t| t.cost)).collect();
+            let any_missing = entries.iter().any(|e| e.is_none_or(|t| t.cost.is_none()));
+            let any_partial = entries.iter().any(|e| e.is_some_and(|t| t.partial));
+            summary.total = if known.is_empty() {
+                DailyTotal {
+                    cost: None,
+                    partial: false,
+                }
+            } else {
+                DailyTotal {
+                    cost: Some(known.iter().sum()),
+                    partial: any_partial || any_missing,
+                }
+            };
+            self.update_tray_ui(app);
+        }
+    }
+
+    fn update_tray_ui(&self, app: &AppHandle) {
+        tray::update_tray(
+            app,
+            self.daily_summary.as_ref(),
+            self.prefs.hud_hidden,
+            self.prefs.zoom(),
+        );
+    }
+
+    fn show_panel(&mut self, app: &AppHandle) {
+        if !self.panel_visible {
+            if let Some(w) = app.get_webview_window("pill") {
+                self.platform.show_hud_window(&w);
+                self.panel_visible = true;
+            }
+        }
+    }
+
+    fn hide_panel(&mut self, app: &AppHandle) {
+        if self.panel_visible {
+            if let Some(w) = app.get_webview_window("pill") {
+                self.platform.hide_hud_window(&w);
+            }
+            self.panel_visible = false;
+        }
+    }
+
+    fn show_detail(&mut self, app: &AppHandle) {
+        if !self.detail_visible {
+            if let Some(w) = app.get_webview_window("detail") {
+                self.platform.show_hud_window(&w);
+                self.detail_visible = true;
+            }
+        }
+    }
+
+    fn hide_detail(&mut self, app: &AppHandle) {
+        if self.detail_visible {
+            if let Some(w) = app.get_webview_window("detail") {
+                self.platform.hide_hud_window(&w);
+            }
+            self.detail_visible = false;
+            self.detail_measured_height = None;
+        }
+    }
+
+    fn set_active(&mut self, app: &AppHandle, next: Option<String>, provider: Option<Provider>, app_id: Option<String>) {
+        if self.active == next {
+            return;
+        }
+        self.active = next;
+        self.active_provider = provider;
+        self.active_app_id = app_id;
+        self.revision += 1;
+        self.scope = None;
+        self.idle_surface = false;
+        self.pending_identity = None;
+        self.pending_list = None;
+        let past = Instant::now() - Duration::from_secs(60);
+        self.next_identity = past;
+        self.next_list = past;
+        self.recent_chats.clear();
+        self.row_chats.clear();
+        self.locked_detail = None;
+        self.hovered_detail = None;
+        self.detail_grace_until = None;
+        self.pointer_part = None;
+        self.row_boxes.clear();
+        self.last_detail_cursor = None;
+        self.hover_active = false;
+        self.collapse_deadline = None;
+        self.notice = None;
+        self.pending_picker = None;
+        self.suppress_hover = false;
+        self.sync_hotkeys(app, false);
+        self.sync_outside_monitor(app, false);
+        self.hide_detail(app);
+        self.hide_panel(app);
+    }
+
+    fn sync_outside_monitor(&mut self, app: &AppHandle, active: bool) {
+        if active == self.outside_monitor_active {
+            return;
+        }
+        self.outside_monitor_active = active;
+        let handle = app.clone();
+        self.platform.sync_outside_click_monitor(
+            active,
+            Box::new(move |x, y| {
+                crate::dispatch_action(&handle, crate::HudAction::GlobalClick(x, y));
+            }),
+        );
+    }
+
+    fn sync_hotkeys(&mut self, app: &AppHandle, active: bool) {
+        if active == self.hotkeys_active {
+            return;
+        }
+        self.hotkeys_active = active;
+        let handle = app.clone();
+        self.platform.sync_zoom_hotkeys(
+            active,
+            Box::new(move |action| {
+                let act = match action {
+                    HotkeyAction::ZoomIn => crate::HudAction::ZoomStep(1),
+                    HotkeyAction::ZoomOut => crate::HudAction::ZoomStep(-1),
+                    HotkeyAction::ZoomReset => crate::HudAction::ZoomReset,
+                    HotkeyAction::Escape => crate::HudAction::Escape,
+                };
+                crate::dispatch_action(&handle, act);
+            }),
+        );
+    }
+
+    fn pointer_inside_hud(&self) -> bool {
+        let Some((mx, my)) = self.platform.cursor_position() else {
+            return false;
+        };
+        if self.panel_visible && self.panel_frame.contains(mx, my) {
+            return true;
+        }
+        if self.detail_visible && self.detail_frame.inset_by(-4.0, -6.0).contains(mx, my) {
+            return true;
+        }
+        false
+    }
+
+    fn refresh_daily_summary(&mut self) {
+        if self.daily_summary_pending || self.last_daily_summary.elapsed() < Duration::from_secs(60)
+        {
+            return;
+        }
+        self.daily_summary_pending = true;
+        let engine = Arc::clone(&self.engine);
+        let inbox = Arc::clone(&self.inbox);
+        thread::spawn(move || {
+            let summary = {
+                let Ok(mut eng) = engine.lock() else { return };
+                eng.daily_summary()
+            };
+            if let Ok(mut q) = inbox.lock() {
+                q.push(WorkerResult::DailySummary(summary));
+            }
+        });
+    }
+
+    fn update_identity(&mut self, app: &AppHandle, provider: Provider, route: &str, app_id: &str) {
+        if matches!(provider, Provider::Antigravity | Provider::Claude) && route == "new" {
+            if !self.idle_surface || self.scope.is_some() {
+                self.scope = None;
+                self.idle_surface = true;
+                self.current_title.clear();
+                self.locked_detail = None;
+                self.hovered_detail = None;
+                self.detail_grace_until = None;
+                self.next_list = Instant::now() - Duration::from_secs(60);
+            }
+            self.refresh_list(provider);
+            self.show_panel(app);
+            return;
+        }
+
+        let now = Instant::now();
+        let gen = self.revision;
+        if self.pending_identity == Some(gen) || now < self.next_identity {
+            return;
+        }
+        self.pending_identity = Some(gen);
+        let cooldown = if provider == Provider::Claude { 3000 } else { 700 };
+        self.next_identity = now + Duration::from_millis(cooldown);
+
+        let engine = Arc::clone(&self.engine);
+        let inbox = Arc::clone(&self.inbox);
+        let route_owned = route.to_string();
+        let app_id_owned = app_id.to_string();
+        thread::spawn(move || {
+            let identity = {
+                let Ok(eng) = engine.lock() else { return };
+                eng.identity(provider.as_str(), &route_owned)
+            };
+            if let Ok(mut q) = inbox.lock() {
+                q.push(WorkerResult::Identity {
+                    generation: gen,
+                    provider,
+                    app_id: app_id_owned,
+                    identity,
+                });
+            }
+        });
+    }
+
+    fn update_report(&mut self, provider: Provider) {
+        if self.report_pending.contains(&provider) {
+            return;
+        }
+        if self
+            .report_time
+            .get(&provider)
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(20))
+        {
+            return;
+        }
+        self.report_pending.insert(provider);
+        let engine = Arc::clone(&self.engine);
+        let inbox = Arc::clone(&self.inbox);
+        thread::spawn(move || {
+            let (lifetime, today, overview) = {
+                let Ok(mut eng) = engine.lock() else { return };
+                let p = provider.as_str();
+                let life = eng.report(p, "lifetime");
+                let ov = eng.overview(p, false);
+                let tod = eng.report(p, "today");
+                (life, tod, ov)
+            };
+            if let Ok(mut q) = inbox.lock() {
+                q.push(WorkerResult::Reports {
+                    provider,
+                    lifetime,
+                    today,
+                    overview,
+                });
+            }
+        });
+    }
+
+    fn refresh_list(&mut self, provider: Provider) {
+        let gen = self.revision;
+        if Instant::now() < self.next_list || self.pending_list == Some(gen) {
+            return;
+        }
+        let Some(route) = self
+            .active
+            .as_deref()
+            .and_then(|s| s.split('/').next_back())
+            .map(str::to_string)
+        else {
+            return;
+        };
+        let now = now_unix();
+        let extra_ids: HashSet<String> = if provider == Provider::Claude {
+            self.reports
+                .get(&provider)
+                .map(|m| {
+                    m.iter()
+                        .filter(|(_, u)| u.ended.unwrap_or(0.0) >= now - 3600.0)
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            self.activity
+                .get(&provider)
+                .map(|m| {
+                    m.iter()
+                        .filter(|(_, s)| s.decay_score(now, 150.0) >= presentation::BURN_CUTOFF)
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        self.pending_list = Some(gen);
+        let engine = Arc::clone(&self.engine);
+        let inbox = Arc::clone(&self.inbox);
+        thread::spawn(move || {
+            let chats = {
+                let Ok(eng) = engine.lock() else { return };
+                eng.list(provider.as_str(), &route, &extra_ids)
+            };
+            if let Ok(mut q) = inbox.lock() {
+                q.push(WorkerResult::List {
+                    generation: gen,
+                    chats,
+                });
+            }
+        });
+    }
+
+    fn refresh_token_details(&mut self, provider: Provider, chats: &[RecentChat]) {
+        let now = Instant::now();
+        let mut missing = Vec::new();
+        for chat in chats {
+            if chat.id == "__idle__" {
+                continue;
+            }
+            let key = format!("{}/{}", provider.as_str(), chat.id);
+            if self.detail_pending.contains(&key) {
+                continue;
+            }
+            let ttl = if self.scope.as_deref() == Some(chat.id.as_str()) {
+                Duration::from_secs(12)
+            } else {
+                Duration::from_secs(60)
+            };
+            let fresh = self
+                .token_details
+                .get(&key)
+                .is_some_and(|(t, _)| now.duration_since(*t) < ttl);
+            if !fresh {
+                self.detail_pending.insert(key);
+                missing.push(chat.id.clone());
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let engine = Arc::clone(&self.engine);
+        let inbox = Arc::clone(&self.inbox);
+        thread::spawn(move || {
+            let values = {
+                let Ok(mut eng) = engine.lock() else { return };
+                eng.details(provider.as_str(), &missing)
+            };
+            if let Ok(mut q) = inbox.lock() {
+                q.push(WorkerResult::TokenDetails {
+                    provider,
+                    requested: missing,
+                    values,
+                });
+            }
+        });
+    }
+
+    fn request_spend(&mut self, provider: Provider, chat_id: &str) -> Option<SpendDetail> {
+        let key = format!("{}/{}", provider.as_str(), chat_id);
+        let cached = self.spending.get(&key).cloned();
+        let fresh = cached
+            .as_ref()
+            .is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(20));
+        if !self.spend_in_flight && !fresh {
+            self.spend_in_flight = true;
+            let engine = Arc::clone(&self.engine);
+            let inbox = Arc::clone(&self.inbox);
+            let cid = chat_id.to_string();
+            thread::spawn(move || {
+                let value = {
+                    let Ok(mut eng) = engine.lock() else { return };
+                    eng.spend(provider.as_str(), &cid)
+                };
+                if let Ok(mut q) = inbox.lock() {
+                    q.push(WorkerResult::Spend {
+                        provider,
+                        chat_id: cid,
+                        value,
+                    });
+                }
+            });
+        }
+        cached.map(|(_, v)| v)
+    }
+
+    fn helpers_for(&self, provider: Provider, id: &str) -> Vec<SessionHelper> {
+        let meta = self
+            .activity
+            .get(&provider)
+            .and_then(|m| m.get(id))
+            .and_then(|s| s.helpers.as_deref())
+            .unwrap_or(&[]);
+        let key = format!("{}/{}", provider.as_str(), id);
+        let usage = self
+            .spending
+            .get(&key)
+            .and_then(|(_, s)| s.helpers.as_deref())
+            .unwrap_or(&[]);
+        merge_helpers(meta, usage)
+    }
+
+    fn metrics_for(&self, provider: Provider, id: &str) -> Option<&SpendDetail> {
+        let key = format!("{}/{}", provider.as_str(), id);
+        self.spending
+            .get(&key)
+            .map(|(_, v)| v)
+            .or_else(|| self.activity.get(&provider).and_then(|m| m.get(id)))
+    }
+
+    fn bounded_origin(surface: &Surface, x: f64, y: f64, width: f64, height: f64) -> (f64, f64) {
+        let bx = x
+            .max(surface.frame.x)
+            .min(surface.frame.max_x() - width);
+        let by = y
+            .max(surface.frame.y)
+            .min(surface.frame.max_y() - height);
+        (bx, by)
+    }
+
+    fn step_pending_picker(&mut self, current_route: &str) {
+        let Some(mut nav) = self.pending_picker.take() else {
+            return;
+        };
+        if self.revision != nav.revision
+            || self.navigation_ticket != nav.ticket
+            || self.active_provider != Some(Provider::Antigravity)
+            || current_route != nav.source_route
+        {
+            return;
+        }
+        if Instant::now() < nav.next_attempt {
+            self.pending_picker = Some(nav);
+            return;
+        }
+        match self.platform.step_antigravity_picker(
+            &nav.chat_title,
+            nav.title_verified,
+            nav.attempts_left,
+        ) {
+            PickerStepOutcome::Opened => {}
+            PickerStepOutcome::Message(msg) => {
+                self.notice = Some((msg, Instant::now() + Duration::from_secs(2)));
+            }
+            PickerStepOutcome::Pending => {
+                if nav.attempts_left > 0 {
+                    nav.attempts_left -= 1;
+                    nav.next_attempt = Instant::now() + Duration::from_millis(130);
+                    self.pending_picker = Some(nav);
+                }
+            }
+        }
+    }
+
+    pub fn tick(&mut self, app: &AppHandle) {
+        self.refresh_daily_summary();
+
+        if self.prefs.hud_hidden {
+            self.drain_inbox(app);
+            self.set_active(app, None, None, None);
+            return;
+        }
+
+        let Some(surface) = self.platform.frontmost_surface() else {
+            self.drain_inbox(app);
+            self.set_active(app, None, None, None);
+            return;
+        };
+
+        if !self.prefs.accessibility_available {
+            self.prefs.accessibility_available = true;
+            self.prefs.save();
+        }
+
+        let Some(route) = surface.route.clone() else {
+            self.drain_inbox(app);
+            self.set_active(app, None, None, None);
+            return;
+        };
+
+        let provider = surface.provider;
+        let app_id = surface.app_id.clone();
+        let key = format!("{}/{}", provider.as_str(), route);
+        self.set_active(app, Some(key), Some(provider), Some(app_id.clone()));
+        self.last_surface = Some(surface.clone());
+        self.drain_inbox(app);
+        self.step_pending_picker(&route);
+
+        let z = self.prefs.zoom();
+        let longest = if self.prefs.fit_titles {
+            let max_chars = std::iter::once(self.current_title.len())
+                .chain(self.recent_chats.iter().map(|c| c.title.len()))
+                .max()
+                .unwrap_or(0);
+            (max_chars as f64) * 7.2
+        } else {
+            0.0
+        };
+        let width = ((self.prefs.preferred_width().max(longest + 115.0)) * z)
+            .min(surface.frame.width - 12.0)
+            .round();
+        let height = (32.0 * z).round();
+        let anchor_x = target_x(&surface, width);
+        let anchor_y = (surface.frame.y + 10.0).round();
+
+        let (ox, oy) = self
+            .prefs
+            .drag_offsets
+            .get(&app_id)
+            .map(|d| (d.x, d.y))
+            .unwrap_or((0.0, 0.0));
+        let (x, y) = if self.dragging || self.resizing_left {
+            (self.pill_frame.x, self.pill_frame.y)
+        } else {
+            Self::bounded_origin(&surface, anchor_x + ox, anchor_y + oy, width, height)
+        };
+        let frame = Rect {
+            x,
+            y,
+            width: if self.resizing_left {
+                self.pill_frame.width
+            } else {
+                width
+            },
+            height,
+        };
+        self.pill_frame = frame;
+        self.last_surface = Some(surface);
+
+        if self.scope.is_none() && !self.idle_surface && self.panel_frame != frame {
+            self.panel_frame = frame;
+            if let Some(w) = app.get_webview_window("pill") {
+                self.platform.set_hud_window_frame(&w, frame);
+            }
+        }
+
+        self.update_identity(app, provider, &route, &app_id);
+        self.update_report(provider);
+        self.update_hover(app);
+    }
+
+    pub fn update_hover(&mut self, app: &AppHandle) {
+        let Some(provider) = self.active_provider else {
+            self.sync_hotkeys(app, false);
+            self.sync_outside_monitor(app, false);
+            return;
+        };
+        if (self.scope.is_none() && !self.idle_surface)
+            || self.pill_frame.is_empty()
+            || self.prefs.hud_hidden
+        {
+            self.sync_hotkeys(app, false);
+            self.sync_outside_monitor(app, false);
+            return;
+        }
+
+        let inside = self.pointer_inside_hud();
+        if inside {
+            self.collapse_deadline = None;
+            self.hover_active = true;
+        } else if self.hover_active {
+            match self.collapse_deadline {
+                None => {
+                    self.collapse_deadline = Some(Instant::now() + Duration::from_millis(240));
+                }
+                Some(dl) if Instant::now() >= dl => {
+                    self.collapse_deadline = None;
+                    self.hover_active = false;
+                    self.hovered_detail = None;
+                    self.pointer_part = None;
+                    self.suppress_hover = false;
+                }
+                _ => {}
+            }
+        }
+        if !inside && !self.hover_active {
+            self.suppress_hover = false;
+        }
+
+        if let Some(ref locked) = self.locked_detail {
+            let valid = self.scope.as_deref() == Some(locked.chat_id.as_str())
+                || self.recent_chats.iter().any(|c| c.id == locked.chat_id);
+            if !valid {
+                self.locked_detail = None;
+            }
+        }
+        self.sync_outside_monitor(app, self.locked_detail.is_some());
+
+        let expanded = (inside || self.hover_active || self.pinned || self.locked_detail.is_some())
+            && !self.suppress_hover
+            && !self.dragging
+            && !self.resizing_left
+            && self.panel_visible;
+
+        self.sync_hotkeys(app, self.panel_visible && inside);
+
+        if expanded {
+            self.refresh_list(provider);
+        }
+
+        let now = now_unix();
+        let candidates: Vec<RecentChat> = if let Some(ref scope_id) = self.scope {
+            self.recent_chats
+                .iter()
+                .filter(|c| &c.id != scope_id)
+                .cloned()
+                .collect()
+        } else {
+            self.recent_chats.clone()
+        };
+
+        let mut others = if expanded && !self.prefs.show_all_chats {
+            let daily = self.daily_reports.get(&provider);
+            candidates
+                .iter()
+                .filter(|chat| {
+                    daily.is_some_and(|d| d.contains_key(&chat.id))
+                        || self
+                            .metrics_for(provider, &chat.id)
+                            .is_some_and(|m| m.decay_score(now, 150.0) >= presentation::BURN_CUTOFF)
+                        || chat.updated.is_some_and(is_today)
+                })
+                .cloned()
+                .collect()
+        } else {
+            candidates.clone()
+        };
+
+        match self.prefs.session_order {
+            SessionOrder::Decay => {
+                others.sort_by(|a, b| {
+                    let left = self
+                        .metrics_for(provider, &a.id)
+                        .map(|m| m.decay_score(now, 150.0))
+                        .unwrap_or(0.0);
+                    let right = self
+                        .metrics_for(provider, &b.id)
+                        .map(|m| m.decay_score(now, 150.0))
+                        .unwrap_or(0.0);
+                    if (left - right).abs() > 1e-6 {
+                        return right
+                            .partial_cmp(&left)
+                            .unwrap_or(std::cmp::Ordering::Equal);
+                    }
+                    let lc = self
+                        .daily_reports
+                        .get(&provider)
+                        .and_then(|d| d.get(&a.id))
+                        .and_then(|u| u.cost)
+                        .unwrap_or(-1.0);
+                    let rc = self
+                        .daily_reports
+                        .get(&provider)
+                        .and_then(|d| d.get(&b.id))
+                        .and_then(|u| u.cost)
+                        .unwrap_or(-1.0);
+                    if (lc - rc).abs() > f64::EPSILON {
+                        return rc.partial_cmp(&lc).unwrap_or(std::cmp::Ordering::Equal);
+                    }
+                    b.updated
+                        .unwrap_or(0.0)
+                        .partial_cmp(&a.updated.unwrap_or(0.0))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+            }
+            SessionOrder::Cost => {
+                others.sort_by(|a, b| {
+                    let lc = self
+                        .daily_reports
+                        .get(&provider)
+                        .and_then(|d| d.get(&a.id))
+                        .and_then(|u| u.cost)
+                        .unwrap_or(-1.0);
+                    let rc = self
+                        .daily_reports
+                        .get(&provider)
+                        .and_then(|d| d.get(&b.id))
+                        .and_then(|u| u.cost)
+                        .unwrap_or(-1.0);
+                    if (lc - rc).abs() > f64::EPSILON {
+                        rc.partial_cmp(&lc).unwrap_or(std::cmp::Ordering::Equal)
+                    } else {
+                        b.updated
+                            .unwrap_or(0.0)
+                            .partial_cmp(&a.updated.unwrap_or(0.0))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    }
+                });
+            }
+            SessionOrder::Recent => {}
+        }
+
+        let z = self.prefs.zoom();
+        let row_h = (20.0 * z).round();
+        let visible = self
+            .last_surface
+            .as_ref()
+            .map(|s| s.screen_visible)
+            .unwrap_or(self.pill_frame);
+        let capacity = (((visible.height - 32.0 * z) / row_h).floor() as usize).max(1);
+        let compact = compact_chats(&others, now, |id| self.metrics_for(provider, id));
+
+        let mut is_idle_fallback_row = false;
+        let chats: Vec<RecentChat> = if let Some(ref scope_id) = self.scope {
+            let current = self.recent_chats.iter().find(|c| &c.id == scope_id);
+            let selected = RecentChat {
+                id: scope_id.clone(),
+                title: self.current_title.clone(),
+                updated: current.and_then(|c| c.updated),
+                route: current.and_then(|c| c.route.clone()),
+            };
+            let mut list = vec![selected];
+            if expanded {
+                list.extend(others.iter().take((capacity - 1).min(11)).cloned());
+            } else {
+                list.extend(compact.iter().take(capacity - 1).cloned());
+            }
+            list
+        } else if expanded {
+            let list: Vec<_> = others.iter().take(capacity.min(12)).cloned().collect();
+            if !list.is_empty() {
+                list
+            } else if let Some(first) = self.recent_chats.first() {
+                vec![first.clone()]
+            } else {
+                is_idle_fallback_row = true;
+                vec![RecentChat {
+                    id: "__idle__".to_string(),
+                    title: "New chat".to_string(),
+                    updated: None,
+                    route: None,
+                }]
+            }
+        } else if !compact.is_empty() {
+            compact.iter().take(capacity).cloned().collect()
+        } else {
+            is_idle_fallback_row = true;
+            let top_today = candidates.iter().max_by(|a, b| {
+                let ca = self
+                    .daily_reports
+                    .get(&provider)
+                    .and_then(|d| d.get(&a.id))
+                    .and_then(|u| u.cost)
+                    .unwrap_or(-1.0);
+                let cb = self
+                    .daily_reports
+                    .get(&provider)
+                    .and_then(|d| d.get(&b.id))
+                    .and_then(|u| u.cost)
+                    .unwrap_or(-1.0);
+                ca.partial_cmp(&cb).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            if let Some(tt) = top_today {
+                let cost = self
+                    .daily_reports
+                    .get(&provider)
+                    .and_then(|d| d.get(&tt.id))
+                    .and_then(|u| u.cost)
+                    .unwrap_or(0.0);
+                if cost > 0.0 {
+                    vec![tt.clone()]
+                } else if let Some(latest) = self.recent_chats.first() {
+                    vec![latest.clone()]
+                } else {
+                    vec![RecentChat {
+                        id: "__idle__".to_string(),
+                        title: "New chat".to_string(),
+                        updated: None,
+                        route: None,
+                    }]
+                }
+            } else if let Some(latest) = self.recent_chats.first() {
+                vec![latest.clone()]
+            } else {
+                vec![RecentChat {
+                    id: "__idle__".to_string(),
+                    title: "New chat".to_string(),
+                    updated: None,
+                    route: None,
+                }]
+            }
+        };
+
+        if let Some(ref locked) = self.locked_detail {
+            if !chats.iter().any(|c| c.id == locked.chat_id) {
+                self.locked_detail = None;
+            }
+        }
+
+        self.refresh_token_details(provider, &chats);
+
+        // Determine active hovered/locked detail target BEFORE building DisplayRows (so inlineTokens shows cleanly).
+        // Hit-test native cursor coordinates against reported row boxes so hover works even when Cost Bubble is unfocused.
+        let cursor_pos = self.platform.cursor_position();
+        let in_detail_or_gap = self.detail_visible
+            && cursor_pos
+                .is_some_and(|(mx, my)| self.detail_frame.inset_by(-6.0, -12.0).contains(mx, my));
+
+        let native_hit: Option<(String, RowPart)> = if expanded && self.panel_visible {
+            cursor_pos.and_then(|(mx, my)| {
+                if !self.panel_frame.contains(mx, my) {
+                    return None;
+                }
+                let lx = mx - self.panel_frame.x;
+                let ly = my - self.panel_frame.y;
+                for rb in &self.row_boxes {
+                    if rb.bars.inset_by(-2.0, -2.0).contains(lx, ly) {
+                        return Some((rb.id.clone(), RowPart::Tokens));
+                    }
+                    if rb.price.inset_by(-2.0, -2.0).contains(lx, ly) {
+                        return Some((rb.id.clone(), RowPart::Price));
+                    }
+                }
+                None
+            })
+        } else {
+            None
+        };
+
+        let locked_idx = self
+            .locked_detail
+            .as_ref()
+            .and_then(|l| chats.iter().position(|c| c.id == l.chat_id));
+
+        let mut hovered_idx: Option<(usize, RowPart)> = None;
+        if expanded && locked_idx.is_none() {
+            let hit = native_hit.as_ref().or(self.pointer_part.as_ref());
+            if let Some((ref pid, part)) = hit {
+                if *part != RowPart::Title {
+                    if let Some(idx) = chats.iter().position(|c| &c.id == pid) {
+                        hovered_idx = Some((idx, *part));
+                        self.hovered_detail = Some(RowTarget {
+                            part: *part,
+                            revision: self.revision,
+                            chat_id: chats[idx].id.clone(),
+                            chat_title: chats[idx].title.clone(),
+                            chat_route: chats[idx].route.clone(),
+                        });
+                        self.detail_grace_until = Some(Instant::now() + Duration::from_millis(320));
+                    }
+                }
+            }
+            if hovered_idx.is_none() {
+                if in_detail_or_gap {
+                    self.detail_grace_until = Some(Instant::now() + Duration::from_millis(240));
+                }
+                let grace_ok = self
+                    .detail_grace_until
+                    .is_some_and(|dl| Instant::now() < dl);
+                if in_detail_or_gap || self.collapse_deadline.is_some() || grace_ok {
+                    if let Some(ref prev) = self.hovered_detail {
+                        if let Some(idx) = chats.iter().position(|c| c.id == prev.chat_id) {
+                            hovered_idx = Some((idx, prev.part));
+                        }
+                    }
+                } else {
+                    self.hovered_detail = None;
+                    self.detail_grace_until = None;
+                }
+            }
+        }
+
+        let active_detail = if let (Some(idx), Some(ref locked)) = (locked_idx, &self.locked_detail)
+        {
+            Some((idx, locked.part, true))
+        } else {
+            hovered_idx.map(|(idx, part)| (idx, part, false))
+        };
+
+        let show_arrow = self.scope.is_some() && chats.len() > 1;
+        let rows: Vec<DisplayRow> = chats
+            .iter()
+            .enumerate()
+            .map(|(idx, chat)| {
+                if chat.id == "__idle__" {
+                    return DisplayRow {
+                        id: chat.id.clone(),
+                        amount: "$0.00".to_string(),
+                        title: chat.title.clone(),
+                        tooltip: "Hover to view today’s sessions".to_string(),
+                        current: false,
+                        show_arrow: false,
+                        context_fraction: None,
+                        context_tokens: None,
+                        token_tone: presentation::TokenTone::Mint,
+                        token_fill: 0.0,
+                        agent_count: 0,
+                        opacity: row_opacity(false, expanded, 0.0, true),
+                        burn_hot: false,
+                        cache_warn_percent: None,
+                        inline_tokens: None,
+                    };
+                }
+                let daily = self.daily_reports.get(&provider);
+                let stats = daily.and_then(|d| d.get(&chat.id));
+                let amount = if let Some(st) = stats {
+                    st.display_cost()
+                } else if daily.is_some() {
+                    "$0.00".to_string()
+                } else {
+                    formatted_cost(None, true)
+                };
+                let key = format!("{}/{}", provider.as_str(), chat.id);
+                let detail = self.token_details.get(&key).and_then(|(_, d)| d.as_ref());
+                let spend = self.metrics_for(provider, &chat.id);
+                let decay = spend.map(|s| s.decay_score(now, 150.0)).unwrap_or(0.0);
+                let is_current = self.scope.as_deref() == Some(chat.id.as_str());
+                let helpers = self.helpers_for(provider, &chat.id);
+                let agent_count = helpers.iter().filter(|h| !h.reviewer).count();
+                let ctx_tokens = detail.and_then(|d| d.context);
+                let ctx_frac = detail.and_then(|d| d.fraction());
+                let fill = token_fill(ctx_tokens).or(ctx_frac).unwrap_or(0.0);
+                let show_inline = matches!(active_detail, Some((ai, RowPart::Tokens, _)) if ai == idx);
+                let inline = if show_inline {
+                    Some(inline_tokens(
+                        detail,
+                        &helpers,
+                        self.detail_pending.contains(&key),
+                    ))
+                } else {
+                    None
+                };
+
+                DisplayRow {
+                    id: chat.id.clone(),
+                    amount: amount.clone(),
+                    title: chat
+                        .title
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    tooltip: usage_tip(stats, &amount),
+                    current: is_current,
+                    show_arrow,
+                    context_fraction: ctx_frac,
+                    context_tokens: ctx_tokens,
+                    token_tone: token_tone(ctx_tokens),
+                    token_fill: fill,
+                    agent_count,
+                    opacity: row_opacity(is_current, expanded, decay, is_idle_fallback_row),
+                    burn_hot: spend.is_some_and(|s| s.is_burn_hot(now)),
+                    cache_warn_percent: stats.and_then(|s| s.cache_warning_percent(ctx_tokens)),
+                    inline_tokens: inline,
+                }
+            })
+            .collect();
+
+        // Compute top-left pill window geometry (matches Swift's expanded growth upward/downward from pillFrame)
+        let h = if expanded {
+            (32.0 * z).round() + row_h * (rows.len() as f64)
+        } else {
+            self.pill_frame.height + row_h * (rows.len().saturating_sub(1) as f64)
+        };
+        let ideal_y = if expanded {
+            self.pill_frame.mid_y() - (26.0 * z).round() - row_h * 0.5
+        } else {
+            self.pill_frame.y
+        };
+        let clamped_y = ideal_y
+            .min(visible.max_y() - h)
+            .max(visible.y);
+        let frame = Rect {
+            x: self.pill_frame.x,
+            y: clamped_y.round(),
+            width: self.pill_frame.width,
+            height: h.round(),
+        };
+
+        if self.panel_frame != frame {
+            self.panel_frame = frame;
+            if let Some(w) = app.get_webview_window("pill") {
+                self.platform.set_hud_window_frame(&w, frame);
+            }
+        }
+
+        // Build header text
+        let daily = self.daily_reports.get(&provider);
+        let amount_text = if let Some(total) = self.raw_daily_total.get(&provider) {
+            total.display()
+        } else if let Some(d) = daily {
+            let sum: f64 = chats
+                .iter()
+                .filter_map(|c| d.get(&c.id).and_then(|u| u.cost))
+                .sum();
+            formatted_cost(Some(sum), false)
+        } else {
+            "…".to_string()
+        };
+        let count = self.raw_daily_count.get(&provider).copied().unwrap_or(0);
+        let suffix = if count > 0 {
+            format!("  today · {}", count)
+        } else {
+            "  today".to_string()
+        };
+        let active_notice = self
+            .notice
+            .as_ref()
+            .filter(|(_, until)| *until > Instant::now())
+            .map(|(text, _)| text.clone());
+
+        let pill_state = PillState {
+            appearance: self.appearance(),
+            visible: self.panel_visible,
+            expanded,
+            zoom: z,
+            width: frame.width,
+            order: self.prefs.session_order.as_str().to_string(),
+            pinned: self.pinned,
+            fit_titles: self.prefs.fit_titles,
+            show_all: self.prefs.show_all_chats,
+            header_total: amount_text,
+            header_suffix: suffix,
+            notice: active_notice,
+            rows: rows.clone(),
+            active_detail_row_id: active_detail.map(|(i, _, _)| chats[i].id.clone()),
+            active_detail_part: active_detail.map(|(_, p, _)| p),
+        };
+        if self.last_pill_state.as_ref() != Some(&pill_state) {
+            let _ = app.emit_to("pill", "pill-state", &pill_state);
+            self.last_pill_state = Some(pill_state);
+        }
+
+        self.row_chats = chats.clone();
+
+        // Update detail popup
+        self.update_cost_detail(app, provider, &chats, &rows, expanded, active_detail, visible);
+
+        // Push local cursor coords to detail window so chart column hover works while unfocused
+        let next_detail_cursor = if self.detail_visible {
+            cursor_pos.and_then(|(mx, my)| {
+                if self.detail_frame.contains(mx, my) {
+                    Some((
+                        (mx - self.detail_frame.x).round() as i32,
+                        (my - self.detail_frame.y).round() as i32,
+                    ))
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        if next_detail_cursor != self.last_detail_cursor {
+            self.last_detail_cursor = next_detail_cursor;
+            let payload = next_detail_cursor.map(|(x, y)| serde_json::json!({ "x": x, "y": y }));
+            let _ = app.emit_to("detail", "detail-cursor", payload);
+        }
+
+        // Background Claude spend refresh for active chats
+        if provider == Provider::Claude {
+            let lifetime = self.reports.get(&provider);
+            let mut pool = Vec::new();
+            if let Some(ref sid) = self.scope {
+                let upd = self
+                    .recent_chats
+                    .iter()
+                    .find(|c| &c.id == sid)
+                    .and_then(|c| c.updated);
+                pool.push(RecentChat {
+                    id: sid.clone(),
+                    title: self.current_title.clone(),
+                    updated: upd,
+                    route: None,
+                });
+            }
+            pool.extend(others.iter().cloned());
+            let oldest = pool
+                .into_iter()
+                .filter(|c| {
+                    let u = c.updated.unwrap_or(0.0);
+                    let e = lifetime
+                        .and_then(|m| m.get(&c.id))
+                        .and_then(|u| u.ended)
+                        .unwrap_or(0.0);
+                    u.max(e) >= now - 3600.0
+                })
+                .min_by_key(|c| {
+                    let k = format!("{}/{}", provider.as_str(), c.id);
+                    self.spending.get(&k).map(|(t, _)| *t)
+                });
+            if let Some(c) = oldest {
+                let _ = self.request_spend(provider, &c.id);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_cost_detail(
+        &mut self,
+        app: &AppHandle,
+        provider: Provider,
+        chats: &[RecentChat],
+        rows: &[DisplayRow],
+        expanded: bool,
+        active_detail: Option<(usize, RowPart, bool)>,
+        visible: Rect,
+    ) {
+        let Some((index, part, is_pinned)) = active_detail.filter(|_| expanded) else {
+            self.hide_detail(app);
+            return;
+        };
+        let Some(chat) = chats.get(index) else {
+            self.hide_detail(app);
+            return;
+        };
+        if chat.id == "__idle__" {
+            self.hide_detail(app);
+            return;
+        }
+
+        let key = format!("{}/{}", provider.as_str(), chat.id);
+        let detail = self.token_details.get(&key).and_then(|(_, d)| d.clone());
+        let today_stats = self
+            .daily_reports
+            .get(&provider)
+            .and_then(|m| m.get(&chat.id))
+            .cloned();
+        let lifetime_stats = self
+            .reports
+            .get(&provider)
+            .and_then(|m| m.get(&chat.id))
+            .cloned();
+        let helpers = self.helpers_for(provider, &chat.id);
+
+        let breakdown = if part == RowPart::Tokens {
+            CostBreakdown::tokens(detail.as_ref(), is_pinned)
+        } else {
+            let spend = if provider == Provider::Claude {
+                self.request_spend(provider, &chat.id)
+            } else {
+                self.activity
+                    .get(&provider)
+                    .and_then(|m| m.get(&chat.id))
+                    .cloned()
+            };
+            let lifetime_text = lifetime_stats
+                .as_ref()
+                .map(|u| u.display_cost())
+                .unwrap_or_else(|| formatted_cost(None, !self.reports.contains_key(&provider)));
+            CostBreakdown::estimate(
+                &rows[index].amount,
+                &lifetime_text,
+                today_stats.as_ref(),
+                detail.as_ref().and_then(|d| d.model.clone()),
+                spend.as_ref(),
+                &helpers,
+                detail.as_ref().and_then(|d| d.context),
+                provider == Provider::Codex,
+                now_unix(),
+                is_pinned,
+            )
+        };
+
+        let z = self.prefs.zoom();
+        let width = self.panel_frame.width.max(336.0 * z).min(visible.width).round();
+        let est_height = self
+            .detail_measured_height
+            .unwrap_or_else(|| estimate_breakdown_height(&breakdown, z));
+        let max_h = (visible.height - 16.0).max(120.0);
+        let h = est_height.min(max_h).round();
+
+        let below_y = self.panel_frame.max_y() + 4.0;
+        let above_y = self.panel_frame.y - h - 4.0;
+        let y = if below_y + h <= visible.max_y() {
+            below_y
+        } else if above_y >= visible.y {
+            above_y
+        } else {
+            (visible.max_y() - h).max(visible.y)
+        };
+        let x = self.panel_frame.x.min(visible.max_x() - width).max(visible.x);
+        let dframe = Rect {
+            x: x.round(),
+            y: y.round(),
+            width,
+            height: h,
+        };
+
+        let state = DetailState {
+            appearance: self.appearance(),
+            visible: true,
+            zoom: z,
+            width,
+            breakdown: Some(breakdown),
+        };
+        if self.last_detail_state.as_ref() != Some(&state) {
+            let _ = app.emit_to("detail", "detail-state", &state);
+            self.last_detail_state = Some(state);
+        }
+        if self.detail_frame != dframe {
+            self.detail_frame = dframe;
+            if let Some(w) = app.get_webview_window("detail") {
+                self.platform.set_hud_window_frame(&w, dframe);
+            }
+        }
+        self.show_detail(app);
+    }
+
+    // --- Frontend & Tray Actions ---
+
+    pub fn on_hover_part(&mut self, app: &AppHandle, row_id: Option<String>, part: Option<RowPart>) {
+        self.pointer_part = match (row_id, part) {
+            (Some(id), Some(p)) => Some((id, p)),
+            _ => None,
+        };
+        self.update_hover(app);
+    }
+
+    pub fn on_report_row_boxes(&mut self, app: &AppHandle, boxes: Vec<RowHitBox>) {
+        if self.row_boxes != boxes {
+            self.row_boxes = boxes;
+            if self.panel_visible && self.hover_active {
+                self.update_hover(app);
+            }
+        }
+    }
+
+    pub fn on_report_detail_height(&mut self, app: &AppHandle, content_height: f64) {
+        if !content_height.is_finite() || content_height < 40.0 {
+            return;
+        }
+        let next = content_height.ceil();
+        if self.detail_measured_height.is_some_and(|prev| (prev - next).abs() < 1.0) {
+            return;
+        }
+        self.detail_measured_height = Some(next);
+        if self.detail_visible {
+            self.update_hover(app);
+        }
+    }
+
+    pub fn on_click_row(&mut self, app: &AppHandle, row_id: String, part: RowPart) {
+        let Some(provider) = self.active_provider else {
+            return;
+        };
+        let Some(chat) = self.row_chats.iter().find(|c| c.id == row_id).cloned() else {
+            return;
+        };
+        if chat.id == "__idle__" {
+            return;
+        }
+        self.navigation_ticket += 1;
+        let ticket = self.navigation_ticket;
+
+        if part != RowPart::Title {
+            let same = self
+                .locked_detail
+                .as_ref()
+                .is_some_and(|l| l.chat_id == chat.id && l.part == part);
+            self.locked_detail = if same {
+                None
+            } else {
+                Some(RowTarget {
+                    part,
+                    revision: self.revision,
+                    chat_id: chat.id,
+                    chat_title: chat.title,
+                    chat_route: chat.route,
+                })
+            };
+            self.update_hover(app);
+            return;
+        }
+
+        self.locked_detail = None;
+        if self.scope.as_deref() == Some(chat.id.as_str()) {
+            self.update_hover(app);
+            return;
+        }
+
+        if matches!(provider, Provider::Codex | Provider::Claude) {
+            let route = if provider == Provider::Codex {
+                Some(chat.id.clone())
+            } else {
+                chat.route.clone()
+            };
+            if let Some(r) = route {
+                if uuid::Uuid::parse_str(&r).is_ok() {
+                    let url = if provider == Provider::Codex {
+                        format!("codex://threads/{}", r)
+                    } else {
+                        format!("claude://claude.ai/epitaxy/local_{}", r)
+                    };
+                    if let Err(msg) = self.platform.open_deep_link(provider, &url) {
+                        self.notice = Some((msg, Instant::now() + Duration::from_secs(2)));
+                    }
+                }
+            }
+            self.update_hover(app);
+            return;
+        }
+
+        // Antigravity: first try direct sidebar AXLink press; otherwise fetch unique picker title asynchronously.
+        if self.platform.try_press_antigravity_sidebar(&chat.id) {
+            self.update_hover(app);
+            return;
+        }
+        let Some(source_route) = self.last_surface.as_ref().and_then(|s| s.route.clone()) else {
+            return;
+        };
+        let engine = Arc::clone(&self.engine);
+        let inbox = Arc::clone(&self.inbox);
+        let rev = self.revision;
+        let cid = chat.id.clone();
+        let ctitle = chat.title.clone();
+        thread::spawn(move || {
+            let pt = {
+                let Ok(eng) = engine.lock() else { return };
+                eng.picker_title(&cid)
+            };
+            if let Ok(mut q) = inbox.lock() {
+                q.push(WorkerResult::PickerTitle {
+                    ticket,
+                    revision: rev,
+                    source_route,
+                    chat_title: ctitle,
+                    picker_title: pt,
+                });
+            }
+        });
+    }
+
+    pub fn on_click_subagent(&mut self, app: &AppHandle, sub_id: String) {
+        if self.active_provider != Some(Provider::Codex) || !self.panel_visible {
+            return;
+        }
+        if uuid::Uuid::parse_str(&sub_id).is_err() {
+            return;
+        }
+        self.locked_detail = None;
+        self.hovered_detail = None;
+        self.detail_grace_until = None;
+        let url = format!("codex://threads/{}", sub_id);
+        if self.platform.open_deep_link(Provider::Codex, &url).is_err() {
+            self.notice = Some((
+                "Couldn’t open subagent".to_string(),
+                Instant::now() + Duration::from_secs(2),
+            ));
+        }
+        self.update_hover(app);
+    }
+
+    pub fn dismiss_locked_detail(&mut self, app: &AppHandle) {
+        self.locked_detail = None;
+        self.hovered_detail = None;
+        self.detail_grace_until = None;
+        if !self.pointer_inside_hud() {
+            self.hover_active = false;
+        }
+        self.sync_outside_monitor(app, false);
+        self.update_hover(app);
+    }
+
+    pub fn on_global_click(&mut self, app: &AppHandle, x: f64, y: f64) {
+        if self.locked_detail.is_none() {
+            return;
+        }
+        let in_panel = self.panel_visible && self.panel_frame.contains(x, y);
+        let in_detail = self.detail_visible && self.detail_frame.contains(x, y);
+        if !in_panel && !in_detail {
+            self.dismiss_locked_detail(app);
+        }
+    }
+
+    pub fn change_zoom(&mut self, app: &AppHandle, delta: i32) {
+        self.prefs.list_zoom_steps = (self.prefs.list_zoom_steps + delta).clamp(-2, 4);
+        self.prefs.save();
+        self.detail_measured_height = None;
+        self.update_tray_ui(app);
+        self.tick(app);
+    }
+
+    pub fn zoom_reset(&mut self, app: &AppHandle) {
+        let delta = -self.prefs.list_zoom_steps;
+        self.change_zoom(app, delta);
+    }
+
+    fn appearance(&self) -> HudAppearance {
+        HudAppearance {
+            theme: match self.prefs.theme {
+                Theme::Auto => self.platform.host_theme(),
+                explicit => explicit,
+            },
+            opaque: !self.platform.translucent(),
+        }
+    }
+
+    pub fn set_theme(&mut self, app: &AppHandle, theme: Theme) {
+        self.prefs.theme = theme;
+        self.prefs.save();
+        self.tick(app);
+    }
+
+    pub fn open_options_menu(&self, app: &AppHandle) {
+        tray::popup_options_menu(
+            app,
+            self.prefs.show_all_chats,
+            self.prefs.session_order,
+            self.pinned,
+            self.prefs.fit_titles,
+            self.prefs.theme,
+        );
+    }
+
+    pub fn toggle_order(&mut self, app: &AppHandle) {
+        self.prefs.session_order = self.prefs.session_order.next();
+        self.prefs.save();
+        self.update_hover(app);
+    }
+
+    pub fn toggle_history(&mut self, app: &AppHandle) {
+        self.prefs.show_all_chats = !self.prefs.show_all_chats;
+        self.prefs.save();
+        self.update_hover(app);
+    }
+
+    pub fn toggle_pin(&mut self, app: &AppHandle) {
+        self.pinned = !self.pinned;
+        self.suppress_hover = false;
+        self.update_hover(app);
+    }
+
+    pub fn toggle_fit(&mut self, app: &AppHandle) {
+        self.prefs.fit_titles = !self.prefs.fit_titles;
+        self.prefs.save();
+        self.tick(app);
+    }
+
+    pub fn reset_position(&mut self, app: &AppHandle) {
+        self.prefs.pill_width = 336.0;
+        if let Some(ref id) = self.active_app_id {
+            self.prefs.drag_offsets.remove(id);
+        }
+        self.prefs.save();
+        self.tick(app);
+    }
+
+    pub fn toggle_hud_visible(&mut self, app: &AppHandle) {
+        self.prefs.hud_hidden = !self.prefs.hud_hidden;
+        self.prefs.save();
+        self.update_tray_ui(app);
+        if self.prefs.hud_hidden {
+            self.hide_detail(app);
+            self.hide_panel(app);
+            self.sync_hotkeys(app, false);
+            self.sync_outside_monitor(app, false);
+        } else {
+            self.tick(app);
+        }
+    }
+
+    pub fn close_list(&mut self, app: &AppHandle) {
+        self.pinned = false;
+        self.locked_detail = None;
+        self.hovered_detail = None;
+        self.detail_grace_until = None;
+        self.suppress_hover = true;
+        self.hover_active = false;
+        self.collapse_deadline = None;
+        self.update_hover(app);
+    }
+
+    pub fn handle_escape(&mut self, app: &AppHandle) {
+        if self.locked_detail.is_some() {
+            self.locked_detail = None;
+            self.update_hover(app);
+        } else {
+            self.close_list(app);
+        }
+    }
+
+    pub fn start_drag(&mut self, app: &AppHandle) {
+        if let Some(cursor) = self.platform.cursor_position() {
+            self.dragging = true;
+            self.drag_start_cursor = cursor;
+            self.drag_start_origin = (self.pill_frame.x, self.pill_frame.y);
+            self.update_hover(app);
+        }
+    }
+
+    pub fn move_drag(&mut self, app: &AppHandle) {
+        if !self.dragging {
+            return;
+        }
+        let (Some(cursor), Some(surface), Some(app_id)) = (
+            self.platform.cursor_position(),
+            self.last_surface.clone(),
+            self.active_app_id.clone(),
+        ) else {
+            return;
+        };
+        let dx = cursor.0 - self.drag_start_cursor.0;
+        let dy = cursor.1 - self.drag_start_cursor.1;
+        let (nx, ny) = Self::bounded_origin(
+            &surface,
+            self.drag_start_origin.0 + dx,
+            self.drag_start_origin.1 + dy,
+            self.pill_frame.width,
+            self.pill_frame.height,
+        );
+        self.pill_frame.x = nx.round();
+        self.pill_frame.y = ny.round();
+        self.panel_frame.x = self.pill_frame.x;
+        self.panel_frame.y = self.pill_frame.y;
+        if let Some(w) = app.get_webview_window("pill") {
+            self.platform.set_hud_window_frame(&w, self.panel_frame);
+        }
+        let anchor_x = target_x(&surface, self.pill_frame.width);
+        let anchor_y = (surface.frame.y + 10.0).round();
+        self.prefs.drag_offsets.insert(
+            app_id,
+            DragOffset {
+                x: self.pill_frame.x - anchor_x,
+                y: self.pill_frame.y - anchor_y,
+            },
+        );
+    }
+
+    pub fn end_drag(&mut self, app: &AppHandle) {
+        if self.dragging {
+            self.dragging = false;
+            self.prefs.save();
+            self.update_hover(app);
+        }
+    }
+
+    pub fn start_resize(&mut self) {
+        if let Some(cursor) = self.platform.cursor_position() {
+            let z = self.prefs.zoom().max(0.5);
+            self.resizing_left = true;
+            self.resize_start_width = self.pill_frame.width / z;
+            self.resize_start_right_edge = self.pill_frame.max_x();
+            self.resize_start_cursor_x = cursor.0;
+        }
+    }
+
+    pub fn move_resize(&mut self, app: &AppHandle) {
+        if !self.resizing_left {
+            return;
+        }
+        let (Some(cursor), Some(surface), Some(app_id)) = (
+            self.platform.cursor_position(),
+            self.last_surface.clone(),
+            self.active_app_id.clone(),
+        ) else {
+            return;
+        };
+        let z = self.prefs.zoom().max(0.5);
+        let delta = (self.resize_start_cursor_x - cursor.0) / z;
+        let base_w = (self.resize_start_width + delta).round().clamp(240.0, 520.0);
+        self.prefs.fit_titles = false;
+        self.prefs.pill_width = base_w;
+        let pixel_w = (base_w * z).min(surface.frame.width - 12.0).round();
+        let desired_x = self.resize_start_right_edge - pixel_w;
+        let (bx, by) = Self::bounded_origin(
+            &surface,
+            desired_x,
+            self.pill_frame.y,
+            pixel_w,
+            self.pill_frame.height,
+        );
+        self.pill_frame.x = bx.round();
+        self.pill_frame.y = by.round();
+        self.pill_frame.width = pixel_w;
+        let new_anchor_x = target_x(&surface, pixel_w);
+        let anchor_y = (surface.frame.y + 10.0).round();
+        self.prefs.drag_offsets.insert(
+            app_id,
+            DragOffset {
+                x: self.pill_frame.x - new_anchor_x,
+                y: self.pill_frame.y - anchor_y,
+            },
+        );
+        self.update_hover(app);
+    }
+
+    pub fn end_resize(&mut self, app: &AppHandle) {
+        if self.resizing_left {
+            self.resizing_left = false;
+            self.prefs.save();
+            self.update_hover(app);
+        }
+    }
+}
+
+fn estimate_breakdown_height(b: &CostBreakdown, z: f64) -> f64 {
+    let mut y = 16.0;
+    if b.pinned {
+        y += 31.0;
+    }
+    if let Some(ref tok) = b.token_summary {
+        y += 22.0 + 29.0 + 17.0 + 46.0;
+        if tok.tier_threshold.is_some() {
+            y += 18.0;
+        }
+        return (y * z).ceil();
+    }
+    y += 17.0 + 30.0;
+    if !b.windows.is_empty() {
+        y += 42.0;
+    }
+    if b.cost_split.is_some() {
+        y += 14.0 + 22.0 + 11.0 + 36.0;
+        if b.cache_warning && b.cache_miss_overhead.is_some_and(|o| o >= 0.01) {
+            y += 19.0;
+        }
+    } else if !b.tokens.is_empty() || !b.cache.is_empty() {
+        y += 14.0 + 29.0 + 64.0;
+    }
+    if !b.buckets.is_empty() {
+        y += 14.0 + 19.0 + 37.0 + 16.0;
+    }
+    if !b.drivers.is_empty() {
+        y += 19.0 + 18.0 * (b.drivers.len() as f64);
+    } else if b.buckets.is_empty() && b.unit.is_some() && !b.rates.is_empty() {
+        y += 14.0 + 19.0 + 32.0;
+    }
+    if !b.subagents.is_empty() || b.review_summary.is_some() {
+        y += 14.0 + 20.0 + 22.0 * (b.subagents.len() as f64);
+        if b.extra_subagents.is_some() {
+            y += 19.0;
+        }
+        if b.review_summary.is_some() {
+            y += 19.0;
+        }
+    }
+    (y * z).ceil()
+}

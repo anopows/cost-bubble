@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Exercise the built HUD on an isolated X11 display with synthetic Claude sessions.
+
+Run under dbus-run-session and xvfb-run with a temporary HOME. The same script
+serves the GTK provider window in a separate process so AT-SPI can inspect it.
+"""
+import contextlib
+import json
+import os
+import re
+import signal
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+TITLE = "Current Linux smoke chat"
+OTHER = "Second Linux smoke chat"
+
+
+def fixture_window():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk
+    win = Gtk.Window(title=TITLE)
+    win.set_wmclass("com.anthropic.claude", "com.anthropic.Claude")
+    win.set_default_size(820, 540)
+    row = Gtk.Box()
+    sidebar = Gtk.Label(label="Chats")
+    sidebar.set_size_request(184, -1)
+    sidebar.get_accessible().set_name("Sidebar")
+    row.pack_start(sidebar, False, False, 0)
+    row.pack_start(Gtk.Label(label=TITLE), True, True, 0)
+    win.add(row)
+    # Distinct, flat backgrounds let the root screenshot distinguish alpha
+    # blending from a window that is merely painted in the matching theme.
+    def paint(rgb):
+        color = Gdk.RGBA()
+        color.parse(rgb)
+        win.override_background_color(Gtk.StateFlags.NORMAL, color)
+        return True
+    paint("#83e4ff")
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, paint, "#343a48")
+    win.show_all()
+    Gtk.main()
+
+
+def run(*args):
+    return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL).strip()
+
+
+def wait_for(description, check, timeout=12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            value = check()
+            if value:
+                return value
+        except subprocess.CalledProcessError:
+            pass
+        time.sleep(0.1)
+    raise AssertionError(f"Timed out waiting for {description}")
+
+
+def window(title):
+    ids = run("xdotool", "search", "--onlyvisible", "--name", f"^{title}$")
+    return ids.splitlines()[0] if ids else None
+
+
+def geometry(wid):
+    attrs = run("xwininfo", "-id", wid).splitlines()
+    return tuple(int(next(s.split(":")[-1] for s in attrs if key in s))
+                 for key in ("Absolute upper-left X:", "Absolute upper-left Y:", "Width:", "Height:"))
+
+
+def seed(home):
+    config = home / ".config"
+    sessions = config / "Claude/claude-code-sessions/account/workspace"
+    sessions.mkdir(parents=True)
+    prefs = config / "io.github.anopows.cost-bubble"
+    prefs.mkdir()
+    (prefs / "prefs.json").write_text(json.dumps({"show_all_chats": True}))
+    routes = []
+    for title in (TITLE, OTHER):
+        route = str(uuid.uuid4())
+        routes.append(route)
+        data = {"sessionId": f"local_{route}", "cliSessionId": str(uuid.uuid4()),
+                "title": title, "lastActivityAt": int(time.time() * 1000)}
+        (sessions / f"local_{route}.json").write_text(json.dumps(data))
+    return routes
+
+
+def test(binary):
+    scale = int(os.environ.get("GDK_SCALE", "1"))
+    with tempfile.TemporaryDirectory(prefix="cost-bubble-x11-") as tmp, contextlib.ExitStack() as children:
+        home = Path(tmp)
+        second = seed(home)[1]
+        env = {**os.environ, "HOME": tmp, "XDG_CONFIG_HOME": str(home / ".config"),
+               "XDG_CACHE_HOME": str(home / ".cache"), "XDG_DATA_HOME": str(home / ".local/share"),
+               "GNOME_ACCESSIBILITY": "1", "XDG_SESSION_TYPE": "x11", "GDK_BACKEND": "x11"}
+        # Register an isolated desktop handler for the same URI scheme as Claude.
+        opener = home / "xdg-open"
+        opener.write_text('#!/bin/sh\nprintf "%s" "$1" > "$HOME/opened-uri"\n')
+        opener.chmod(0o755)
+        apps = Path(env["XDG_DATA_HOME"]) / "applications"
+        apps.mkdir(parents=True)
+        (apps / "smoke.desktop").write_text(
+            f"[Desktop Entry]\nName=Smoke\nType=Application\nExec={opener} %u\nMimeType=x-scheme-handler/claude;\n")
+        (home / ".config/mimeapps.list").write_text("[Default Applications]\nx-scheme-handler/claude=smoke.desktop;\n")
+
+        def launch(*args):
+            proc = subprocess.Popen(args, env=env)
+            def stop():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            children.callback(stop)
+            return proc
+
+        launch("openbox")
+        wait_for("window manager", lambda: "window id # 0x" in run("xprop", "-root", "_NET_SUPPORTING_WM_CHECK"))
+        composite = "--composited" in sys.argv
+        if composite:
+            launch("xcompmgr", "-n")
+        fixture = launch(sys.executable, __file__, "--fixture")
+        host = wait_for("provider", lambda: window(TITLE))
+        run("xdotool", "windowactivate", "--sync", host)
+        x, y, _, _ = geometry(host)
+        run("xdotool", "mousemove", "1", "1")
+        launch(binary)
+        pill = wait_for("HUD", lambda: window("Cost Bubble"))
+        def anchored():
+            px, py, w, _ = geometry(pill)
+            return abs(px-x-190*scale) <= 2 and abs(py-y-10*scale) <= 2 and w == 336*scale
+        wait_for("AT-SPI sidebar alignment", anchored)
+        assert run("xdotool", "getactivewindow") == host
+        from PIL import ImageGrab
+        def check_paint(wid, backdrop, surface, opacity):
+            px, py, width, height = geometry(wid)
+            img = ImageGrab.grab(bbox=(px, py, px + width, py + height))
+            for corner in ((0, 0), (width-1, 0), (0, height-1), (width-1, height-1)):
+                if img.getpixel(corner)[:3] != backdrop:
+                    return False
+            alpha = opacity if composite else 1.0
+            expected = tuple(round(a * alpha + b * (1-alpha)) for a, b in zip(surface, backdrop))
+            sample = img.getpixel((width - 16*scale, height // 2))[:3]
+            return max(abs(a-b) for a, b in zip(sample, expected)) <= 3
+
+        light_bg, dark_bg = (131, 228, 255), (52, 58, 72)
+        light, dark = (221, 228, 237), (19, 21, 28)
+        wait_for("light pill corners and fill", lambda: check_paint(pill, light_bg, light, .93))
+        fixture.send_signal(signal.SIGUSR1)
+        wait_for("live dark pill corners and fill", lambda: check_paint(pill, dark_bg, dark, .82))
+        def point(dx, dy):
+            px, py, _, _ = geometry(pill)
+            run("xdotool", "mousemove", str(px+dx*scale), str(py+dy*scale))
+        point(60, 12)
+        wait_for("expanded rows", lambda: geometry(pill)[3] >= 60*scale)
+        point(19, 36)
+        detail = wait_for("cost breakdown on hover", lambda: window("Cost Bubble Detail"))
+        wait_for("dark detail corners and fill", lambda: check_paint(detail, dark_bg, dark, .94))
+        # Park on the price past GTK's tooltip delay. Only the styled breakdown should open.
+        time.sleep(1.2)
+        for wid in re.findall(r"^\s+(0x[\da-f]+) ", run("xwininfo", "-root", "-children"), re.MULTILINE):
+            if "_NET_WM_WINDOW_TYPE_TOOLTIP" in run("xprop", "-id", wid, "_NET_WM_WINDOW_TYPE"):
+                assert "IsViewable" not in run("xwininfo", "-id", wid), "native tooltip covers the breakdown"
+        assert run("xdotool", "getactivewindow") == host
+        run("xdotool", "mousedown", "1")
+        time.sleep(.12)
+        run("xdotool", "mouseup", "1")
+        assert run("xdotool", "getactivewindow") == host
+        point(430, 240)
+        time.sleep(.7)
+        assert window("Cost Bubble Detail") == detail, "detail lost its pin"
+        run("xdotool", "click", "1")
+        def hidden(title):
+            try:
+                return not window(title)
+            except subprocess.CalledProcessError:
+                return True
+        wait_for("outside-click dismissal", lambda: hidden("Cost Bubble Detail"))
+        point(60, 12)
+        wait_for("second expansion", lambda: geometry(pill)[3] >= 60*scale)
+        point(65, 36)
+        wait_for("token breakdown on hover", lambda: window("Cost Bubble Detail"))
+        point(100, 56)
+        run("xdotool", "click", "1")
+        uri = home / "opened-uri"
+        wait_for("second chat deep link", lambda: uri.exists() and uri.read_text() == f"claude://claude.ai/epitaxy/local_{second}")
+        point(120, 12)
+        run("xdotool", "key", "ctrl+equal")
+        wait_for("global zoom shortcut over HUD", lambda: geometry(pill)[2] > 336 * scale)
+        run("xdotool", "key", "ctrl+0")
+        wait_for("zoom reset", lambda: geometry(pill)[2] == 336 * scale)
+        run("xdotool", "windowminimize", host)
+        wait_for("HUD hiding on focus loss", lambda: hidden("Cost Bubble"))
+        print(f"PASS X11 at {scale}x: light/dark fill and corners (composited={composite}), focus, rows, hover, pin, outside click, URI handler, zoom, hide")
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--fixture":
+        fixture_window()
+    else:
+        test(str(Path(sys.argv[1]).resolve()))
