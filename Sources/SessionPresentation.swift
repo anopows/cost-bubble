@@ -46,12 +46,14 @@ struct SpendDetail: Decodable {
 }
 
 enum TokenTone: Equatable {
-    case cyan, amber, red
+    case mint, cyan, yellow, orange, red
 
     var color: NSColor {
         switch self {
+        case .mint: return NSColor(srgbRed: 0.20, green: 0.83, blue: 0.60, alpha: 1)
         case .cyan: return NSColor(srgbRed: 0.22, green: 0.74, blue: 0.97, alpha: 1)
-        case .amber: return NSColor(srgbRed: 0.98, green: 0.75, blue: 0.14, alpha: 1)
+        case .yellow: return NSColor(srgbRed: 0.99, green: 0.88, blue: 0.28, alpha: 1)
+        case .orange: return NSColor(srgbRed: 0.98, green: 0.57, blue: 0.24, alpha: 1)
         case .red: return NSColor(srgbRed: 0.97, green: 0.44, blue: 0.44, alpha: 1)
         }
     }
@@ -60,26 +62,36 @@ enum TokenTone: Equatable {
 enum SessionPresentation {
     static let burnCutoff: Double = 0.15
 
-    static func tokenTone(fraction: Double?, tokens: Int?) -> TokenTone {
-        let f = fraction ?? 0
+    static func tokenTone(tokens: Int?) -> TokenTone {
         let t = tokens ?? 0
-        if f >= 0.75 || t >= 300_000 { return .red }
-        if f >= 0.50 || t >= 200_000 { return .amber }
-        return .cyan
+        if t >= 300_000 { return .red }
+        if t >= 200_000 { return .orange }
+        if t >= 100_000 { return .yellow }
+        if t >= 50_000 { return .cyan }
+        return .mint
     }
 
-    static func tokenBadgeText(fraction: Double?, tokens: Int?) -> String {
-        let f = fraction ?? 0
-        let t = tokens ?? 0
-        if f >= 0.75 { return "High context" }
-        if t >= 300_000 { return "High · ≥300k" }
-        if f >= 0.50 { return "Elevated context" }
-        if t >= 200_000 { return "Heavy · ≥200k" }
-        return "Healthy"
+    static func tokenFill(tokens: Int?) -> Double? {
+        guard let t = tokens, t >= 0 else { return nil }
+        if t == 0 { return 0 }
+        if t < 50_000 { return max(0.08, 0.25 * Double(t) / 50_000.0) }
+        if t < 100_000 { return 0.25 + 0.25 * Double(t - 50_000) / 50_000.0 }
+        if t < 200_000 { return 0.50 + 0.25 * Double(t - 100_000) / 100_000.0 }
+        if t < 300_000 { return 0.75 + 0.25 * Double(t - 200_000) / 100_000.0 }
+        return 1.0
     }
 
-    static func tokenColor(fraction: Double?, tokens: Int?) -> NSColor {
-        tokenTone(fraction: fraction, tokens: tokens).color
+    static func tokenBadgeText(tokens: Int?) -> String {
+        let t = tokens ?? 0
+        if t >= 300_000 { return "300k+" }
+        if t >= 200_000 { return "200–300k" }
+        if t >= 100_000 { return "100–200k" }
+        if t >= 50_000 { return "50–100k" }
+        return "0–50k"
+    }
+
+    static func tokenColor(tokens: Int?) -> NSColor {
+        tokenTone(tokens: tokens).color
     }
 
     static func rowOpacity(current: Bool, expanded: Bool, decayScore: Double) -> CGFloat {
@@ -149,8 +161,7 @@ enum SessionPresentation {
                 parts.append(totalCalls.formatted() + (totalCalls == 1 ? " call" : " calls"))
             }
             let costs = omitted.compactMap { $0.cost }
-            let amount = costs.count == omitted.count ? formattedCost(costs.reduce(0, +), pending: false)
-                : (costs.isEmpty ? "—" : "≥" + formattedCost(costs.reduce(0, +), pending: false))
+            let amount = costs.isEmpty ? "—" : formattedCost(costs.reduce(0, +), pending: false)
             parts.append(amount)
             overflow = BreakdownMetric("+\(omitted.count) more subagents", parts.joined(separator: " · "))
         }

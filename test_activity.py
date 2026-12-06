@@ -205,6 +205,9 @@ class PricingTests(unittest.TestCase):
         self.assertGreater(len(snap), 100)
         for model in ("claude-opus-4-6", "claude-sonnet-4-6", "gpt-5.3-codex", "gpt-5.4", "gemini-2.5-pro"):
             self.assertIsNotNone(pricing.lookup(model, snap), model)
+        # Bundled Antigravity tiered effort suffix (e.g. gemini-4-hydrogen-tiered-high) resolves to base model.
+        self.assertIsNotNone(pricing.lookup("gemini-4-hydrogen-tiered-high", snap))
+        self.assertEqual(pricing.lookup("gemini-4-hydrogen-tiered-high", snap), pricing.lookup("gemini-4-hydrogen", snap))
 
     def test_codex_uncached_input_subtracts_cached_and_avoids_double_count(self):
         with tempfile.TemporaryDirectory() as tmp:

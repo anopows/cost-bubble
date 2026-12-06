@@ -8,7 +8,8 @@ final class SignalBars: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let unit = bounds.width / 17
-        let fillColor = SessionPresentation.tokenColor(fraction: contextFraction, tokens: contextTokens)
+        let fillFraction = SessionPresentation.tokenFill(tokens: contextTokens) ?? contextFraction ?? 0
+        let fillColor = SessionPresentation.tokenColor(tokens: contextTokens)
         for index in 0..<4 {
             let height = CGFloat(4 + index * 3) * unit
             NSColor.white.withAlphaComponent(0.20).setFill()
@@ -16,7 +17,7 @@ final class SignalBars: NSView {
                               width: 2.8 * unit, height: agentCount > 0 ? height * 0.78 : height)
             let shape = NSBezierPath(roundedRect: rect, xRadius: unit, yRadius: unit)
             shape.fill()
-            let portion = min(1, max(0, (contextFraction ?? 0) * 4 - Double(index)))
+            let portion = min(1, max(0, fillFraction * 4 - Double(index)))
             if portion > 0 {
                 NSGraphicsContext.saveGraphicsState()
                 NSBezierPath(rect: NSRect(x: rect.minX, y: rect.minY, width: rect.width,
@@ -95,10 +96,10 @@ final class ChatLine: NSView {
         bars.contextFraction = row.contextFraction
         bars.contextTokens = row.contextTokens
         bars.setAccessibilityLabel(row.agentCount == 0 ? "Session tokens" : "Session tokens, \(row.agentCount) subagents")
-        bars.setAccessibilityValue(row.contextFraction?.formatted(.percent) ?? "Context window unavailable")
+        bars.setAccessibilityValue(row.contextTokens.map { "\($0.formatted()) tokens (\(SessionPresentation.tokenBadgeText(tokens: $0)))" } ?? "Token count unavailable")
         bars.setAccessibilityElement(true)
         tokenLabel.font = .monospacedDigitSystemFont(ofSize: 12 * zoom, weight: .semibold)
-        tokenLabel.textColor = SessionPresentation.tokenColor(fraction: row.contextFraction, tokens: row.contextTokens)
+        tokenLabel.textColor = SessionPresentation.tokenColor(tokens: row.contextTokens)
         arrow.isHidden = !(row.current && row.showArrow)
         arrow.font = .systemFont(ofSize: 9 * zoom, weight: .bold)
         if let pct = row.cacheWarnPercent {

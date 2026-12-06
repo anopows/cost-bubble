@@ -25,16 +25,21 @@ let opLow = SessionPresentation.rowOpacity(current: false, expanded: false, deca
 let opHigh = SessionPresentation.rowOpacity(current: false, expanded: false, decayScore: 1.2)
 precondition(opLow >= 0.38 && opHigh > opLow && opHigh <= 0.90)
 
-// 2. Hybrid token colors (% of window OR 200k/300k long-context cliff) & accurate badge text
-precondition(SessionPresentation.tokenTone(fraction: 0.20, tokens: 50_000) == .cyan)
-precondition(SessionPresentation.tokenTone(fraction: 0.55, tokens: 120_000) == .amber)
-precondition(SessionPresentation.tokenBadgeText(fraction: 0.55, tokens: 120_000) == "Elevated context")
-precondition(SessionPresentation.tokenTone(fraction: 0.22, tokens: 220_000) == .amber) // 1M window, >=200k cliff
-precondition(SessionPresentation.tokenBadgeText(fraction: 0.22, tokens: 220_000) == "Heavy · ≥200k")
-precondition(SessionPresentation.tokenTone(fraction: 0.80, tokens: 180_000) == .red)
-precondition(SessionPresentation.tokenBadgeText(fraction: 0.80, tokens: 180_000) == "High context")
-precondition(SessionPresentation.tokenTone(fraction: 0.31, tokens: 310_000) == .red)   // 1M window, >=300k cliff
-precondition(SessionPresentation.tokenBadgeText(fraction: 0.31, tokens: 310_000) == "High · ≥300k")
+// 2. Absolute 5-band token colors & bar fill (0-50k, 50-100k, 100-200k, 200-300k, 300k+)
+precondition(SessionPresentation.tokenTone(tokens: 25_000) == .mint)
+precondition(SessionPresentation.tokenBadgeText(tokens: 25_000) == "0–50k")
+precondition(SessionPresentation.tokenTone(tokens: 75_000) == .cyan)
+precondition(SessionPresentation.tokenBadgeText(tokens: 75_000) == "50–100k")
+precondition(SessionPresentation.tokenTone(tokens: 150_000) == .yellow)
+precondition(SessionPresentation.tokenBadgeText(tokens: 150_000) == "100–200k")
+precondition(SessionPresentation.tokenTone(tokens: 250_000) == .orange)
+precondition(SessionPresentation.tokenBadgeText(tokens: 250_000) == "200–300k")
+precondition(SessionPresentation.tokenTone(tokens: 350_000) == .red)
+precondition(SessionPresentation.tokenBadgeText(tokens: 350_000) == "300k+")
+precondition(abs((SessionPresentation.tokenFill(tokens: 50_000) ?? 0) - 0.25) < 0.001)
+precondition(abs((SessionPresentation.tokenFill(tokens: 100_000) ?? 0) - 0.50) < 0.001)
+precondition(abs((SessionPresentation.tokenFill(tokens: 200_000) ?? 0) - 0.75) < 0.001)
+precondition(abs((SessionPresentation.tokenFill(tokens: 300_000) ?? 0) - 1.00) < 0.001)
 
 // 3. Helpers merging + clickable subagent rows + overflow aggregate
 let metadata = [
@@ -150,7 +155,7 @@ let valid = Usage(cost: 1.25, ended: nil, calls: 1, inputTokens: 100_000, output
                   cacheReadTokens: 50_000, cacheWriteTokens: 10_000,
                   uncachedCost: 0.90, cachedCost: 0.15, outputCost: 0.20)
 let unpriced = Usage(cost: nil, ended: nil, calls: 1, inputTokens: nil, outputTokens: nil, cacheReadTokens: nil)
-precondition(unpriced.including([valid]).displayCost == "≥$1.25")
+precondition(unpriced.including([valid]).displayCost == "$1.25")
 precondition(valid.cacheHitPercent == 31)
 precondition(valid.cacheWarningPercent(contextTokens: 160_000) == 31)
 hud.reports["claude"] = ["paid": valid]
@@ -164,7 +169,7 @@ precondition(hud.rawDailyTotal["claude"] == DailyTotal(cost: 0, partial: false))
 hud.applyReports("claude", lifetime: nil, today: ["u": unpriced], overview: nil)
 precondition(hud.rawDailyTotal["claude"]?.display == "—")
 hud.applyReports("claude", lifetime: nil, today: ["u": unpriced, "p": valid], overview: nil)
-precondition(hud.rawDailyTotal["claude"]?.display == "≥$1.25")
+precondition(hud.rawDailyTotal["claude"]?.display == "$1.25")
 
 let todayPanel = CostBreakdown.estimate(
     amount: "$1.25", lifetime: "$5.00", stats: valid, model: "Example",

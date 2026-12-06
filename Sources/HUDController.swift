@@ -409,8 +409,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         let content: CostBreakdown
         if index == activeTokenIndex {
-            let tone = SessionPresentation.tokenTone(fraction: detail?.fraction, tokens: detail?.context)
-            let badge = SessionPresentation.tokenBadgeText(fraction: detail?.fraction, tokens: detail?.context)
+            let tone = SessionPresentation.tokenTone(tokens: detail?.context)
+            let badge = SessionPresentation.tokenBadgeText(tokens: detail?.context)
             content = CostBreakdown(title: "Latest request input tokens", total: detail?.context?.formatted() ?? "—",
                                     model: detail?.model, windowDescription: detail?.windowDescription ?? "Context window unavailable",
                                     tokenTone: detail?.context != nil ? tone : nil,

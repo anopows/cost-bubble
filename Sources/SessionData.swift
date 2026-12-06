@@ -11,7 +11,7 @@ struct DailyTotal: Decodable, Equatable {
     let partial: Bool
 
     var display: String {
-        (partial && cost != nil ? "≥" : "") + formattedCost(cost, pending: false)
+        formattedCost(cost, pending: false)
     }
 }
 
@@ -53,7 +53,7 @@ struct Usage: Decodable {
     var subagentCost: Double? = nil
 
     var displayCost: String {
-        (partialCost == true && cost != nil ? "≥" : "") + formattedCost(cost, pending: false)
+        formattedCost(cost, pending: false)
     }
 
     var totalPromptTokens: Int {

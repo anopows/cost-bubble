@@ -30,6 +30,7 @@ _TIER_KEY_RE = re.compile(
     r"^(input_cost_per_token|output_cost_per_token|cache_read_input_token_cost|cache_creation_input_token_cost)_above_(\d+)k_tokens$"
 )
 _DATE_SUFFIX_RE = re.compile(r"(?:[-@])(?:\d{8}|\d{4}-\d{2}-\d{2})$")
+_TIER_SUFFIX_RE = re.compile(r"-tiered-(?:minimal|low|medium|high)$")
 _TRAILING_TAGS = ("-latest", "-preview", "-exp")
 
 
@@ -182,6 +183,9 @@ def _candidates(raw_model):
         stripped = _DATE_SUFFIX_RE.sub("", item)
         if stripped != item and stripped not in seen:
             queue.append(stripped)
+        untiered = _TIER_SUFFIX_RE.sub("", item)
+        if untiered != item and untiered not in seen:
+            queue.append(untiered)
         for suffix in _TRAILING_TAGS:
             if item.endswith(suffix):
                 queue.append(item[: -len(suffix)])
