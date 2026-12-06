@@ -137,6 +137,7 @@ try {
     $r=Bounds $pill
     $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+12*$scale)
     Wait-For 'two expanded rows' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 60*$scale }
+    $r=Bounds $pill
     $null=[Desktop]::SetCursorPos($r.Left+19*$scale,$r.Top+36*$scale)
     Wait-For 'cost breakdown' { Visible 'Cost Bubble Detail' }
     if ($env:RUNNER_TEMP) {
@@ -161,6 +162,7 @@ try {
     if (!(Visible 'Cost Bubble Detail') -or [Desktop]::GetForegroundWindow() -ne $hostWindow) { throw 'Pin or non-activating click failed' }
     Click
     Wait-For 'outside-click dismissal' { !(Visible 'Cost Bubble Detail') }
+    $r=Bounds $pill
     $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+12*$scale)
     Wait-For 'rows after dismissal' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 60*$scale }
     $r=Bounds $pill

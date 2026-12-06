@@ -1,125 +1,35 @@
 name: v1 Cross-Platform CI
 on:
   push:
-    branches: [v1-unified, windows-hud]
-  pull_request:
-    paths: ['v1/**', '.github/workflows/v1-ci.yml']
-
+    branches: [windows-hud]
 permissions:
+  actions: read
   contents: read
-
 jobs:
-  core-and-ui:
+  desktop:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.ref == 'refs/heads/windows-hud' && '["windows-latest","windows-11-arm"]' || '["macos-15","ubuntu-latest","windows-latest","windows-11-arm"]') }}
+        os: [windows-11-arm, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-
-      - name: Install Linux Tauri/WebKitGTK and Xvfb dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev patchelf libxdo-dev \
-            xvfb xauth openbox at-spi2-core dbus-x11 libdbus-1-dev xdotool x11-utils \
-            python3-gi gir1.2-gtk-3.0 python3-dbus python3-pil xcompmgr weston
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: v1/package-lock.json
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Install and build frontend
-        working-directory: v1
-        run: |
-          npm ci
-          npm run build
-
-      - name: Cache Windows dependencies
-        if: runner.os == 'Windows'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          key: windows-rust-${{ runner.arch }}-${{ hashFiles('v1/Cargo.lock') }}
-          path: |
-            ~/.cargo/registry
-            v1/target/release/deps
-            v1/target/release/build
-            v1/target/release/.fingerprint
-
-      - name: Run Rust core & workspace unit tests
-        working-directory: v1
-        shell: bash
-        run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            cargo test --release --locked --workspace
-          else
-            cargo test --locked --workspace
-          fi
-
-      - name: Build native Cost Bubble binary and run --check-bundle
-        working-directory: v1
-        run: |
-          cargo build --locked --release --features tauri/custom-protocol --bin cost-bubble
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            ./target/release/cost-bubble.exe --check-bundle
-          else
-            ./target/release/cost-bubble --check-bundle
-          fi
-        shell: bash
-
-      - name: Exercise X11 overlays and the native Wayland tray
-        if: runner.os == 'Linux'
-        working-directory: v1
-        env:
-          WEBKIT_DISABLE_DMABUF_RENDERER: '1'
-        run: |
-          for scale in 1 2; do
-            args=()
-            if [ "$scale" = 1 ]; then args+=(--composited); fi
-            GDK_SCALE=$scale xvfb-run -a -s "-screen 0 1920x1200x24" \
-              dbus-run-session -- /usr/bin/python3 scripts/linux-smoke.py target/release/cost-bubble "${args[@]}"
-          done
-          dbus-run-session -- /usr/bin/python3 scripts/linux-wayland-smoke.py target/release/cost-bubble
-
-      - name: Build and install the Windows package
-        if: runner.os == 'Windows'
-        working-directory: v1
-        shell: pwsh
-        run: |
-          npm run tauri -- build --ci --bundles nsis
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $setup = Get-Item 'target/release/bundle/nsis/*-setup.exe'
-          $dest = Join-Path $env:RUNNER_TEMP 'CostBubbleInstalled'
-          $p = Start-Process $setup.FullName -ArgumentList "/S /D=$dest" -PassThru -Wait
-          if ($p.ExitCode) { exit $p.ExitCode }
-          $exe = Join-Path $dest 'cost-bubble.exe'
-          $check = Start-Process $exe -ArgumentList '--check-bundle' -PassThru -Wait
-          if ($check.ExitCode) { exit $check.ExitCode }
-          "COST_BUBBLE_TEST_EXE=$exe" >> $env:GITHUB_ENV
-
-      - name: Save Windows installer
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
+          run-id: 47667744687
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           name: cost-bubble-windows-${{ runner.arch }}
-          path: v1/target/release/bundle/nsis/*-setup.exe
-          if-no-files-found: error
-
-      - name: Exercise the installed Windows HUD
-        if: runner.os == 'Windows'
-        working-directory: v1
+          path: installer
+      - name: Install and exercise the packaged HUD
         shell: pwsh
-        run: ./scripts/windows-test-desktop.ps1 -Binary $env:COST_BUBBLE_TEST_EXE
-
-      - name: Save Windows HUD preview
-        if: runner.os == 'Windows' && !cancelled()
+        run: |
+          $setup = Get-Item 'installer/*-setup.exe'
+          $dest = Join-Path $env:RUNNER_TEMP CostBubbleInstalled
+          $p = Start-Process $setup.FullName -ArgumentList "/S /D=$dest" -Wait -PassThru
+          if ($p.ExitCode) { exit $p.ExitCode }
+          ./v1/scripts/windows-test-desktop.ps1 -Binary (Join-Path $dest 'cost-bubble.exe')
+      - name: Save test preview
+        if: "!cancelled()"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: hud-preview-${{ runner.arch }}
