@@ -6,9 +6,9 @@ use cost_bubble_core::local_usage::{
     select_top_drivers, CallRecord, SessionHelper, SpendDetail, TokenDetail, Usage,
 };
 use cost_bubble_core::presentation::{
-    self, compact_chats, formatted_compact_tokens, formatted_cost, inline_tokens, merge_helpers,
-    review_row, row_opacity, subagent_rows, token_badge_text, token_fill, token_tone,
-    BreakdownMetric, CostBreakdown, TokenTone,
+    self, compact_chats, formatted_compact_cost, formatted_compact_tokens, formatted_cost,
+    inline_tokens, merge_helpers, review_row, row_opacity, subagent_rows, token_badge_text,
+    token_fill, token_tone, BreakdownMetric, CostBreakdown, TokenTone,
 };
 use cost_bubble_core::pricing;
 use cost_bubble_core::{AppPaths, RecentChat};
@@ -240,6 +240,26 @@ fn presentation_decay_bands_helpers_and_breakdown_match_swift_tests() {
     assert_eq!(tok_panel.token_badge.as_deref(), Some("300k+"));
     assert_eq!(formatted_compact_tokens(267_000), "267k");
     assert_eq!(formatted_cost(Some(0.004), false), "<$0.01");
+
+    // Uniform compact dollar formatting for pill rows
+    assert_eq!(formatted_compact_cost(None, true), "…");
+    assert_eq!(formatted_compact_cost(None, false), "—");
+    assert_eq!(formatted_compact_cost(Some(0.0), false), "$0.00");
+    assert_eq!(formatted_compact_cost(Some(0.004), false), "<$0.01");
+    assert_eq!(formatted_compact_cost(Some(0.12), false), "$0.12");
+    assert_eq!(formatted_compact_cost(Some(4.77), false), "$4.77");
+    assert_eq!(formatted_compact_cost(Some(9.994), false), "$9.99");
+    assert_eq!(formatted_compact_cost(Some(9.996), false), "$10.0");
+    assert_eq!(formatted_compact_cost(Some(10.34), false), "$10.3");
+    assert_eq!(formatted_compact_cost(Some(99.94), false), "$99.9");
+    assert_eq!(formatted_compact_cost(Some(99.96), false), "$100");
+    assert_eq!(formatted_compact_cost(Some(123.45), false), "$123");
+    assert_eq!(formatted_compact_cost(Some(999.4), false), "$999");
+    assert_eq!(formatted_compact_cost(Some(999.6), false), "$1.00k");
+    assert_eq!(formatted_compact_cost(Some(1_542.0), false), "$1.54k");
+    assert_eq!(formatted_compact_cost(Some(12_340.0), false), "$12.3k");
+    assert_eq!(formatted_compact_cost(Some(123_400.0), false), "$123k");
+    assert_eq!(formatted_compact_cost(Some(1_540_000.0), false), "$1.54M");
 
     // Hourly buckets + driver classification sanity
     let cat = pricing::load_bundled_snapshot();

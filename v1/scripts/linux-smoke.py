@@ -187,12 +187,12 @@ def test(binary):
         wait_for("outside-click dismissal", lambda: hidden("Cost Bubble Detail"))
         point(60, 12)
         wait_for("second expansion", lambda: geometry(pill)[3] >= 60*scale)
-        point(65, 36)
+        point(79, 36)
         time.sleep(.5)
         assert hidden("Cost Bubble Detail"), "token breakdown should not open on hover"
         run("xdotool", "click", "1")
         wait_for("token breakdown on click", lambda: window("Cost Bubble Detail"))
-        point(100, 56)
+        point(140, 56)
         run("xdotool", "click", "1")
         uri = home / "opened-uri"
         wait_for("second chat deep link", lambda: uri.exists() and uri.read_text() == f"claude://claude.ai/epitaxy/local_{second}")

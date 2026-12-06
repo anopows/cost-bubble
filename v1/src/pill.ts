@@ -7,6 +7,8 @@ const appEl = document.getElementById('app')!;
 
 let state: PillState | null = null;
 let wheelAccum = 0;
+let lastCursorPos: { x: number; y: number } | null = null;
+let lastHoveredEl: HTMLElement | null = null;
 
 // Drag / resize tracking
 let pointerDown = false;
@@ -60,6 +62,75 @@ function signalBarsSvg(row: DisplayRow): string {
   return `<svg viewBox="0 0 17 15" aria-hidden="true">${bars.join('')}</svg>`;
 }
 
+function renderHeaderContent(hint: string | null): string {
+  if (!state) return '';
+  if (state.notice) {
+    return `<span class="header-notice">${esc(state.notice)}</span>`;
+  }
+  if (hint) {
+    return `<span class="header-hint">${esc(hint)}</span>`;
+  }
+  return `<span class="header-amount digits">${esc(state.headerTotal)}</span><span class="header-suffix">${esc(state.headerSuffix)}</span>`;
+}
+
+function hoverHintForElement(el: HTMLElement | null): string | null {
+  if (!state || !el) return null;
+  if (el.classList.contains('ctrl-btn')) {
+    const cmd = el.dataset.cmd;
+    if (cmd === 'toggle_order') return `Sort order (${state.order})`;
+    if (cmd === 'zoom_out') return 'Zoom out';
+    if (cmd === 'zoom_in') return 'Zoom in';
+    if (cmd === 'menu') return 'Options';
+    if (cmd === 'close_list') return 'Collapse list';
+    return null;
+  }
+  const rowEl = el.closest<HTMLElement>('[data-row-id]');
+  const rowId = rowEl?.dataset.rowId;
+  if (!rowId || rowId === '__idle__') return null;
+  const part = el.dataset.part as RowPart | undefined;
+  if (part === 'price') {
+    const isOpen = state.activeDetailRowId === rowId && state.activeDetailPart === 'price';
+    return isOpen ? 'Click to close breakdown' : 'Click for cost breakdown';
+  }
+  if (part === 'tokens') {
+    const isOpen = state.activeDetailRowId === rowId && state.activeDetailPart === 'tokens';
+    return isOpen ? 'Click to close context' : 'Click for context details';
+  }
+  if (part === 'title' && el.classList.contains('switchable')) {
+    return 'Click to switch chat';
+  }
+  return null;
+}
+
+function findHoverableTarget(pos: { x: number; y: number } | null): HTMLElement | null {
+  if (!pos || dragging || resizing) return null;
+  const raw = document.elementFromPoint(pos.x, pos.y) as HTMLElement | null;
+  if (!raw) return null;
+  const ctrl = raw.closest<HTMLElement>('.ctrl-btn');
+  if (ctrl) return ctrl;
+  const rowEl = raw.closest<HTMLElement>('[data-row-id]');
+  if (!rowEl || rowEl.dataset.rowId === '__idle__') return null;
+  const partEl = raw.closest<HTMLElement>('.row-price, .row-tokens, .row-title.switchable');
+  return partEl ?? null;
+}
+
+function applyHoverAt(pos: { x: number; y: number } | null): void {
+  lastCursorPos = pos;
+  const target = findHoverableTarget(pos);
+  if (target !== lastHoveredEl) {
+    lastHoveredEl?.classList.remove('is-hovered');
+    target?.classList.add('is-hovered');
+    lastHoveredEl = target;
+  }
+  const headerTextEl = document.getElementById('header-text');
+  if (headerTextEl && state && !state.notice) {
+    const html = renderHeaderContent(hoverHintForElement(target));
+    if (headerTextEl.innerHTML !== html) {
+      headerTextEl.innerHTML = html;
+    }
+  }
+}
+
 function render(): void {
   if (!state) return;
   applyAppearance(state.appearance);
@@ -67,12 +138,8 @@ function render(): void {
 
   const headerHtml = state.expanded
     ? `<div class="pill-header">
-        <div class="header-text" aria-description="Today’s total spend across all sessions in this app.">
-          ${
-            state.notice
-              ? `<span class="header-notice">${esc(state.notice)}</span>`
-              : `<span class="header-amount digits">${esc(state.headerTotal)}</span><span class="header-suffix">${esc(state.headerSuffix)}</span>`
-          }
+        <div class="header-text" id="header-text" aria-description="Today’s total spend across all sessions in this app.">
+          ${renderHeaderContent(null)}
         </div>
         <div class="header-controls">
           <button class="ctrl-btn order-btn" data-cmd="toggle_order" aria-label="Change session order (currently ${esc(state.order)})">⇅ ${esc(state.order)}</button>
@@ -88,20 +155,24 @@ function render(): void {
     .map((row) => {
       const priceActive = state!.activeDetailRowId === row.id && state!.activeDetailPart === 'price';
       const tokensActive = state!.activeDetailRowId === row.id && state!.activeDetailPart === 'tokens';
+      const switchable = row.id !== '__idle__' && !row.current;
       const priceClass = `row-price digits ${row.current ? 'current' : 'other'}${row.burnHot ? ' hot' : ''}${priceActive ? ' active' : ''}`;
-      const barsClass = `row-bars${tokensActive ? ' active' : ''}`;
+      const tokensClass = `row-tokens${tokensActive ? ' active' : ''}`;
+      const titleClass = `row-title${row.current ? ' current' : ''}${switchable ? ' switchable' : ''}`;
       const toneColor = TONE_COLORS[row.tokenTone] ?? TONE_COLORS.mint;
       return `<div class="chat-row" data-row-id="${esc(row.id)}" style="opacity:${row.opacity.toFixed(3)}">
         ${row.burnHot ? `<span class="burn-dot"></span>` : ''}
         <span class="${priceClass}" data-part="price" aria-description="${esc(row.tooltip)}">${esc(row.amount)}</span>
-        <span class="${barsClass}" data-part="tokens">${signalBarsSvg(row)}</span>
-        ${
-          row.inlineTokens
-            ? `<span class="row-inline-tokens digits" data-part="tokens" style="color:${toneColor}">${esc(row.inlineTokens)}</span>`
-            : ''
-        }
+        <span class="${tokensClass}" data-part="tokens">
+          <span class="row-bars">${signalBarsSvg(row)}</span>
+          ${
+            row.inlineTokens
+              ? `<span class="row-inline-tokens digits" style="color:${toneColor}">${esc(row.inlineTokens)}</span>`
+              : ''
+          }
+        </span>
         ${row.current && row.showArrow ? `<span class="row-arrow">▸</span>` : ''}
-        <span class="row-title${row.current ? ' current' : ''}" data-part="title">${esc(row.title)}</span>
+        <span class="${titleClass}" data-part="title"><span class="row-title-label">${esc(row.title)}</span>${switchable ? `<span class="row-title-chevron" aria-hidden="true">›</span>` : ''}</span>
         ${
           row.cacheWarnPercent !== null
             ? `<span class="row-cache-badge digits" aria-description="Low cache hit rate (${row.cacheWarnPercent}%)">cache ${row.cacheWarnPercent}%</span>`
@@ -111,11 +182,16 @@ function render(): void {
     })
     .join('');
 
+  lastHoveredEl = null;
   appEl.innerHTML = `<div class="pill-shell${state.expanded ? ' expanded' : ''}" id="pill-shell">
     <div class="resize-edge" id="resize-edge"></div>
     ${headerHtml}
     <div class="rows-wrap">${rowsHtml}</div>
   </div>`;
+
+  if (lastCursorPos) {
+    applyHoverAt(lastCursorPos);
+  }
 }
 
 function findRowTarget(target: EventTarget | null): { id: string; part: RowPart } | null {
@@ -146,6 +222,11 @@ window.addEventListener('pointermove', (e) => {
       return;
     }
   }
+  applyHoverAt({ x: e.clientX, y: e.clientY });
+});
+
+appEl.addEventListener('pointerleave', () => {
+  if (!dragging && !resizing) applyHoverAt(null);
 });
 
 appEl.addEventListener('pointerdown', (e) => {
@@ -243,6 +324,9 @@ async function init() {
   await listen<PillState>('pill-state', (event) => {
     state = event.payload;
     render();
+  });
+  await listen<{ x: number; y: number } | null>('pill-cursor', (event) => {
+    applyHoverAt(event.payload);
   });
   await invoke('frontend_ready', { label: 'pill' });
 }

@@ -186,6 +186,25 @@ pub fn formatted_cost(value: Option<f64>, pending: bool) -> String {
     }
 }
 
+/// Compact fixed-width-friendly dollar formatting for pill rows:
+/// `$0.12`, `$4.77`, `$10.3`, `$123`, `$1.54k`, `$12.3k`, `$123k`, `$1.54M`.
+pub fn formatted_compact_cost(value: Option<f64>, pending: bool) -> String {
+    match value {
+        None => if pending { "…" } else { "—" }.to_string(),
+        Some(v) if !v.is_finite() || v <= 0.0 => "$0.00".to_string(),
+        Some(v) if v < 0.01 => "<$0.01".to_string(),
+        Some(v) if v < 9.995 => format!("${:.2}", v),
+        Some(v) if v < 99.95 => format!("${:.1}", v),
+        Some(v) if v < 999.5 => format!("${:.0}", v),
+        Some(v) if v < 9_995.0 => format!("${:.2}k", v / 1_000.0),
+        Some(v) if v < 99_950.0 => format!("${:.1}k", v / 1_000.0),
+        Some(v) if v < 999_500.0 => format!("${:.0}k", v / 1_000.0),
+        Some(v) if v < 9_995_000.0 => format!("${:.2}M", v / 1_000_000.0),
+        Some(v) if v < 99_950_000.0 => format!("${:.1}M", v / 1_000_000.0),
+        Some(v) => format!("${:.0}M", v / 1_000_000.0),
+    }
+}
+
 pub fn formatted_compact_tokens(count: i64) -> String {
     let n = count.max(0);
     if n >= 1_000_000 {
@@ -208,6 +227,10 @@ impl DailyTotal {
 impl Usage {
     pub fn display_cost(&self) -> String {
         formatted_cost(self.cost, false)
+    }
+
+    pub fn display_compact_cost(&self) -> String {
+        formatted_compact_cost(self.cost, false)
     }
 
     pub fn total_prompt_tokens(&self) -> i64 {

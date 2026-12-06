@@ -5,8 +5,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Local, TimeZone};
 use cost_bubble_core::presentation::{
-    self, compact_chats, formatted_cost, inline_tokens, merge_helpers, row_opacity, token_fill,
-    token_tone, usage_tip, CostBreakdown, DisplayRow,
+    self, compact_chats, formatted_compact_cost, formatted_cost, inline_tokens, merge_helpers,
+    row_opacity, token_fill, token_tone, usage_tip, CostBreakdown, DisplayRow,
 };
 use cost_bubble_core::{
     AppPaths, DailySummary, DailyTotal, RecentChat, SessionEngine, SessionHelper, SessionIdentity,
@@ -178,6 +178,7 @@ pub struct HudController {
     hover_active: bool,
     collapse_deadline: Option<Instant>,
     locked_detail: Option<RowTarget>,
+    last_pill_cursor: Option<(i32, i32)>,
     last_detail_cursor: Option<(i32, i32)>,
     notice: Option<(String, Instant)>,
 
@@ -269,6 +270,7 @@ impl HudController {
             hover_active: false,
             collapse_deadline: None,
             locked_detail: None,
+            last_pill_cursor: None,
             last_detail_cursor: None,
             notice: None,
             dragging: false,
@@ -608,6 +610,9 @@ impl HudController {
                 self.platform.hide_hud_window(&w);
             }
             self.panel_visible = false;
+        }
+        if self.last_pill_cursor.take().is_some() {
+            let _ = app.emit_to("pill", "pill-cursor", Option::<serde_json::Value>::None);
         }
     }
 
@@ -1353,8 +1358,7 @@ impl HudController {
         let show_arrow = self.scope.is_some() && chats.len() > 1;
         let rows: Vec<DisplayRow> = chats
             .iter()
-            .enumerate()
-            .map(|(idx, chat)| {
+            .map(|chat| {
                 if chat.id == "__idle__" {
                     return DisplayRow {
                         id: chat.id.clone(),
@@ -1377,6 +1381,13 @@ impl HudController {
                 let daily = self.daily_reports.get(&provider);
                 let stats = daily.and_then(|d| d.get(&chat.id));
                 let amount = if let Some(st) = stats {
+                    st.display_compact_cost()
+                } else if daily.is_some() {
+                    "$0.00".to_string()
+                } else {
+                    formatted_compact_cost(None, true)
+                };
+                let full_amount = if let Some(st) = stats {
                     st.display_cost()
                 } else if daily.is_some() {
                     "$0.00".to_string()
@@ -1393,26 +1404,21 @@ impl HudController {
                 let ctx_tokens = detail.and_then(|d| d.context);
                 let ctx_frac = detail.and_then(|d| d.fraction());
                 let fill = token_fill(ctx_tokens).or(ctx_frac).unwrap_or(0.0);
-                let show_inline = matches!(active_detail, Some((ai, RowPart::Tokens, _)) if ai == idx);
-                let inline = if show_inline {
-                    Some(inline_tokens(
-                        detail,
-                        &helpers,
-                        self.detail_pending.contains(&key),
-                    ))
-                } else {
-                    None
-                };
+                let inline = Some(inline_tokens(
+                    detail,
+                    &helpers,
+                    self.detail_pending.contains(&key),
+                ));
 
                 DisplayRow {
                     id: chat.id.clone(),
-                    amount: amount.clone(),
+                    amount,
                     title: chat
                         .title
                         .split_whitespace()
                         .collect::<Vec<_>>()
                         .join(" "),
-                    tooltip: usage_tip(stats, &amount),
+                    tooltip: usage_tip(stats, &full_amount),
                     current: is_current,
                     show_arrow,
                     context_fraction: ctx_frac,
@@ -1506,7 +1512,28 @@ impl HudController {
         self.row_chats = chats.clone();
 
         // Update detail popup
-        self.update_cost_detail(app, provider, &chats, &rows, expanded, active_detail, visible);
+        self.update_cost_detail(app, provider, &chats, expanded, active_detail, visible);
+
+        // Push local cursor coords to pill window so hover tokens/subs & clickable hints work while unfocused
+        let next_pill_cursor = if self.panel_visible && !self.dragging && !self.resizing_left {
+            cursor_pos.and_then(|(mx, my)| {
+                if self.panel_frame.contains(mx, my) {
+                    Some((
+                        (mx - self.panel_frame.x).round() as i32,
+                        (my - self.panel_frame.y).round() as i32,
+                    ))
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        if next_pill_cursor != self.last_pill_cursor {
+            self.last_pill_cursor = next_pill_cursor;
+            let payload = next_pill_cursor.map(|(x, y)| serde_json::json!({ "x": x, "y": y }));
+            let _ = app.emit_to("pill", "pill-cursor", payload);
+        }
 
         // Push local cursor coords to detail window so chart column hover works while unfocused
         let next_detail_cursor = if self.detail_visible {
@@ -1573,7 +1600,6 @@ impl HudController {
         app: &AppHandle,
         provider: Provider,
         chats: &[RecentChat],
-        rows: &[DisplayRow],
         expanded: bool,
         active_detail: Option<(usize, RowPart, bool)>,
         visible: Rect,
@@ -1616,12 +1642,22 @@ impl HudController {
                     .and_then(|m| m.get(&chat.id))
                     .cloned()
             };
+            let today_text = today_stats
+                .as_ref()
+                .map(|u| u.display_cost())
+                .unwrap_or_else(|| {
+                    if self.daily_reports.contains_key(&provider) {
+                        "$0.00".to_string()
+                    } else {
+                        formatted_cost(None, true)
+                    }
+                });
             let lifetime_text = lifetime_stats
                 .as_ref()
                 .map(|u| u.display_cost())
                 .unwrap_or_else(|| formatted_cost(None, !self.reports.contains_key(&provider)));
             CostBreakdown::estimate(
-                &rows[index].amount,
+                &today_text,
                 &lifetime_text,
                 today_stats.as_ref(),
                 detail.as_ref().and_then(|d| d.model.clone()),
