@@ -77,7 +77,9 @@ def connect(home):
 def chats(home, session=None, limit=12, extra_ids=()):
     with closing(connect(home)) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(threads)")}
-        title = "coalesce(nullif(name,''),title)" if "name" in columns else "title"
+        explicit_title = "coalesce(nullif(name,''),nullif(title,''))" if "name" in columns else "nullif(title,'')"
+        agent_path_col = "nullif(agent_path,'')" if "agent_path" in columns else "NULL"
+        agent_nick_col = "nullif(agent_nickname,'')" if "agent_nickname" in columns else "NULL"
         updated = "coalesce(updated_at_ms/1000,updated_at)" if "updated_at_ms" in columns else "updated_at"
         filters = ["archived=0"]
         args = []
@@ -95,9 +97,28 @@ def chats(home, session=None, limit=12, extra_ids=()):
         else:
             filters.append("id=?")
             args.append(session)
-        rows = conn.execute(f"SELECT id,{title},{updated} FROM threads WHERE " + " AND ".join(filters)
-                            + f" ORDER BY {updated} DESC,id LIMIT ?", [*args, -1 if extra_ids else limit])
-        return [{"id": key, "title": label or "Codex chat", "updated": stamp} for i, (key, label, stamp) in enumerate(rows)
+        rows = conn.execute(
+            f"SELECT id,{explicit_title},{agent_path_col},{agent_nick_col},{updated} FROM threads WHERE "
+            + " AND ".join(filters)
+            + f" ORDER BY {updated} DESC,id LIMIT ?",
+            [*args, -1 if extra_ids else limit],
+        )
+
+        def resolve_label(explicit, agent_path, nickname):
+            if isinstance(explicit, str) and explicit.strip():
+                return explicit
+            if isinstance(agent_path, str) and agent_path.strip():
+                parts = [p.strip() for p in agent_path.strip().strip("/").split("/") if p.strip()]
+                if parts and parts[0].lower() == "root":
+                    parts = parts[1:]
+                if parts:
+                    return parts[-1]
+            if isinstance(nickname, str) and nickname.strip():
+                return nickname.strip()
+            return "Codex chat"
+
+        return [{"id": key, "title": resolve_label(explicit, apath, nick), "updated": stamp}
+                for i, (key, explicit, apath, nick, stamp) in enumerate(rows)
                 if i < limit or key in extra_ids]
 
 

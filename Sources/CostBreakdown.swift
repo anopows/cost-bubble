@@ -96,9 +96,12 @@ struct CostBreakdown: Equatable {
 }
 
 final class ClickableSubagentRow: NSView {
+    override var isFlipped: Bool { true }
     var onClick: (() -> Void)?
     let clickable: Bool
     private var tracking: NSTrackingArea?
+    private var hovered = false
+    private var pressed = false
 
     init(frame: NSRect, clickable: Bool, accessibilityTitle: String) {
         self.clickable = clickable
@@ -112,6 +115,14 @@ final class ClickableSubagentRow: NSView {
         }
     }
     required init?(coder: NSCoder) { nil }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { clickable }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard clickable else { return super.hitTest(point) }
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
 
     override func accessibilityPerformPress() -> Bool {
         guard clickable, let onClick else { return false }
@@ -134,18 +145,41 @@ final class ClickableSubagentRow: NSView {
         if clickable { addCursorRect(bounds, cursor: .pointingHand) }
     }
 
+    private func updateBackground() {
+        guard clickable else { layer?.backgroundColor = nil; return }
+        if pressed {
+            layer?.backgroundColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        } else if hovered {
+            layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        } else {
+            layer?.backgroundColor = nil
+        }
+    }
+
     override func mouseEntered(with event: NSEvent) {
-        if clickable { layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor }
+        hovered = true
+        updateBackground()
     }
 
     override func mouseExited(with event: NSEvent) {
-        layer?.backgroundColor = nil
+        hovered = false
+        pressed = false
+        updateBackground()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard clickable else { super.mouseDown(with: event); return }
+        pressed = true
+        updateBackground()
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard clickable else { return }
+        guard clickable else { super.mouseUp(with: event); return }
+        let wasPressed = pressed
+        pressed = false
+        updateBackground()
         let pt = convert(event.locationInWindow, from: nil)
-        if bounds.contains(pt) { onClick?() }
+        if wasPressed && bounds.contains(pt) { onClick?() }
     }
 }
 
@@ -375,20 +409,31 @@ final class BreakdownView: NSView {
             text(subHint, inset + inner * 0.45, y, inner * 0.55, 10.5, .medium, quiet, right: true)
             _ = totalSubCount
             y += 20
+            let detailFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
             for sub in next.subagents {
                 let rowView = ClickableSubagentRow(frame: NSRect(x: (inset - 4) * z, y: (y - 2) * z,
-                                                                 width: (inner + 8) * z, height: 21 * z),
+                                                                 width: (inner + 8) * z, height: 22 * z),
                                                    clickable: sub.clickable,
                                                    accessibilityTitle: "Open subagent \(sub.role), \(sub.detail)")
                 rowView.onClick = { [weak self] in self?.onSelectSubagent?(sub.id) }
                 rowView.toolTip = sub.clickable ? "Open subagent thread (\(sub.role))" : sub.role
                 addSubview(rowView)
-                strip(4, 7, 5, 5, purple, radius: 2.5, in: rowView)
+                strip(4, 8.5, 5, 5, purple, radius: 2.5, in: rowView)
                 let titleStr = sub.model.map { "\(sub.role) · \($0)" } ?? sub.role
-                text(titleStr, 13, 2, inner * 0.52, 11.5, .medium, ink, caption: sub.clickable, in: rowView)
-                text(sub.detail, 4 + inner * 0.54, 2, inner * 0.46, 11.5, .semibold, ink,
+                let chevronW: CGFloat = sub.clickable ? 11 : 0
+                let measuredDetail = ceil((sub.detail as NSString).size(withAttributes: [.font: detailFont]).width) + 4
+                let detailW = min(inner * 0.48, max(54, measuredDetail))
+                let rightLimit = 4 + inner
+                let detailX = rightLimit - chevronW - detailW
+                let titleW = max(40, detailX - 13 - 6)
+                text(titleStr, 13, 2.5, titleW, 11.5, .medium, ink, caption: sub.clickable, in: rowView)
+                text(sub.detail, detailX, 2.5, detailW, 11.5, .semibold, ink,
                      right: true, digits: true, label: sub.clickable ? nil : sub.role, caption: sub.clickable, in: rowView)
-                y += 21
+                if sub.clickable {
+                    text("›", rightLimit - 9, 1.5, 9, 13, .semibold, cyan.withAlphaComponent(0.85),
+                         right: true, caption: true, in: rowView)
+                }
+                y += 22
             }
             if let extra = next.extraSubagents {
                 text(extra.label, inset, y, inner * 0.52, 11.5, .medium, quiet)

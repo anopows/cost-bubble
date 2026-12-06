@@ -64,4 +64,4 @@ class CodexSessionTests(unittest.TestCase):
             print(json.dumps({"type":"token_usage_record","payload":{"turn_id":"b","usage":{"input_tokens":12}}}), file=stream)
         self.assertNotIn("contextWindow", codex.detail(self.home, self.first))
         from usage_activity import codex_helpers
-        self.assertEqual(codex_helpers(self.home)[self.first], [{"id": self.second, "reviewer": False}])
+        self.assertEqual(codex_helpers(self.home)[self.first], [{"id": self.second, "reviewer": False, "role": "Example helper"}])

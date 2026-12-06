@@ -143,6 +143,19 @@ for provider in ["codex", "antigravity", "claude"] {
     precondition(hud.breakdown.content?.costSplit != nil)
     precondition(hud.breakdown.content?.turns.count == 4)
     precondition(hud.breakdown.content?.subagents.first?.clickable == (provider == "codex"))
+    let subViews = hud.breakdown.subviews.compactMap { $0 as? ClickableSubagentRow }
+    precondition(subViews.count == 1 && subViews[0].isFlipped == true)
+    precondition(subViews[0].acceptsFirstMouse(for: nil) == (provider == "codex"))
+    if provider == "codex" {
+        let row = subViews[0]
+        // Hit-test through detailSurface (window contentView) just like real AppKit mouse events.
+        let pointInWindow = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+        let hit = hud.detailSurface.hitTest(pointInWindow)
+        precondition(hit === row)
+        var clicked = false
+        row.onClick = { clicked = true }
+        precondition(row.accessibilityPerformPress() == true && clicked == true)
+    }
     precondition(hud.breakdown.content?.reviewSummary == .init("Auto-review ×1", "3 calls · $0.00"))
     precondition(hud.inlineTokens(nil, helpers: hud.helpers(provider, open.id), loading: false) == "— · 1 sub")
     hud.detailPanel.orderOut(nil)

@@ -11,6 +11,7 @@ extension Controller {
         recentChats = []
         lockedDetail = nil
         hoveredDetail = nil
+        detailGraceUntil = .distantPast
         hoverActive = false
         collapseTimer?.invalidate()
         collapseTimer = nil
@@ -47,6 +48,7 @@ extension Controller {
                     self.navigationTicket += 1
                     self.lockedDetail = nil
                     self.hoveredDetail = nil
+                    self.detailGraceUntil = .distantPast
                     self.nextList = .distantPast
                 }
                 self.scope = id

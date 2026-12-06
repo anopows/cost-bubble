@@ -54,6 +54,8 @@ extension Controller {
     @objc func closeList() {
         pinned = false
         lockedDetail = nil
+        hoveredDetail = nil
+        detailGraceUntil = .distantPast
         suppressHover = true
         hoverActive = false
         collapseTimer?.invalidate()

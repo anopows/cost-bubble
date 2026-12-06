@@ -160,6 +160,84 @@ class ActivityTests(unittest.TestCase):
         self.assertEqual(activity.event_time("2026-12-04T17:00:00.123456789Z"),
                          activity.event_time("2026-12-04T17:00:00.123456Z"))
 
+    def test_codex_helpers_extract_path_title_and_fallback_parents(self):
+        with tempfile.TemporaryDirectory() as folder:
+            chome = Path(folder)
+            db = chome / "state_1.sqlite"
+            parent_id = "01a2294f-01a6-7b71-8963-c0ef83e6d9ce"
+            child_path = "01a22981-0f23-7200-b1e0-2a40fd8ec1f7"
+            child_default = "019ea1b5-8278-7ec2-9190-ea4b99e3ada0"
+            child_deleg = "019fe642-5afa-72b2-80f5-2af29ccb0971"
+            child_nested_rev = "019fe642-5afa-72b2-80f5-2af29ccb0972"
+            child_fake_quote = "019fe642-5afa-72b2-80f5-2af29ccb0973"
+            chat_root_title = "019fe642-5afa-72b2-80f5-2af29ccb0974"
+            with sqlite3.connect(db) as conn:
+                conn.execute("""
+                    create table threads(
+                        id text primary key,
+                        thread_source text,
+                        model text,
+                        source text,
+                        attached_thread_parent_id text,
+                        agent_role text,
+                        agent_nickname text,
+                        agent_path text,
+                        name text,
+                        title text,
+                        rollout_path text,
+                        archived integer default 0,
+                        updated_at integer default 0
+                    )
+                """)
+                conn.executemany(
+                    "insert into threads values(?,?,?,?,?,?,?,?,?,?,?,0,100)",
+                    [
+                        (parent_id, "user", "gpt-6.2-astra", "vscode", None, None, None, None, None, "Main", ""),
+                        # Parent only inside source.subagent.thread_spawn, meaningful agent_path
+                        (child_path, "subagent", "gpt-6.2-astra",
+                         json.dumps({"subagent": {"thread_spawn": {
+                             "parent_thread_id": parent_id, "agent_path": "/root/agy_review", "agent_nickname": "Lovelace"
+                         }}}),
+                         None, None, "Lovelace", "/root/agy_review", None, "", ""),
+                        # Generic agent_role="default" should prefer meaningful title over "default"
+                        (child_default, "subagent", "gpt-5.5",
+                         json.dumps({"subagent": {"thread_spawn": {
+                             "parent_thread_id": parent_id, "agent_nickname": "Carver", "agent_role": "default"
+                         }}}),
+                         None, "default", "Carver", None, None, "Research Mexico vs South Africa", ""),
+                        # Delegation XML fallback parent
+                        (child_deleg, "subagent", "gpt-5.6-sol", "vscode", None, None, None, None, None,
+                         f"<codex_delegation>\n  <source_thread_id>{parent_id}</source_thread_id>\n</codex_delegation>", ""),
+                        # Nested reviewer role inside thread_spawn must classify as reviewer
+                        (child_nested_rev, "subagent", "gpt-5.5",
+                         json.dumps({"subagent": {"thread_spawn": {
+                             "parent_thread_id": parent_id, "agent_role": "guardian_review"
+                         }}}),
+                         None, None, None, None, None, "", ""),
+                        # Free-form title mentioning <source_thread_id> must NOT be attributed as delegation
+                        (child_fake_quote, "subagent", "gpt-5.5", "vscode", None, None, None, None, None,
+                         f"Explain <source_thread_id>{parent_id}</source_thread_id> parsing", ""),
+                        # Ordinary chat explicitly titled with /root/ prefix must keep its exact title
+                        (chat_root_title, "user", "gpt-6.2-astra", "vscode", None, None, None, None, None,
+                         "/root/project/README.md", ""),
+                    ],
+                )
+            with patch("usage_activity.review_index", return_value={}):
+                groups = activity.codex_helpers(chome)
+            by_id = {h["id"]: h for h in groups[parent_id]}
+            self.assertEqual(by_id[child_path]["role"], "agy_review")
+            self.assertEqual(by_id[child_default]["role"], "Research Mexico vs South Africa")
+            self.assertIn(child_deleg, by_id)
+            self.assertTrue(by_id[child_nested_rev]["reviewer"])
+            self.assertNotIn(child_fake_quote, by_id)
+            # Opening a subagent thread directly should use clean agent_path leaf as title when title is empty,
+            # without stripping explicit user chat titles that start with /root/.
+            import codex_sessions
+            opened = codex_sessions.chats(chome, session=child_path, limit=1)
+            self.assertEqual(opened[0]["title"], "agy_review")
+            opened_root = codex_sessions.chats(chome, session=chat_root_title, limit=1)
+            self.assertEqual(opened_root[0]["title"], "/root/project/README.md")
+
 
 class PricingTests(unittest.TestCase):
     def setUp(self):

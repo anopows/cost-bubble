@@ -24,17 +24,54 @@ def helper(key, *roles, role=None, model=None):
     reviewer = is_reviewer(*roles)
     item = {"id": key, "reviewer": reviewer}
     if not reviewer and isinstance(role, str) and role.strip():
-        item["role"] = role.strip()[:24]
+        item["role"] = role.strip()[:32]
     if not reviewer and isinstance(model, str) and model.strip():
         item["model"] = model.strip().rsplit("/", 1)[-1][:28]
     return item
+
+
+_DELEGATION_PARENT_RE = re.compile(
+    r"<source_thread_id>\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s*</source_thread_id>",
+    re.IGNORECASE,
+)
+
+
+def _clean_agent_path(path):
+    if not isinstance(path, str) or not path.strip():
+        return None
+    parts = [p.strip() for p in path.strip().strip("/").split("/") if p.strip()]
+    if parts and parts[0].lower() == "root":
+        parts = parts[1:]
+    return parts[-1] if parts else None
+
+
+def _clean_subagent_title(title):
+    if not isinstance(title, str):
+        return None
+    text = " ".join(title.split())
+    if not text or text.startswith("<codex_delegation>"):
+        return None
+    return text
+
+
+def _codex_display_role(record, sub, other_role):
+    spawn = sub.get("thread_spawn") if isinstance(sub, dict) else None
+    spawn = spawn if isinstance(spawn, dict) else {}
+    path_slug = _clean_agent_path(record.get("agent_path") or spawn.get("agent_path"))
+    raw_role = record.get("agent_role") or (other_role if isinstance(other_role, str) else None) or spawn.get("agent_role")
+    specific_role = raw_role.strip() if isinstance(raw_role, str) and raw_role.strip() and raw_role.strip().lower() != "default" else None
+    nickname = record.get("agent_nickname") or spawn.get("agent_nickname")
+    nickname = nickname.strip() if isinstance(nickname, str) and nickname.strip() else None
+    title = _clean_subagent_title(record.get("name") or record.get("title"))
+    return path_slug or specific_role or title or nickname or (raw_role.strip() if isinstance(raw_role, str) and raw_role.strip() else None)
 
 
 def codex_helpers(home):
     with codex_sessions.connect(home) as conn:
         conn.row_factory = sqlite3.Row
         cols = {r[1] for r in conn.execute("pragma table_info(threads)")}
-        fields = [c for c in ("id", "thread_source", "model", "source", "attached_thread_parent_id", "agent_role", "agent_nickname", "rollout_path") if c in cols]
+        fields = [c for c in ("id", "thread_source", "model", "source", "attached_thread_parent_id",
+                              "agent_role", "agent_nickname", "agent_path", "name", "title", "rollout_path") if c in cols]
         parents = {}
         if conn.execute("select 1 from sqlite_master where name='thread_spawn_edges'").fetchone():
             parents.update(conn.execute("select child_thread_id,parent_thread_id from thread_spawn_edges"))
@@ -51,10 +88,18 @@ def codex_helpers(home):
             except ValueError:
                 sub = {}
             role = sub.get("other") if isinstance(sub, dict) else sub
-            display_role = record.get("agent_role") or (role if isinstance(role, str) else None) or record.get("agent_nickname")
-            item = helper(key, role, record.get("thread_source"), record.get("model"), record.get("agent_role"),
+            spawn = sub.get("thread_spawn") if isinstance(sub, dict) and isinstance(sub.get("thread_spawn"), dict) else {}
+            display_role = _codex_display_role(record, sub, role)
+            item = helper(key, role, record.get("thread_source"), record.get("model"),
+                          record.get("agent_role"), spawn.get("agent_role"),
                           role=display_role, model=record.get("model"))
-            parent = parents.get(key) or record.get("attached_thread_parent_id")
+            parent = parents.get(key) or record.get("attached_thread_parent_id") or spawn.get("parent_thread_id")
+            if not parent and record.get("thread_source") == "subagent" and isinstance(record.get("title"), str):
+                stripped_title = record["title"].lstrip()
+                if stripped_title.startswith("<codex_delegation>"):
+                    match = _DELEGATION_PARENT_RE.search(stripped_title)
+                    if match:
+                        parent = match.group(1).lower()
             if item["reviewer"] and record.get("rollout_path"):
                 reviews[key] = record["rollout_path"]
                 review_parents[key] = parent
@@ -77,12 +122,14 @@ def agy_helpers(db):
     with read_database(db) as conn:
         cols = {row[1] for row in conn.execute("pragma table_info(conversation_summaries)")}
         role = "agent_name" if "agent_name" in cols else "NULL"
-        rows = conn.execute("select parent_conversation_id, conversation_id, " + role +
+        title = "title" if "title" in cols else "NULL"
+        rows = conn.execute("select parent_conversation_id, conversation_id, " + role + ", " + title +
                             ", source from conversation_summaries where coalesce(parent_conversation_id,'') != ''")
         groups = defaultdict(list)
-        for parent, key, agent, source in rows:
+        for parent, key, agent, label, source in rows:
             if parent != key:
-                groups[parent].append(helper(key, agent, source, role=agent))
+                display = (agent if isinstance(agent, str) and agent.strip() else None) or (label if isinstance(label, str) and label.strip() else None)
+                groups[parent].append(helper(key, agent, source, role=display))
         return groups
 
 
@@ -152,6 +199,8 @@ def overview(provider, home, now=None, metadata_only=False, catalog=None):
     calls_by_session = local_usage.provider_calls(provider, home)
     events = defaultdict(list)
     counts = defaultdict(int)
+    priced_counts = defaultdict(int)
+    priced_totals = defaultdict(float)
     models = {}
     for session, calls in calls_by_session.items():
         for call in calls:
@@ -170,9 +219,12 @@ def overview(provider, home, now=None, metadata_only=False, catalog=None):
                 speed=call.get("speed", "standard"),
                 catalog=cat,
             )
-            stamp = call.get("ts")
-            if stamp is not None and amount(cost_usd):
-                events[session].append((stamp, cost_usd))
+            if amount(cost_usd):
+                priced_counts[session] += 1
+                priced_totals[session] += cost_usd
+                stamp = call.get("ts")
+                if stamp is not None:
+                    events[session].append((stamp, cost_usd))
 
     now = time.time() if now is None else now
     result = {}
@@ -187,8 +239,8 @@ def overview(provider, home, now=None, metadata_only=False, catalog=None):
                 child["model"] = models[child["id"]]
             if counts.get(child["id"]):
                 child["calls"] = counts[child["id"]]
-                if len(detail) == child["calls"]:
-                    child["cost"] = sum(cost for _, cost in detail)
+                if priced_counts.get(child["id"]):
+                    child["cost"] = priced_totals[child["id"]]
         record = rollup(combined, now) if combined else {}
         record["helpers"] = children
         if own:

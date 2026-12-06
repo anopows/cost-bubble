@@ -128,12 +128,16 @@ extension Controller {
 
     func openSubagent(id: String) {
         guard activeProvider == "codex",
-              let app = NSWorkspace.shared.frontmostApplication,
-              app.bundleIdentifier == codex,
+              panel.isVisible,
               UUID(uuidString: id) != nil,
+              let app = (NSWorkspace.shared.frontmostApplication?.bundleIdentifier == codex
+                         ? NSWorkspace.shared.frontmostApplication
+                         : NSRunningApplication.runningApplications(withBundleIdentifier: codex).first),
               let appURL = app.bundleURL,
               let url = URL(string: "codex://threads/" + id) else { return }
         lockedDetail = nil
+        hoveredDetail = nil
+        detailGraceUntil = .distantPast
         NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration()) { _, error in
             if error != nil {
                 DispatchQueue.main.async {

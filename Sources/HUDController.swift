@@ -29,6 +29,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     var renderedOrder = SessionOrder.decay
     var lockedDetail: RowTarget?
     var hoveredDetail: RowTarget?
+    var detailGraceUntil = Date.distantPast
     var hoverActive = false
     var collapseTimer: Timer?
     var spending: [String: (time: Date, value: SpendDetail?)] = [:]
@@ -361,7 +362,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     func updateCostDetail(_ chats: [RecentChat], provider: String, expanded: Bool) {
         let lockedIndex = lockedDetail.flatMap { locked in chats.firstIndex { $0.id == locked.chat.id } }
         let mouse = NSEvent.mouseLocation
-        let inDetailOrGap = detailPanel.isVisible && detailPanel.frame.insetBy(dx: -4, dy: -8).contains(mouse)
+        let inDetailOrGap = detailPanel.isVisible && detailPanel.frame.insetBy(dx: -6, dy: -12).contains(mouse)
 
         var hoveredTokenIndex: Int?
         var hoveredPriceIndex: Int?
@@ -372,19 +373,25 @@ final class Controller: NSObject, NSApplicationDelegate {
                 if line.bars.frame.insetBy(dx: -2, dy: -2).contains(point) {
                     hoveredTokenIndex = i
                     hoveredDetail = RowTarget(part: .tokens, revision: revision, chat: chats[i])
+                    detailGraceUntil = Date().addingTimeInterval(0.32)
                     break
-                } else if line.price.frame.insetBy(dx: -2, dy: -1).contains(point) {
+                } else if line.price.frame.insetBy(dx: -2, dy: -2).contains(point) {
                     hoveredPriceIndex = i
                     hoveredDetail = RowTarget(part: .price, revision: revision, chat: chats[i])
+                    detailGraceUntil = Date().addingTimeInterval(0.32)
                     break
                 }
             }
             if hoveredTokenIndex == nil && hoveredPriceIndex == nil {
-                if (inDetailOrGap || collapseTimer != nil), let prev = hoveredDetail,
+                if inDetailOrGap {
+                    detailGraceUntil = Date().addingTimeInterval(0.24)
+                }
+                if (inDetailOrGap || collapseTimer != nil || Date() < detailGraceUntil), let prev = hoveredDetail,
                    let idx = chats.firstIndex(where: { $0.id == prev.chat.id }) {
                     if prev.part == .tokens { hoveredTokenIndex = idx } else { hoveredPriceIndex = idx }
                 } else {
                     hoveredDetail = nil
+                    detailGraceUntil = .distantPast
                 }
             }
         }
