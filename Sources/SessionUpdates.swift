@@ -6,6 +6,7 @@ extension Controller {
         active = next
         revision += 1
         scope = nil
+        idleSurface = false
         nextIdentity = .distantPast
         nextList = .distantPast
         recentChats = []
@@ -20,11 +21,27 @@ extension Controller {
         suppressHover = false
         header.isHidden = true
         syncZoomHotKeys(active: false)
+        syncOutsideClickMonitor(active: false)
         detailPanel.orderOut(nil)
         panel.orderOut(nil)
     }
 
     func updateIdentity(provider: String, route: String, appID: String) {
+        if provider == "antigravity" && route == "new" {
+            if !idleSurface || scope != nil {
+                scope = nil
+                idleSurface = true
+                currentTitle = ""
+                lockedDetail = nil
+                hoveredDetail = nil
+                detailGraceUntil = .distantPast
+                nextList = .distantPast
+            }
+            refreshList(provider)
+            if !panel.isVisible { panel.orderFrontRegardless() }
+            updateHover()
+            return
+        }
         let now = Date()
         let generation = revision
         guard pendingIdentity != generation, now >= nextIdentity else { return }
@@ -36,21 +53,39 @@ extension Controller {
                 guard self.revision == generation else { return }
                 self.pendingIdentity = nil
                 guard !self.hudHidden,
-                      NSWorkspace.shared.frontmostApplication?.bundleIdentifier == appID,
-                      let id = value?.id, let label = value?.title else {
+                      NSWorkspace.shared.frontmostApplication?.bundleIdentifier == appID else {
                     self.nextIdentity = Date().addingTimeInterval(0.35)
                     self.scope = nil
+                    self.idleSurface = false
                     self.detailPanel.orderOut(nil)
                     self.panel.orderOut(nil)
                     return
                 }
-                if self.scope != id {
+                guard let id = value?.id, let label = value?.title else {
+                    self.nextIdentity = Date().addingTimeInterval(provider == "antigravity" ? 0.7 : 0.35)
+                    self.scope = nil
+                    if provider == "antigravity" {
+                        // Keep the bubble available on unsaved Antigravity draft chats so background sessions stay visible.
+                        self.idleSurface = true
+                        self.currentTitle = ""
+                        self.refreshList(provider)
+                        if !self.panel.isVisible { self.panel.orderFrontRegardless() }
+                        self.updateHover()
+                    } else {
+                        self.idleSurface = false
+                        self.detailPanel.orderOut(nil)
+                        self.panel.orderOut(nil)
+                    }
+                    return
+                }
+                if self.scope != id || self.idleSurface {
                     self.navigationTicket += 1
                     self.lockedDetail = nil
                     self.hoveredDetail = nil
                     self.detailGraceUntil = .distantPast
                     self.nextList = .distantPast
                 }
+                self.idleSurface = false
                 self.scope = id
                 self.currentTitle = label
                 self.refreshList(provider)

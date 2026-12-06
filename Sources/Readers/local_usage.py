@@ -452,19 +452,111 @@ def _claude_helper_role(transcript):
         return None
 
 
+def _fmt_compact_tokens(n):
+    n = max(0, int(n or 0))
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 10_000:
+        return f"{round(n / 1000)}k"
+    if n >= 1_000:
+        return f"{n / 1000:.1f}k"
+    return str(n)
+
+
+def _fmt_multiplier(mult):
+    if abs(mult - round(mult)) < 0.05:
+        return f"{int(round(mult))}×"
+    return f"{mult:.1f}×"
+
+
+def classify_call_driver(call, split, catalog=None):
+    """Describe why a single model call was expensive using only token/tier metadata."""
+    total, unc_cost, cac_cost, out_cost = split
+    inp = max(0, int(call.get("in") or 0))
+    cr = max(0, int(call.get("cr") or 0))
+    cw = max(0, int(call.get("cw") or 0))
+    out = max(0, int(call.get("out") or 0))
+    fresh = inp + cw
+    prompt = fresh + cr
+    entry = pricing.lookup(call.get("model"), catalog)
+    fast_mult = float(entry.get("fast") or 1.0) if (call.get("speed") == "fast" and isinstance(entry, dict)) else 1.0
+    spd = f" · {_fmt_multiplier(fast_mult)}" if fast_mult > 1.01 else ""
+    tier = pricing.model_tier_info(call.get("model"), catalog=catalog)
+    threshold = tier["threshold"] if tier else None
+
+    if unc_cost >= out_cost and unc_cost >= cac_cost:
+        kind = "uncached"
+        if prompt >= 50_000 and cr < prompt * 0.5:
+            label = f"Cache miss · {_fmt_compact_tokens(fresh)} fresh{spd}"
+        elif threshold and prompt > threshold:
+            label = f">{threshold // 1000}k tier · {_fmt_compact_tokens(fresh)} fresh{spd}"
+        else:
+            label = f"Fresh input · {_fmt_compact_tokens(fresh)}{spd}"
+    elif out_cost >= cac_cost:
+        kind = "output"
+        label = f"Long output · {_fmt_compact_tokens(out)}{spd}"
+    else:
+        kind = "cached"
+        if threshold and prompt > threshold:
+            label = f">{threshold // 1000}k tier · {_fmt_compact_tokens(prompt)} ctx{spd}"
+        else:
+            label = f"Large ctx · {_fmt_compact_tokens(prompt)}{spd}"
+    return {"ts": call.get("ts"), "cost": round(total, 5), "kind": kind, "label": label}
+
+
+def build_hourly_buckets(split_events, now):
+    """Aggregate timestamped (ts, unc, cac, out, sub) events into 12 x 5-min clock buckets."""
+    bucket_sec = 300.0
+    end_ts = float(now)
+    start_ts = end_ts - 12 * bucket_sec
+    buckets = [[round(start_ts + i * bucket_sec, 1), 0.0, 0.0, 0.0, 0.0] for i in range(12)]
+    any_nonzero = False
+    for ts, unc, cac, out, sub in split_events:
+        if ts is None or ts < start_ts or ts > end_ts + 60:
+            continue
+        idx = int((ts - start_ts) // bucket_sec)
+        idx = max(0, min(11, idx))
+        if unc + cac + out + sub > 0:
+            any_nonzero = True
+        buckets[idx][1] += unc
+        buckets[idx][2] += cac
+        buckets[idx][3] += out
+        buckets[idx][4] += sub
+    if not any_nonzero:
+        return []
+    return [[b[0], round(b[1], 5), round(b[2], 5), round(b[3], 5), round(b[4], 5)] for b in buckets]
+
+
+def select_top_drivers(candidates, now, limit=3, lifetime_fallback=None):
+    """Select top cost drivers, choosing today's period before applying the cost cutoff."""
+    day_start = _today_start(now)
+    positive = [c for c in candidates if c.get("cost", 0) > 0]
+    today_positive = [c for c in positive if c.get("ts") is not None and c["ts"] >= day_start]
+    if today_positive:
+        pool = [c for c in today_positive if c["cost"] >= 0.005] or today_positive
+    else:
+        all_positive = [c for c in (lifetime_fallback if lifetime_fallback is not None else positive) if c.get("cost", 0) > 0]
+        if not all_positive:
+            return []
+        pool = [c for c in all_positive if c["cost"] >= 0.005] or all_positive
+    pool.sort(key=lambda c: (-c["cost"], -(c.get("ts") or 0)))
+    return pool[:limit]
+
+
 def _summarize_calls(calls, catalog, day_start=None, sub_calls=None):
     total_cost = 0.0
     uncached_cost = 0.0
     cached_cost = 0.0
     output_cost = 0.0
     subagent_cost = 0.0
+    cache_miss_overhead = 0.0
     priced_calls = 0
     total_calls = 0
     in_sum = out_sum = cr_sum = cw_sum = 0
     latest_ts = None
 
     def accumulate(items, is_sub):
-        nonlocal total_cost, uncached_cost, cached_cost, output_cost, subagent_cost
+        nonlocal total_cost, uncached_cost, cached_cost, output_cost, subagent_cost, cache_miss_overhead
         nonlocal priced_calls, total_calls, in_sum, out_sum, cr_sum, cw_sum, latest_ts
         for call in items:
             if call.get("estimated"):
@@ -491,6 +583,15 @@ def _summarize_calls(calls, catalog, day_start=None, sub_calls=None):
             )
             if split is not None:
                 total_cost += split[0]
+                cache_miss_overhead += pricing.cache_miss_overhead(
+                    call.get("model"),
+                    input_tokens=call.get("in", 0),
+                    cache_read=call.get("cr", 0),
+                    cache_write=call.get("cw", 0),
+                    cache_write_1h=call.get("cw1h", 0),
+                    speed=call.get("speed", "standard"),
+                    catalog=catalog,
+                )
                 if is_sub:
                     subagent_cost += split[0]
                 else:
@@ -520,6 +621,8 @@ def _summarize_calls(calls, catalog, day_start=None, sub_calls=None):
         record["outputCost"] = output_cost
         if subagent_cost > 0:
             record["subagentCost"] = subagent_cost
+        if cache_miss_overhead > 0:
+            record["cacheMissOverhead"] = round(cache_miss_overhead, 4)
     if partial:
         record["partialCost"] = True
     if latest_ts is not None:
@@ -637,7 +740,11 @@ def claude_spend(session, home, now=None, catalog=None, cache_path=None):
         return {}
 
     now_ts = datetime.now().timestamp() if now is None else now
+    day_start = _today_start(now_ts)
     recent_events = []
+    split_events = []
+    today_drivers = []
+    lifetime_drivers = []
     turn_totals = defaultdict(float)
     turn_times = {}
     turn_unpriced = set()
@@ -649,7 +756,7 @@ def claude_spend(session, home, now=None, catalog=None, cache_path=None):
         )
         dirty = dirty or changed
         for call in (entry or {}).get("calls") or []:
-            amt = pricing.cost(
+            split = pricing.cost_split(
                 call.get("model"),
                 input_tokens=call.get("in", 0),
                 output_tokens=call.get("out", 0),
@@ -661,14 +768,20 @@ def claude_spend(session, home, now=None, catalog=None, cache_path=None):
             )
             turn = call.get("turn", 0)
             ts = call.get("ts")
-            if amt is None:
+            if split is None:
                 turn_unpriced.add(turn)
             else:
+                amt, unc_c, cac_c, out_c = split
                 turn_totals[turn] += amt
+                drv = classify_call_driver(call, split, catalog=cat)
+                lifetime_drivers.append(drv)
+                if ts is not None and ts >= day_start:
+                    today_drivers.append(drv)
                 if ts is not None:
                     turn_times[turn] = max(turn_times.get(turn, ts), ts)
                     if now_ts - 3600 < ts <= now_ts + 60 and amt > 0:
                         recent_events.append((ts, amt))
+                        split_events.append((ts, unc_c, cac_c, out_c, 0.0))
 
     helpers = []
     helper_total = 0.0
@@ -684,6 +797,9 @@ def claude_spend(session, home, now=None, catalog=None, cache_path=None):
         if not reviewer and isinstance(role, str) and role.strip():
             item["role"] = role.strip()
         sub_cost = 0.0
+        sub_today_cost = 0.0
+        sub_latest_ts = None
+        sub_today_ts = None
         priced = 0
         sub_model = None
         for call in sub_calls:
@@ -703,8 +819,14 @@ def claude_spend(session, home, now=None, catalog=None, cache_path=None):
             if amt is not None:
                 sub_cost += amt
                 priced += 1
-                if ts is not None and now_ts - 3600 < ts <= now_ts + 60 and amt > 0:
-                    recent_events.append((ts, amt))
+                if ts is not None:
+                    sub_latest_ts = ts if sub_latest_ts is None else max(sub_latest_ts, ts)
+                    if ts >= day_start:
+                        sub_today_cost += amt
+                        sub_today_ts = ts if sub_today_ts is None else max(sub_today_ts, ts)
+                    if now_ts - 3600 < ts <= now_ts + 60 and amt > 0:
+                        recent_events.append((ts, amt))
+                        split_events.append((ts, 0.0, 0.0, 0.0, amt))
         if sub_model and not reviewer:
             item["model"] = sub_model
         if sub_calls:
@@ -712,6 +834,11 @@ def claude_spend(session, home, now=None, catalog=None, cache_path=None):
             if priced == len(sub_calls):
                 item["cost"] = sub_cost
                 helper_total += sub_cost
+                if not reviewer and sub_cost > 0:
+                    lbl = f"Subagent · {item.get('role') or 'helper'}"
+                    lifetime_drivers.append({"ts": sub_latest_ts, "cost": round(sub_cost, 5), "kind": "subagent", "label": lbl})
+                    if sub_today_cost > 0 and sub_today_ts is not None:
+                        today_drivers.append({"ts": sub_today_ts, "cost": round(sub_today_cost, 5), "kind": "subagent", "label": lbl})
         helpers.append(item)
 
     if dirty:
@@ -736,6 +863,12 @@ def claude_spend(session, home, now=None, catalog=None, cache_path=None):
         )
     recent_events.sort()
     result["recent"] = [[ts, amt] for ts, amt in recent_events]
+    buckets = build_hourly_buckets(split_events, now_ts)
+    if buckets:
+        result["buckets"] = buckets
+    drivers = select_top_drivers(today_drivers, now_ts, lifetime_fallback=lifetime_drivers)
+    if drivers:
+        result["drivers"] = drivers
     if helpers:
         result["helpers"] = helpers
         result["agentCost"] = helper_total
@@ -743,7 +876,7 @@ def claude_spend(session, home, now=None, catalog=None, cache_path=None):
 
 
 def antigravity_detail(session, home, cache_path=None):
-    """Return latest measured request's context tokens, model, and context window."""
+    """Return latest measured request's context tokens, split, model, and context window."""
     db = _antigravity_dbs(home).get(session.lower())
     if db is None:
         return {}
@@ -758,8 +891,10 @@ def antigravity_detail(session, home, cache_path=None):
     if not calls:
         return {}
     latest = max(enumerate(calls), key=lambda pair: (pair[1].get("ts") or -1.0, pair[0]))[1]
-    context = latest.get("in", 0) + latest.get("cr", 0) + latest.get("cw", 0)
-    result = {"context": context, "model": latest.get("model")}
+    cached = latest.get("cr", 0)
+    fresh = latest.get("in", 0) + latest.get("cw", 0)
+    context = fresh + cached
+    result = {"context": context, "cachedInput": cached, "freshInput": fresh, "model": latest.get("model")}
     if isinstance(latest.get("window"), int) and latest["window"] > 0:
         result["contextWindow"] = latest["window"]
     return result

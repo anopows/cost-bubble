@@ -137,6 +137,7 @@ def detail(home, session):
         if offset:
             stream.readline()
         turn = window = None
+        current_model = result.get("model")
         for line in stream:
             if not any(marker in line for marker in (b'"token_usage_record"', b'"token_count"', b'"task_started"', b'"turn_context"')):
                 continue
@@ -147,6 +148,8 @@ def detail(home, session):
                 event_kind = payload.get("type") if kind == "event_msg" else None
                 if kind not in ("turn_context", "token_usage_record") and event_kind not in ("task_started", "token_count"):
                     continue
+                if kind == "turn_context" and isinstance(payload.get("model"), str) and payload["model"]:
+                    current_model = payload["model"]
                 turn_id = payload.get("turn_id")
                 if turn_id and turn_id != turn:
                     turn, window = turn_id, None
@@ -155,9 +158,22 @@ def detail(home, session):
                 if type(limit) is int and limit > 0:
                     window = limit
                 usage = payload.get("usage") if kind == "token_usage_record" else info.get("last_token_usage")
-                count = (usage or {}).get("input_tokens")
+                usage = usage if isinstance(usage, dict) else {}
+                count = usage.get("input_tokens")
                 if type(count) is int and count >= 0:
                     result["context"] = count
+                    rec_model = payload.get("model") if kind == "token_usage_record" else None
+                    if isinstance(rec_model, str) and rec_model:
+                        result["model"] = rec_model
+                    elif current_model:
+                        result["model"] = current_model
+                    cached = usage.get("cached_input_tokens")
+                    if type(cached) is int and cached >= 0:
+                        result["cachedInput"] = min(cached, count)
+                        result["freshInput"] = max(0, count - cached)
+                    else:
+                        result.pop("cachedInput", None)
+                        result.pop("freshInput", None)
                     if window:
                         result["contextWindow"] = window
                     else:

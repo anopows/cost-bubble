@@ -47,6 +47,7 @@ extension Controller {
             detailPanel.orderOut(nil)
             panel.orderOut(nil)
             unregisterZoomHotKeys()
+            syncOutsideClickMonitor(active: false)
         } else {
             tick()
         }

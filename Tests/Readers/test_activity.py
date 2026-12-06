@@ -425,3 +425,45 @@ class PricingTests(unittest.TestCase):
             self.assertAlmostEqual(partial_summary["claude"]["cost"], 0.41)
             self.assertTrue(partial_summary["claude"]["partial"])
             self.assertTrue(partial_summary["total"]["partial"])
+
+    def test_hourly_buckets_drivers_cache_overhead_and_tier_info(self):
+        raw = {
+            "openai/gpt-5.4": {
+                "input_cost_per_token": 2.5e-6,
+                "output_cost_per_token": 1.5e-5,
+                "cache_read_input_token_cost": 2.5e-7,
+                "input_cost_per_token_priority": 5e-6,
+                "input_cost_per_token_above_272k_tokens": 5e-6,
+                "output_cost_per_token_above_272k_tokens": 2.25e-5,
+                "cache_read_input_token_cost_above_272k_tokens": 5e-7,
+            }
+        }
+        cat = pricing.parse_litellm(raw)
+        tier = pricing.model_tier_info("gpt-5.4", catalog=cat)
+        self.assertEqual(tier, {"threshold": 272_000, "multiplier": 2.0})
+        # 100k uncached input: $0.25 actual vs $0.025 if cache read -> $0.225 overhead
+        overhead = pricing.cache_miss_overhead("gpt-5.4", input_tokens=100_000, cache_read=20_000, catalog=cat)
+        self.assertAlmostEqual(overhead, 0.225)
+
+        now = 10_000.0
+        buckets = local_usage.build_hourly_buckets([
+            (now - 3500, 0.10, 0.02, 0.03, 0.0),
+            (now - 120, 0.40, 0.05, 0.15, 0.20),
+        ], now)
+        self.assertEqual(len(buckets), 12)
+        self.assertAlmostEqual(buckets[0][1], 0.10)
+        self.assertAlmostEqual(buckets[11][1], 0.40)
+        self.assertAlmostEqual(buckets[11][4], 0.20)
+
+        call = {"ts": now - 60, "model": "gpt-5.4", "in": 180_000, "cr": 20_000, "cw": 0, "out": 1_000, "speed": "standard"}
+        split = pricing.cost_split("gpt-5.4", input_tokens=180_000, cache_read=20_000, output_tokens=1_000, catalog=cat)
+        driver = local_usage.classify_call_driver(call, split, catalog=cat)
+        self.assertEqual(driver["kind"], "uncached")
+        self.assertIn("Cache miss", driver["label"])
+        self.assertIn("180k", driver["label"])
+
+        out_call = {"ts": now - 30, "model": "gpt-5.4", "in": 2_000, "cr": 100_000, "cw": 0, "out": 20_000, "speed": "fast"}
+        out_split = pricing.cost_split("gpt-5.4", input_tokens=2_000, cache_read=100_000, output_tokens=20_000, speed="fast", catalog=cat)
+        out_driver = local_usage.classify_call_driver(out_call, out_split, catalog=cat)
+        self.assertEqual(out_driver["kind"], "output")
+        self.assertIn("2×", out_driver["label"])

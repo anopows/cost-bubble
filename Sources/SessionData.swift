@@ -51,6 +51,7 @@ struct Usage: Decodable {
     var cachedCost: Double? = nil
     var outputCost: Double? = nil
     var subagentCost: Double? = nil
+    var cacheMissOverhead: Double? = nil
 
     var displayCost: String {
         formattedCost(cost, pending: false)
@@ -83,11 +84,14 @@ struct Usage: Decodable {
         let estimated = known.isEmpty || (partial && sum == 0) ? nil : sum
         let childSpend = children.compactMap(\.cost).reduce(0, +)
         let mergedSub = (subagentCost ?? 0) + childSpend
+        let overheads = ([self] + children).compactMap(\.cacheMissOverhead)
+        let mergedOverhead = overheads.isEmpty ? nil : overheads.reduce(0, +)
         return Usage(cost: estimated, ended: ended, calls: total(\.calls), inputTokens: total(\.inputTokens),
                      outputTokens: total(\.outputTokens), cacheReadTokens: total(\.cacheReadTokens),
                      cacheWriteTokens: total(\.cacheWriteTokens), partialCost: partial,
                      uncachedCost: uncachedCost, cachedCost: cachedCost, outputCost: outputCost,
-                     subagentCost: mergedSub > 0 ? mergedSub : nil)
+                     subagentCost: mergedSub > 0 ? mergedSub : nil,
+                     cacheMissOverhead: mergedOverhead)
     }
 }
 
@@ -95,6 +99,10 @@ struct TokenDetail: Decodable {
     let context: Int?
     let model: String?
     let contextWindow: Int?
+    var cachedInput: Int? = nil
+    var freshInput: Int? = nil
+    var tierThreshold: Int? = nil
+    var tierMultiplier: Double? = nil
 
     var fraction: Double? {
         guard let context, context >= 0, let contextWindow, contextWindow > 0 else { return nil }
@@ -148,6 +156,14 @@ func formattedCost(_ value: Double?, pending: Bool) -> String {
     guard let value else { return pending ? "…" : "—" }
     if value == 0 { return "$0.00" }
     return value < 0.01 ? "<$0.01" : String(format: "$%.2f", value)
+}
+
+func formattedCompactTokens(_ count: Int) -> String {
+    let n = max(0, count)
+    if n >= 1_000_000 { return String(format: "%.1fM", Double(n) / 1_000_000.0) }
+    if n >= 10_000 { return "\(Int((Double(n) / 1000.0).rounded()))k" }
+    if n >= 1_000 { return String(format: "%.1fk", Double(n) / 1000.0) }
+    return "\(n)"
 }
 
 func pythonExecutable() -> URL {

@@ -186,14 +186,75 @@ precondition(hud.rawDailyTotal["claude"]?.display == "$1.25")
 
 let todayPanel = CostBreakdown.estimate(
     amount: "$1.25", lifetime: "$5.00", stats: valid, model: "Example",
-    spend: try decode(#"{"unit":"turns","last":0.1,"peak":0.5,"average":0.2,"turns":[0.1,0.5,0.1],"recent":[[999,2.0]]}"#),
-    helpers: combined, contextTokens: 160_000, subagentsClickable: true, now: clock
+    spend: try decode(#"{"unit":"turns","last":0.1,"peak":0.5,"average":0.2,"turns":[0.1,0.5,0.1],"recent":[[999,2.0]],"buckets":[[700,0.4,0.1,0.2,0.0],[1000,0.2,0.05,0.1,0.1]],"drivers":[{"ts":999,"cost":0.84,"kind":"uncached","label":"Cache miss · 195k fresh"}]}"#),
+    helpers: combined, contextTokens: 160_000, subagentsClickable: true, now: clock, pinned: true
 )
 precondition(todayPanel.title == "Today’s estimate" && todayPanel.windows.map(\.label) == ["Last 5 min", "Last hour", "Lifetime"])
 precondition(todayPanel.windows.first?.value == "$2.00" && todayPanel.burnHot == true)
 precondition(todayPanel.cacheWarning == true && todayPanel.cacheHitPercent == 31)
 precondition(todayPanel.costSplit?.uncached == 0.90 && todayPanel.costSplit?.cached == 0.15)
-precondition(todayPanel.turns == [0.1, 0.5, 0.1])
+precondition(todayPanel.buckets.count == 12 && todayPanel.drivers.count == 1 && todayPanel.pinned == true)
+// Stale buckets older than 1 hour must age out cleanly.
+let stalePanel = CostBreakdown.estimate(
+    amount: "$0.00", lifetime: "$5.00", stats: valid, model: "Example",
+    spend: try decode(#"{"unit":"turns","last":0.1,"peak":0.5,"average":0.2,"buckets":[[700,0.4,0.1,0.2,0.0]]}"#),
+    helpers: [], contextTokens: 160_000, subagentsClickable: false, now: clock + 5000, pinned: false
+)
+precondition(stalePanel.buckets.isEmpty)
 precondition(todayPanel.rates.map(\.value) == ["$0.10", "$0.20", "$0.50"])
 precondition(todayPanel.unit == "Cost per turn")
-print("All CostBreakdown and anomaly tests passed.")
+
+// 8. Simplified 2a Token Popup + Pinned Dismiss Button hit-test
+let tokDetail = TokenDetail(context: 342_000, model: "gemini-4-neon", contextWindow: 1_000_000,
+                            cachedInput: 267_000, freshInput: 75_000, tierThreshold: 200_000, tierMultiplier: 2.0)
+let tokContent = CostBreakdown.tokens(tokDetail, pinned: true)
+precondition(tokContent.tokenSummary?.tokens == 342_000 && tokContent.tokenSummary?.tierThreshold == 200_000)
+let tokHeight = hud.breakdown.show(tokContent, width: 336, zoom: 1)
+precondition(tokHeight > 120 && tokHeight < 220)
+let pinBtns = hud.breakdown.subviews.compactMap { $0 as? DismissPinButton }
+precondition(pinBtns.count == 1)
+hud.detailPanel.setFrame(NSRect(x: 0, y: 0, width: 336, height: tokHeight), display: false)
+hud.detailScroll.frame = hud.detailSurface.bounds
+let pinPt = pinBtns[0].convert(NSPoint(x: pinBtns[0].bounds.midX, y: pinBtns[0].bounds.midY), to: nil)
+precondition(hud.detailSurface.hitTest(pinPt) === pinBtns[0])
+var dismissed = false
+pinBtns[0].onClick = { dismissed = true }
+precondition(pinBtns[0].accessibilityPerformPress() == true && dismissed == true)
+
+// 9. Antigravity New Chat (idleSurface): shows active sessions or 1 faint fallback row
+let idleAgy = RecentChat(id: "agy-idle", title: "Earlier AGY chat", updated: now - 7200)
+let hotAgy = RecentChat(id: "agy-hot", title: "Running AGY chat", updated: now - 5)
+hud.active = "antigravity/new"
+hud.scope = nil
+hud.idleSurface = true
+hud.recentChats = [idleAgy]
+hud.applyReports("antigravity", lifetime: [:], today: [:], overview: [:])
+hud.pinned = false
+hud.lockedDetail = nil
+hud.hoveredDetail = nil
+hud.hoverActive = false
+hud.suppressHover = true
+hud.panel.orderFrontRegardless()
+hud.updateHover()
+// With nothing burning, still keeps 1 faint fallback row visible (opacity 0.30) and no arrow.
+precondition(hud.rowChats.map(\.id) == ["agy-idle"])
+precondition(abs(hud.lines[0].alphaValue - 0.30) < 0.01)
+precondition(hud.lines[0].arrow.isHidden == true)
+
+// With a burning background session, shows that session instead of idle fallback.
+hud.recentChats = [idleAgy, hotAgy]
+hud.applyReports("antigravity", lifetime: [:], today: [:], overview: [
+    hotAgy.id: try decode("{\"recent\":[[\(now - 10),0.60]]}")
+])
+hud.updateHover()
+precondition(hud.rowChats.map(\.id) == ["agy-hot"])
+precondition(hud.lines[0].alphaValue > 0.35 && hud.lines[0].arrow.isHidden == true)
+
+// Dismissing locked detail clears state and monitor cleanly.
+hud.lockedDetail = RowTarget(part: .price, revision: hud.revision, chat: hotAgy)
+hud.updateHover()
+hud.dismissLockedDetail()
+precondition(hud.lockedDetail == nil && hud.outsideClickMonitor == nil)
+hud.detailPanel.orderOut(nil)
+hud.panel.orderOut(nil)
+print("All CostBreakdown, Token Popup, AGY New Chat, and Lock/Unlock tests passed.")

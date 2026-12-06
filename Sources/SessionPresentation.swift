@@ -18,12 +18,21 @@ struct SessionHelper: Decodable {
     var model: String? = nil
 }
 
+struct CostDriver: Decodable, Equatable {
+    let ts: Double?
+    let cost: Double
+    let kind: String
+    let label: String
+}
+
 struct SpendDetail: Decodable {
     let average: Double?, peak: Double?, last: Double?
     let unit: String?
     let recent: [[Double]]?
     let helpers: [SessionHelper]?
     let turns: [Double]?
+    var buckets: [[Double]]? = nil
+    var drivers: [CostDriver]? = nil
 
     func recentCost(seconds: Double, now: Double) -> Double {
         (recent ?? []).reduce(0) { sum, event in
@@ -94,8 +103,9 @@ enum SessionPresentation {
         tokenTone(tokens: tokens).color
     }
 
-    static func rowOpacity(current: Bool, expanded: Bool, decayScore: Double) -> CGFloat {
+    static func rowOpacity(current: Bool, expanded: Bool, decayScore: Double, fallbackIdle: Bool = false) -> CGFloat {
         if current { return 1.0 }
+        if fallbackIdle && !expanded { return 0.30 }
         if expanded {
             let norm = min(1.0, max(0.0, decayScore / 1.4))
             return CGFloat(0.58 + norm * 0.34)

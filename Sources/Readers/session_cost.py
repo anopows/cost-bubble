@@ -157,11 +157,15 @@ def claude_detail(session):
             msg = event.get("message") or {}
             if msg.get("model") == "<synthetic>":
                 continue
-            tokens = token_sum(msg.get("usage") or {}, "input_tokens", "cache_read_input_tokens",
+            usage = msg.get("usage") or {}
+            tokens = token_sum(usage, "input_tokens", "cache_read_input_tokens",
                                "cache_creation_input_tokens")
             if tokens is not None and tokens > 0:
-                result.update(context=tokens, model=msg.get("model"))
-                window = (msg.get("usage") or {}).get("context_window_size")
+                cached = usage.get("cache_read_input_tokens", 0)
+                cached = cached if type(cached) is int and cached >= 0 else 0
+                result.update(context=tokens, cachedInput=min(cached, tokens),
+                              freshInput=max(0, tokens - cached), model=msg.get("model"))
+                window = usage.get("context_window_size")
                 if type(window) is int and window > 0:
                     result["contextWindow"] = window
                 break
@@ -245,24 +249,35 @@ def main():
         return session_spend(provider, session) if provider in ("claude", "antigravity") and valid_id(session) else {}
     if sys.argv[1:2] in (["--details"], ["--detail"]) and len(sys.argv) >= 4:
         provider = sys.argv[2]
+        cat = pricing.load_catalog(pricing.default_cache_path(HOME))
         results = {}
         for session in dict.fromkeys(sys.argv[3:]):
             if not valid_id(session):
                 continue
             try:
                 if provider == "codex":
-                    results[session] = codex_sessions.detail(codex_sessions.codex_home(), session)
+                    item = codex_sessions.detail(codex_sessions.codex_home(), session)
                 elif provider == "claude":
-                    results[session] = claude_detail(session)
+                    item = claude_detail(session)
                 elif provider == "antigravity":
-                    results[session] = agy_detail(session)
+                    item = agy_detail(session)
+                else:
+                    continue
+                if item and item.get("model"):
+                    tier = pricing.model_tier_info(item["model"], catalog=cat)
+                    if tier:
+                        item["tierThreshold"] = tier["threshold"]
+                        if tier.get("multiplier"):
+                            item["tierMultiplier"] = tier["multiplier"]
+                results[session] = item
             except (OSError, ValueError, sqlite3.Error):
                 continue
         return results if sys.argv[1] == "--details" else results.get(sys.argv[3], {})
     if sys.argv[1:2] == ["--list"] and len(sys.argv) >= 4:
         provider, route = sys.argv[2:4]
         extra_ids = {key for key in sys.argv[4:] if valid_id(key)}
-        return recent_sessions(provider, route, extra_ids=extra_ids) if (provider == "codex" and route == "current") or valid_id(route) else []
+        allowed = (provider == "codex" and route == "current") or (provider == "antigravity" and route == "new") or valid_id(route)
+        return recent_sessions(provider, route, extra_ids=extra_ids) if allowed else []
     provider, route = sys.argv[1:3]
     if provider == "codex":
         home = codex_sessions.codex_home()

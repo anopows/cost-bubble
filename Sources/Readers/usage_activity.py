@@ -198,9 +198,12 @@ def overview(provider, home, now=None, metadata_only=False, catalog=None):
     cat = catalog if catalog is not None else pricing.load_catalog(pricing.default_cache_path(home))
     calls_by_session = local_usage.provider_calls(provider, home)
     events = defaultdict(list)
+    own_splits = defaultdict(list)
+    own_drivers = defaultdict(list)
     counts = defaultdict(int)
     priced_counts = defaultdict(int)
     priced_totals = defaultdict(float)
+    latest_ts = {}
     models = {}
     for session, calls in calls_by_session.items():
         for call in calls:
@@ -209,7 +212,7 @@ def overview(provider, home, now=None, metadata_only=False, catalog=None):
             counts[session] += 1
             if call.get("model"):
                 models[session] = str(call["model"]).rsplit("/", 1)[-1][:28]
-            cost_usd = pricing.cost(
+            split = pricing.cost_split(
                 call.get("model"),
                 input_tokens=call.get("in", 0),
                 output_tokens=call.get("out", 0),
@@ -219,30 +222,66 @@ def overview(provider, home, now=None, metadata_only=False, catalog=None):
                 speed=call.get("speed", "standard"),
                 catalog=cat,
             )
-            if amount(cost_usd):
+            if split is not None and amount(split[0]):
+                cost_usd, unc_c, cac_c, out_c = split
                 priced_counts[session] += 1
                 priced_totals[session] += cost_usd
+                own_drivers[session].append(local_usage.classify_call_driver(call, split, catalog=cat))
                 stamp = call.get("ts")
                 if stamp is not None:
                     events[session].append((stamp, cost_usd))
+                    own_splits[session].append((stamp, unc_c, cac_c, out_c, 0.0))
+                    latest_ts[session] = stamp if session not in latest_ts else max(latest_ts[session], stamp)
 
     now = time.time() if now is None else now
+    day_start = local_usage._today_start(now)
     result = {}
     for session in groups.keys() | events.keys():
         children = descendants(groups, session)
         own = events.get(session, [])
         combined = list(own)
+        combined_splits = list(own_splits.get(session, []))
+        lifetime_drivers = list(own_drivers.get(session, []))
+        today_drivers = [d for d in lifetime_drivers if d.get("ts") is not None and d["ts"] >= day_start]
         for child in children:
             detail = events.get(child["id"], [])
             combined.extend(detail)
+            child_today_cost = 0.0
+            child_today_ts = None
+            for ts, cost_usd in detail:
+                combined_splits.append((ts, 0.0, 0.0, 0.0, cost_usd))
+                if ts >= day_start:
+                    child_today_cost += cost_usd
+                    child_today_ts = ts if child_today_ts is None else max(child_today_ts, ts)
             if not child.get("reviewer") and not child.get("model") and models.get(child["id"]):
                 child["model"] = models[child["id"]]
             if counts.get(child["id"]):
                 child["calls"] = counts[child["id"]]
                 if priced_counts.get(child["id"]):
                     child["cost"] = priced_totals[child["id"]]
+                    if not child.get("reviewer") and child["cost"] > 0:
+                        lbl = f"Subagent · {child.get('role') or 'helper'}"
+                        lifetime_drivers.append({
+                            "ts": latest_ts.get(child["id"]),
+                            "cost": round(child["cost"], 5),
+                            "kind": "subagent",
+                            "label": lbl,
+                        })
+                        if child_today_cost > 0 and child_today_ts is not None:
+                            today_drivers.append({
+                                "ts": child_today_ts,
+                                "cost": round(child_today_cost, 5),
+                                "kind": "subagent",
+                                "label": lbl,
+                            })
         record = rollup(combined, now) if combined else {}
         record["helpers"] = children
+        buckets = local_usage.build_hourly_buckets(combined_splits, now)
+        if buckets:
+            record["buckets"] = buckets
+        drivers = local_usage.select_top_drivers(today_drivers, now, lifetime_fallback=lifetime_drivers)
+        if drivers:
+            record["drivers"] = drivers
         if own:
             ordered_own = sorted(own)
             costs = [cost for _, cost in ordered_own]

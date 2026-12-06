@@ -259,6 +259,67 @@ def cost_split(
     return uncached_cost + cached_cost + output_cost, uncached_cost, cached_cost, output_cost
 
 
+def model_tier_info(model, catalog=None):
+    """Return {'threshold': int, 'multiplier': float|None} when model has a long-context pricing tier."""
+    entry = lookup(model, catalog)
+    if not isinstance(entry, dict):
+        return None
+    tier = entry.get("tier")
+    if not (isinstance(tier, list) and len(tier) >= 2 and tier[0]):
+        return None
+    in_rate = float(entry.get("in") or 0.0)
+    tier_in = tier[1]
+    multiplier = round(float(tier_in) / in_rate, 2) if (in_rate > 0 and tier_in is not None and float(tier_in) > in_rate) else None
+    return {"threshold": int(tier[0]), "multiplier": multiplier}
+
+
+def cache_miss_overhead(
+    model,
+    input_tokens=0,
+    cache_read=0,
+    cache_write=0,
+    cache_write_1h=0,
+    speed="standard",
+    catalog=None,
+):
+    """Estimate extra USD spent on uncached/cache-write tokens vs. if they had been cache reads."""
+    entry = lookup(model, catalog)
+    if entry is None or entry.get("cr") is None:
+        return 0.0
+    inp = max(0, int(input_tokens or 0))
+    cr = max(0, int(cache_read or 0))
+    cw_1h = max(0, int(cache_write_1h or 0))
+    cw_total = max(max(0, int(cache_write or 0)), cw_1h)
+    cw_5m = max(0, cw_total - cw_1h)
+    fresh_tokens = inp + cw_total
+    if fresh_tokens == 0:
+        return 0.0
+
+    in_rate = float(entry.get("in") or 0.0)
+    cr_rate = float(entry["cr"])
+    if entry.get("cw") is not None:
+        cw_rate = float(entry["cw"])
+    elif isinstance(model, str) and ("claude" in model.lower() or "anthropic" in model.lower()):
+        cw_rate = in_rate * 1.25
+    else:
+        cw_rate = in_rate
+
+    prompt_tokens = inp + cr + cw_total
+    tier = entry.get("tier")
+    if isinstance(tier, list) and len(tier) >= 4 and tier[0] and prompt_tokens > tier[0]:
+        if tier[1] is not None:
+            in_rate = float(tier[1])
+        if tier[3] is not None:
+            cr_rate = float(tier[3])
+        if len(tier) >= 5 and tier[4] is not None:
+            cw_rate = float(tier[4])
+
+    multiplier = float(entry.get("fast") or 1.0) if speed == "fast" else 1.0
+    actual_uncached = multiplier * (inp * in_rate + cw_5m * cw_rate + cw_1h * cw_rate * ONE_HOUR_CACHE_MULTIPLIER)
+    cached_equiv = multiplier * (fresh_tokens * cr_rate)
+    return max(0.0, actual_uncached - cached_equiv)
+
+
 def cost(
     model,
     input_tokens=0,

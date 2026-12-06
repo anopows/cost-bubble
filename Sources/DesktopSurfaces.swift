@@ -99,8 +99,12 @@ final class SurfaceReader {
         }
         let path = url.pathComponents
         var route: String?
-        if path.count == 3 && id == agy && url.host == "127.0.0.1" && url.scheme == "https" && path[1] == "c" {
-            route = UUID(uuidString: path[2])?.uuidString.lowercased()
+        if id == agy && url.host == "127.0.0.1" && url.scheme == "https" {
+            if path.count == 3 && path[1] == "c", let uuid = UUID(uuidString: path[2]) {
+                route = uuid.uuidString.lowercased()
+            } else if path.count <= 1 || path == ["/", ""] || (path.count == 2 && ["new", "c"].contains(path[1])) {
+                route = "new"
+            }
         } else if path.count == 3 && id == claude && url.host == "claude.ai" && url.scheme == "https" && ["epitaxy", "code"].contains(path[1]) && path[2].hasPrefix("local_") {
             route = UUID(uuidString: String(path[2].dropFirst(6)))?.uuidString.lowercased()
         }

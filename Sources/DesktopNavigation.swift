@@ -48,6 +48,7 @@ extension Controller {
               panel.isVisible else { return }
         navigationTicket += 1
         let ticket = navigationTicket
+        if target.chat.id == "__idle__" { return }
         if target.part != .title {
             let same = lockedDetail?.chat.id == target.chat.id && lockedDetail?.part == target.part
             lockedDetail = same ? nil : target
