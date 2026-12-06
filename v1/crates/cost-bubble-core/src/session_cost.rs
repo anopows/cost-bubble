@@ -124,7 +124,7 @@ fn find_claude_records(root: &Path, filename_filter: Option<&str>) -> Vec<PathBu
 
 pub fn claude_record(paths: &AppPaths, route: &str) -> Option<PathBuf> {
     let exact = format!("local_{}.json", route);
-    let mut files = find_claude_records(&paths.claude_desktop_sessions_dir(), Some(&exact));
+    let mut files = paths.claude_session_roots().flat_map(|root| find_claude_records(&root, Some(&exact))).collect::<Vec<_>>();
     if files.len() != 1 {
         None
     } else {
@@ -231,7 +231,7 @@ pub fn recent_sessions(
     }
 
     let records = if route == "new" {
-        find_claude_records(&paths.claude_desktop_sessions_dir(), None)
+        paths.claude_session_roots().flat_map(|root| find_claude_records(&root, None)).collect::<Vec<_>>()
     } else {
         let Some(current) = claude_record(paths, route) else {
             return Vec::new();
@@ -534,7 +534,7 @@ pub fn token_details(
 pub fn resolve_identity(paths: &AppPaths, provider: &str, route: &str) -> Option<SessionIdentity> {
     if provider == "codex" {
         let selected = if route == "current" {
-            codex_sessions::selected_id(&paths.codex_home, &paths.codex_logs_dir)?
+            codex_sessions::selected_from_logs(&paths.codex_home, paths.codex_log_roots())?
         } else {
             route.to_string()
         };

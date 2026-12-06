@@ -9,6 +9,8 @@ pub struct AppPaths {
     pub cache_dir: PathBuf,
     pub codex_home: PathBuf,
     pub codex_logs_dir: PathBuf,
+    extra_codex_logs: Vec<PathBuf>,
+    claude_package_stores: Vec<PathBuf>,
     pub claude_config_dir: PathBuf,
 }
 
@@ -26,12 +28,20 @@ impl AppPaths {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".claude"));
+        #[cfg(windows)]
+        let (extra_codex_logs, claude_package_stores) = dirs::data_local_dir()
+            .map(|local| windows_stores(&local, &support_dir, &codex_logs_dir))
+            .unwrap_or_default();
+        #[cfg(not(windows))]
+        let (extra_codex_logs, claude_package_stores) = (vec![], vec![]);
         Self {
             home,
             support_dir,
             cache_dir,
             codex_home,
             codex_logs_dir,
+            extra_codex_logs,
+            claude_package_stores,
             claude_config_dir,
         }
     }
@@ -53,6 +63,8 @@ impl AppPaths {
             cache_dir,
             codex_home,
             codex_logs_dir,
+            extra_codex_logs: vec![],
+            claude_package_stores: vec![],
             claude_config_dir,
         }
     }
@@ -149,6 +161,16 @@ impl AppPaths {
         self.support_dir.join("Claude").join("claude-code-sessions")
     }
 
+    pub(crate) fn codex_log_roots(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(self.codex_logs_dir.as_path())
+            .chain(self.extra_codex_logs.iter().map(PathBuf::as_path))
+    }
+
+    pub(crate) fn claude_session_roots(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        std::iter::once(self.claude_desktop_sessions_dir())
+            .chain(self.claude_package_stores.iter().cloned())
+    }
+
     pub fn antigravity_root_dir(&self) -> PathBuf {
         self.home.join(".gemini").join("antigravity")
     }
@@ -170,5 +192,80 @@ impl AppPaths {
             .into_iter()
             .map(|app| base.join(app).join("conversations"))
             .collect()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn windows_stores(
+    local: &Path,
+    roaming: &Path,
+    primary_log: &Path,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let codex = local.join("Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache");
+    let logs = [
+        local.join("Codex/logs"),
+        roaming.join("Codex/logs"),
+        codex.join("Local/Codex/logs"),
+        codex.join("Roaming/Codex/logs"),
+    ]
+    .into_iter()
+    .filter(|p| p != primary_log)
+    .collect();
+    let mut stores = Vec::new();
+    // Current direct-download Claude Desktop migrates its data out of the MSIX cache.
+    let moved = local.join("Claude-Data/claude_pzs8sxrjxfjjc");
+    if moved.is_dir() {
+        stores.push(moved.join("claude-code-sessions"));
+    } else {
+        stores.push(
+            local.join(
+                "Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude/claude-code-sessions",
+            ),
+        );
+    }
+    if let Ok(packages) = std::fs::read_dir(local.join("Packages")) {
+        for package in packages.flatten() {
+            if package
+                .file_name()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .starts_with("anthropicpbc.claude_")
+            {
+                stores.push(
+                    package
+                        .path()
+                        .join("LocalCache/Roaming/Claude/claude-code-sessions"),
+                );
+            }
+        }
+    }
+    (logs, stores)
+}
+
+#[cfg(test)]
+mod windows_layout_tests {
+    use super::*;
+
+    #[test]
+    fn migrated_claude_store_supersedes_old_package_and_keeps_store_edition() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path();
+        let moved = local.join("Claude-Data/claude_pzs8sxrjxfjjc");
+        let store = local.join("Packages/AnthropicPBC.Claude_example");
+        std::fs::create_dir_all(&moved).unwrap();
+        std::fs::create_dir_all(&store).unwrap();
+        let primary = local.join("Codex/logs");
+        let (logs, stores) = windows_stores(local, &local.join("Roaming"), &primary);
+        assert!(!logs.contains(&primary));
+        assert!(logs.contains(
+            &local.join("Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local/Codex/logs")
+        ));
+        assert_eq!(
+            stores,
+            [
+                moved.join("claude-code-sessions"),
+                store.join("LocalCache/Roaming/Claude/claude-code-sessions")
+            ]
+        );
     }
 }

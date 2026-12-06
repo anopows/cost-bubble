@@ -46,6 +46,10 @@ fn rfind_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 pub fn selected_id(codex_home: &Path, logs_dir: &Path) -> Option<String> {
+    selected_from_logs(codex_home, std::iter::once(logs_dir))
+}
+
+pub(crate) fn selected_from_logs<'a>(codex_home: &Path, roots: impl Iterator<Item = &'a Path>) -> Option<String> {
     let marker = b"IAB_LIFECYCLE received browser sidebar owner sync ";
     let mut days: BTreeSet<NaiveDate> = BTreeSet::new();
     let local_today = Local::now().date_naive();
@@ -57,7 +61,7 @@ pub fn selected_id(codex_home: &Path, logs_dir: &Path) -> Option<String> {
     }
 
     let mut files: Vec<(f64, PathBuf)> = Vec::new();
-    for day in days {
+    for (logs_dir, day) in roots.flat_map(|root| days.iter().map(move |day| (root, day))) {
         let dir = logs_dir
             .join(day.format("%Y").to_string())
             .join(day.format("%m").to_string())

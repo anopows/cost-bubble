@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.ref == 'refs/heads/windows-hud' && '["windows-latest"]' || '["macos-15","ubuntu-latest","windows-latest"]') }}
+        os: ${{ fromJSON(github.ref == 'refs/heads/windows-hud' && '["windows-latest","windows-11-arm"]' || '["macos-15","ubuntu-latest","windows-latest","windows-11-arm"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -103,6 +103,6 @@ jobs:
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cost-bubble-windows-x64
+          name: cost-bubble-windows-${{ runner.arch }}
           path: v1/target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error

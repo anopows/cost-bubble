@@ -7,12 +7,19 @@ $prefs = Join-Path $roaming 'io.github.anopows.cost-bubble'
 $sessions = Join-Path $roaming 'Claude/claude-code-sessions'
 if ((Test-Path $prefs) -or (Test-Path $sessions)) { throw 'This fixture requires a fresh Windows test account.' }
 $tmp = New-Item -Type Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("cb-smoke-"+[guid]::NewGuid()))
+$env:CLAUDE_CONFIG_DIR = Join-Path $tmp 'claude-config'
+$project = New-Item -Type Directory -Force "$env:CLAUDE_CONFIG_DIR/projects/smoke"
+$secondRoute = $null
 $records = New-Item -Type Directory -Force (Join-Path $sessions 'test/workspace')
 $null = New-Item -Type Directory $prefs
 @{show_all_chats=$true} | ConvertTo-Json | Set-Content "$prefs/prefs.json" -Encoding utf8NoBOM
 foreach ($title in 'Windows smoke chat','Second Windows chat') {
     $id = 'local_'+[guid]::NewGuid()
-    @{sessionId=$id;cliSessionId=[guid]::NewGuid().ToString();title=$title;lastActivityAt=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()} |
+    $cliId = [guid]::NewGuid().ToString()
+    if ($title -eq 'Second Windows chat') { $secondRoute = $id }
+    @{type='assistant';requestId=[guid]::NewGuid().ToString();timestamp=[DateTimeOffset]::UtcNow.ToString('o');message=@{model='claude-sonnet-4-5';usage=@{input_tokens=10000;output_tokens=0}}} |
+        ConvertTo-Json -Depth 5 -Compress | Set-Content "$project/$cliId.jsonl" -Encoding utf8NoBOM
+    @{sessionId=$id;cliSessionId=$cliId;title=$title;lastActivityAt=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()} |
         ConvertTo-Json | Set-Content "$records/$id.json" -Encoding utf8NoBOM
 }
 
@@ -21,9 +28,15 @@ using System;
 using System.Drawing;
 using System.Windows.Forms;
 class Fixture {
-    [STAThread] static void Main() {
+    [STAThread] static void Main(string[] args) {
+        if (args.Length == 1) {
+            System.IO.File.WriteAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"opened-uri.txt"),args[0]);
+            return;
+        }
         var f = new Form { Text="Windows smoke chat", ClientSize=new Size(800,540), BackColor=Color.White, StartPosition=FormStartPosition.Manual, Location=new Point(24,24) };
-        f.Controls.Add(new Panel { AccessibleName="Sidebar", AccessibleRole=AccessibleRole.Grouping, Dock=DockStyle.Left, Width=184, BackColor=Color.Gainsboro });
+        var sidebar = new Panel { AccessibleName="Sidebar", AccessibleRole=AccessibleRole.Grouping, Dock=DockStyle.Left, Width=184, BackColor=Color.Gainsboro };
+        sidebar.Controls.Add(new Button { Text="Chats" });
+        f.Controls.Add(sidebar);
         f.Shown += (s,e) => { f.Activate(); };
         Application.Run(f);
     }
@@ -59,6 +72,12 @@ function Bounds($h) { $r=[Desktop+Rect]::new(); $null=[Desktop]::GetWindowRect($
 function Click { [Desktop]::mouse_event(2,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [Desktop]::mouse_event(4,0,0,0,[UIntPtr]::Zero) }
 
 $null=[Desktop]::SetProcessDpiAwarenessContext([IntPtr](-4))
+$protocol = 'HKCU:/Software/Classes/claude'
+if (Test-Path 'Registry::HKEY_CLASSES_ROOT/claude') { throw 'An existing Claude URI registration is present.' }
+$null = New-Item -Force "$protocol/shell/open/command"
+Set-Item "$protocol" -Value 'URL:Smoke Claude Protocol'
+$null = New-ItemProperty $protocol -Name 'URL Protocol' -Value ''
+Set-Item "$protocol/shell/open/command" -Value ('"'+$tmp.FullName+'\Claude.exe" "%1"')
 $hostApp=Start-Process "$tmp/Claude.exe" -PassThru
 try {
     Wait-For 'fixture window' { (Handle 'Windows smoke chat') -ne 0 }
@@ -83,10 +102,16 @@ try {
     if (!(Visible 'Cost Bubble Detail') -or [Desktop]::GetForegroundWindow() -ne $hostWindow) { throw 'Pin or non-activating click failed' }
     Click
     Wait-For 'outside-click dismissal' { !(Visible 'Cost Bubble Detail') }
+    $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+12*$scale)
+    Wait-For 'rows after dismissal' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 60*$scale }
+    $null=[Desktop]::SetCursorPos($r.Left+120*$scale,$r.Top+57*$scale)
+    Click
+    Wait-For 'second chat deep link' { (Test-Path "$tmp/opened-uri.txt") -and ([IO.File]::ReadAllText("$tmp/opened-uri.txt") -eq "claude://claude.ai/epitaxy/$secondRoute") }
     $null=[Desktop]::ShowWindow($hostWindow,6)
     Wait-For 'HUD hidden after minimize' { !(Visible 'Cost Bubble') }
-    Write-Output "PASS Windows desktop at ${scale}x: UIA sidebar, hover, pin, outside click, focus and minimize."
+    Write-Output "PASS Windows desktop at ${scale}x: UIA sidebar, hover, pin, outside click, focus, registered chat link and minimize."
 } finally {
     if ($hud -and !$hud.HasExited) { $hud.Kill(); $hud.WaitForExit() }
+    Remove-Item -LiteralPath $protocol -Recurse
     if (!$hostApp.HasExited) { $hostApp.Kill(); $hostApp.WaitForExit() }
 }

@@ -154,6 +154,7 @@ unsafe fn url_value(el: &IUIAutomationElement) -> Option<String> {
     })
 }
 
+#[allow(non_upper_case_globals)] // UI Automation control type IDs use Win32 spelling.
 unsafe fn inspect(
     a: &IUIAutomation,
     t: &Target,

@@ -17,7 +17,7 @@ Unified Rust + Tauri v2 rewrite of Cost Bubble, eliminating the Python/Node runt
   - `src/platform/` — Thin OS adapter trait (`DesktopPlatform`):
     - `macos.rs` — `AXUIElement`, `NSPanel` non-activating floating HUD + vibrancy, `NSWorkspace`, `CGEvent`, Carbon hotkeys, global click-outside monitor
     - `linux.rs` — X11 window tracking, AT-SPI2 chat and sidebar detection, GTK overlays, and a tray on Wayland
-    - `windows.rs` — *(Task 3)* Win32 + Windows UI Automation (UIA) + `ShellExecuteW`
+    - `windows.rs` — Win32 foreground and monitor geometry, non-activating HUD windows, UI Automation and registered chat links
 - `src/` — Shared Vite + TypeScript UI (`index.html` pill + `detail.html` 1A/2A breakdown popups)
 
 ## Build & Test
@@ -55,3 +55,11 @@ for scale in 1 2; do
 done
 dbus-run-session -- /usr/bin/python3 scripts/linux-wayland-smoke.py target/release/cost-bubble
 ```
+
+### Windows
+
+Build from a Visual Studio developer shell with the Rust MSVC toolchain, Node.js and WebView2 installed. In `v1`, run `npm ci` followed by `npm run tauri -- build --ci --bundles nsis`. The per-user installer is under `target/release/bundle/nsis/`.
+
+The Windows HUD follows the foreground Codex, Claude or Antigravity desktop window. With the pointer over the HUD, Ctrl + plus/minus adjusts zoom and Ctrl + 0 resets it. Windows UI Automation supplies the visible sidebar and document route. Codex can also use the desktop log, and Claude and Antigravity can match a unique recent session title. Chat selection uses registered Codex/Claude links or conversation controls exposed by Antigravity. Light, Dark and Automatic appearance are available in the HUD menu.
+
+The Windows CI smoke test installs the NSIS package and runs `scripts/windows-smoke.ps1` in a fresh desktop account using a synthetic provider window and a temporary URI handler.
