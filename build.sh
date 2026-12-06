@@ -13,3 +13,8 @@ esac
 npm ci
 npm run tauri -- build --ci --bundles app ${args[@]+"${args[@]}"}
 ditto "$bundle/release/bundle/macos/Cost Bubble.app" "$target"
+# The release driver signs the assembled universal bundle with Developer ID.
+if [[ "${2:-}" != --release ]]; then
+    /usr/bin/codesign --force --sign - "$target"
+    /usr/bin/codesign --verify --strict "$target"
+fi
