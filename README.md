@@ -5,7 +5,7 @@
 Cost Bubble sits as a lightweight native floating pill right beside your AI coding app’s sidebar—keeping the open session’s estimated spend, context-window fill, and active background chats visible at a glance without breaking your flow.
 
 <p align="center">
-  <img src="docs/demo.gif" alt="Cost Bubble following a Codex session switch, expanding on hover, inspecting token context and full cost breakdown, then minimizing on hover away" width="840" />
+  <img src="docs/demo.gif" alt="Cost Bubble switches between sample Codex chats, expands to show today’s spend, and reveals the latest input-token count and cost breakdown on hover" width="840" />
 </p>
 
 ## What It Shows
