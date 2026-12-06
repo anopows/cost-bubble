@@ -27,7 +27,7 @@ extension Controller {
     }
 
     func updateIdentity(provider: String, route: String, appID: String) {
-        if provider == "antigravity" && route == "new" {
+        if (provider == "antigravity" || provider == "claude") && route == "new" {
             if !idleSurface || scope != nil {
                 scope = nil
                 idleSurface = true
@@ -62,9 +62,9 @@ extension Controller {
                     return
                 }
                 guard let id = value?.id, let label = value?.title else {
-                    self.nextIdentity = Date().addingTimeInterval(provider == "antigravity" || provider == "codex" ? 0.7 : 0.35)
+                    self.nextIdentity = Date().addingTimeInterval(provider == "claude" ? 3 : 0.7)
                     self.scope = nil
-                    if provider == "antigravity" || provider == "codex" {
+                    if provider == "antigravity" || provider == "codex" || provider == "claude" {
                         // Keep the bubble available on New Chat / unsaved draft screens so background sessions and today's list stay reachable.
                         self.idleSurface = true
                         self.currentTitle = ""

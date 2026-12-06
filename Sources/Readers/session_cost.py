@@ -106,12 +106,16 @@ def recent_sessions(provider, route, limit=12, extra_ids=()):
                 for i, (session, title, stamp) in enumerate(rows) if i < limit or session in extra_ids]
     if provider != "claude":
         return []
-    current = claude_record(route)
-    if not current:
-        return []
+    if route == "new":
+        records = list((SUPPORT / "Claude/claude-code-sessions").glob("*/*/local_*.json"))
+    else:
+        current = claude_record(route)
+        if not current:
+            return []
+        records = list(current.parent.glob("local_*.json"))
     sessions = {}
     duplicates = set()
-    for record in current.parent.glob("local_*.json"):
+    for record in records:
         try:
             data = json.loads(record.read_bytes())
             session = data.get("cliSessionId")
@@ -276,7 +280,7 @@ def main():
     if sys.argv[1:2] == ["--list"] and len(sys.argv) >= 4:
         provider, route = sys.argv[2:4]
         extra_ids = {key for key in sys.argv[4:] if valid_id(key)}
-        allowed = (provider == "codex" and route == "current") or (provider == "antigravity" and route == "new") or valid_id(route)
+        allowed = (provider == "codex" and route == "current") or (provider in ("antigravity", "claude") and route == "new") or valid_id(route)
         return recent_sessions(provider, route, extra_ids=extra_ids) if allowed else []
     provider, route = sys.argv[1:3]
     if provider == "codex":

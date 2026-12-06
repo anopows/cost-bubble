@@ -233,3 +233,16 @@ class VisibleSession(unittest.TestCase):
         self.assertEqual((result["average"], result["peak"], result["last"]), (3.0, 4.0, 2.0))
         self.assertIsNone(hud.cost_event("2026-12-04T12:00:00Z", float("nan")))
         self.assertEqual(hud.spend_stats([], "turns"), {})
+
+    def test_claude_new_session_lists_across_workspaces(self):
+        for folder, sid, title, stamp in [
+            ("org/ws-a", self.route, "Chat A", 10_000),
+            ("org/ws-b", self.child, "Chat B", 20_000),
+        ]:
+            d = self.support / "Claude/claude-code-sessions" / folder
+            d.mkdir(parents=True, exist_ok=True)
+            (d / ("local_" + sid + ".json")).write_text(json.dumps({
+                "sessionId": "local_" + sid, "cliSessionId": sid, "title": title, "lastActivityAt": stamp,
+            }))
+        listed = hud.recent_sessions("claude", "new")
+        self.assertEqual([item["id"] for item in listed], [self.child, self.route])

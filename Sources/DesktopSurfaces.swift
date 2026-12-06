@@ -105,8 +105,12 @@ final class SurfaceReader {
             } else if path.count <= 1 || path == ["/", ""] || (path.count == 2 && ["new", "c"].contains(path[1])) {
                 route = "new"
             }
-        } else if path.count == 3 && id == claude && url.host == "claude.ai" && url.scheme == "https" && ["epitaxy", "code"].contains(path[1]) && path[2].hasPrefix("local_") {
-            route = UUID(uuidString: String(path[2].dropFirst(6)))?.uuidString.lowercased()
+        } else if id == claude && url.host == "claude.ai" && url.scheme == "https" && path.count >= 2 && ["epitaxy", "code"].contains(path[1]) {
+            if path.count == 3 && path[2].hasPrefix("local_"), let uuid = UUID(uuidString: String(path[2].dropFirst(6))) {
+                route = uuid.uuidString.lowercased()
+            } else if path.count == 2 || (path.count == 3 && ["", "new"].contains(path[2])) {
+                route = "new"
+            }
         }
         if id == codex {
             if path.count >= 3, path[1] == "local", let uuid = UUID(uuidString: path[2]) {

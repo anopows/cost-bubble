@@ -767,7 +767,7 @@ final class BreakdownView: NSView {
             divider()
             if !next.buckets.isEmpty {
                 text("Last hour activity", inset, y, inner * 0.54, 12, .semibold, ink)
-                let defaultReadout = "12 × 5m buckets"
+                let defaultReadout = ""
                 let readout = text(defaultReadout, inset + inner * 0.48, y + 0.5, inner * 0.52,
                                    10.5, .medium, quiet, right: true, digits: true)
                 y += 19
