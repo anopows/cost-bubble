@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Test session readers
-        run: /usr/bin/python3 -B -m unittest -v
+        run: PYTHONPATH=Sources/Readers /usr/bin/python3 -B -m unittest discover -s Tests/Readers -v
       - name: Test shared AppKit presentation
         shell: bash
         run: |

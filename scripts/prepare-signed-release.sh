@@ -8,9 +8,9 @@ out=${1:?Usage: scripts/prepare-signed-release.sh /new/absolute/output-directory
 : "${NOTARY_PROFILE:?Set NOTARY_PROFILE to your notarytool keychain profile name}"
 [[ "$out" = /* && ! -e "$out" ]] || { echo "Choose a new absolute output directory." >&2; exit 1; }
 version=$(node -p 'require("./package.json").version')
-[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)" == "$version" ]]
-if [[ -f signed-release.json ]]; then
-    previous_team=$(node -p 'require("./signed-release.json").teamID')
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Sources/Info.plist)" == "$version" ]]
+if [[ -f scripts/signed-release.json ]]; then
+    previous_team=$(node -p 'require("./scripts/signed-release.json").teamID')
     [[ "$previous_team" == "$APPLE_TEAM_ID" ]] || { echo "The Apple Team ID differs from the last signed release." >&2; exit 1; }
 fi
 mkdir -p "$out"

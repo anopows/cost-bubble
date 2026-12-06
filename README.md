@@ -91,7 +91,7 @@ Building from source requires **Apple Command Line Tools** (`xcode-select --inst
 "/absolute/path/Cost Bubble.app/Contents/MacOS/SessionHUD" --check-bundle
 
 # Run session-reader unit tests
-python3 -B -m unittest -v
+PYTHONPATH=Sources/Readers python3 -B -m unittest discover -s Tests/Readers -v
 ```
 
 If a local rebuild stops recognizing chats while Accessibility is enabled, remove and re-add `~/Applications/Cost Bubble.app` in Accessibility Settings, then restart the helper if needed:

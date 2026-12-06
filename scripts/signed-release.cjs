@@ -4,7 +4,7 @@ const path = require('node:path');
 const {version} = require('../package.json');
 
 function release() {
-  const file = path.join(__dirname, '..', 'signed-release.json');
+  const file = path.join(__dirname, 'signed-release.json');
   if (!fs.existsSync(file)) throw new Error('This checkout has no signed release manifest.');
   const data = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (!data || typeof data.teamID !== 'string' || typeof data.sha256 !== 'string' ||
