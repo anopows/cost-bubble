@@ -221,7 +221,25 @@ var dismissed = false
 pinBtns[0].onClick = { dismissed = true }
 precondition(pinBtns[0].accessibilityPerformPress() == true && dismissed == true)
 
-// 9. Antigravity New Chat (idleSurface): shows active sessions or 1 faint fallback row
+// Verify pill labels and driver timestamps never truncate inside their NSTextField frames.
+func verifyNoLabelTruncation(in root: NSView, matching values: [String]) {
+    var stack = [root]
+    var found = Set<String>()
+    while let v = stack.popLast() {
+        if let tf = v as? NSTextField, values.contains(tf.stringValue) {
+            precondition(tf.frame.width >= ceil(tf.intrinsicContentSize.width),
+                         "Truncated label \(tf.stringValue): frame \(tf.frame.width) < intrinsic \(tf.intrinsicContentSize.width)")
+            found.insert(tf.stringValue)
+        }
+        stack.append(contentsOf: v.subviews)
+    }
+    precondition(found == Set(values), "Expected labels \(values), found \(found)")
+}
+verifyNoLabelTruncation(in: hud.breakdown, matching: ["300k+"])
+_ = hud.breakdown.show(todayPanel, width: 336, zoom: 1)
+verifyNoLabelTruncation(in: hud.breakdown, matching: ["31% cache · cold input"])
+
+// 9. Antigravity & Codex New Chat (idleSurface): shows active sessions or 1 faint fallback row
 let idleAgy = RecentChat(id: "agy-idle", title: "Earlier AGY chat", updated: now - 7200)
 let hotAgy = RecentChat(id: "agy-hot", title: "Running AGY chat", updated: now - 5)
 hud.active = "antigravity/new"

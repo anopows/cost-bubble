@@ -430,11 +430,13 @@ final class BreakdownView: NSView {
             strip(inset, y, inner, 1, NSColor(white: 1, alpha: 0.12))
             y += bottomGap
         }
+        @discardableResult
         func pill(_ title: String, dotColor: NSColor, textColor: NSColor, bgColor: NSColor,
-                  rightEdge: CGFloat, top: CGFloat, maxWidth: CGFloat) {
+                  rightEdge: CGFloat, top: CGFloat, maxWidth: CGFloat) -> CGFloat {
             let font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
             let measured = ceil((title as NSString).size(withAttributes: [.font: font]).width)
-            let pw = min(maxWidth, measured + 20)
+            // Account for NSTextField's ~4pt internal horizontal cell inset plus dot & pill padding.
+            let pw = min(maxWidth, 14 + measured + 14)
             let ph: CGFloat = 18
             let box = FlippedView(frame: NSRect(x: (rightEdge - pw) * z, y: top * z, width: pw * z, height: ph * z))
             box.wantsLayer = true
@@ -442,8 +444,9 @@ final class BreakdownView: NSView {
             box.layer?.cornerRadius = (ph / 2) * z
             box.setAccessibilityElement(false)
             addSubview(box)
-            strip(6.5, (ph - 5) / 2, 5, 5, dotColor, radius: 2.5, in: box)
-            text(title, 14, 1.5, pw - 19, 10.5, .semibold, textColor, digits: true, in: box)
+            strip(7, (ph - 5) / 2, 5, 5, dotColor, radius: 2.5, in: box)
+            text(title, 14, 1.5, pw - 16, 10.5, .semibold, textColor, digits: true, in: box)
+            return pw
         }
         func grid(_ metrics: [BreakdownMetric], colors: [NSColor] = []) {
             guard !metrics.isEmpty else { return }
@@ -476,18 +479,19 @@ final class BreakdownView: NSView {
         // ==================== SIMPLIFIED 2A TOKEN POPUP ====================
         if let tok = next.tokenSummary {
             let headerLeft = tok.model.map { "Context · \($0)" } ?? "Context window"
-            text(headerLeft, inset, y + 1, inner * 0.68, 11.5, .medium, quiet, label: "Latest model")
+            var badgeW: CGFloat = 0
             if let tone = tok.tone, let badge = tok.badge {
-                pill(badge, dotColor: tone.color, textColor: tone.color,
-                     bgColor: tone.color.withAlphaComponent(0.16),
-                     rightEdge: inset + inner, top: y - 1, maxWidth: inner * 0.34)
+                badgeW = pill(badge, dotColor: tone.color, textColor: tone.color,
+                              bgColor: tone.color.withAlphaComponent(0.16),
+                              rightEdge: inset + inner, top: y - 1, maxWidth: inner * 0.45)
             }
+            text(headerLeft, inset, y + 1, inner - (badgeW > 0 ? badgeW + 8 : 0), 11.5, .medium, quiet, label: "Latest model")
             y += 22
 
             // Crisp white token total + muted max window + right-aligned %
             let totalStr = tok.tokens?.formatted() ?? "—"
             let totalFont = NSFont.monospacedDigitSystemFont(ofSize: 21, weight: .bold)
-            let totalW = min(inner * 0.56, ceil((totalStr as NSString).size(withAttributes: [.font: totalFont]).width) + 4)
+            let totalW = min(inner * 0.56, ceil((totalStr as NSString).size(withAttributes: [.font: totalFont]).width) + 8)
             text(totalStr, inset, y, totalW, 21, .bold, ink, digits: true, label: "Latest request input tokens")
 
             if let win = tok.contextWindow, win > 0 {
@@ -646,29 +650,31 @@ final class BreakdownView: NSView {
             addSubview(card)
 
             let padX: CGFloat = 9
-            let colW = (inner - padX * 2) / 3
+            let usable = inner - padX * 2
             let w5 = next.windows.first { $0.label == "Last 5 min" }?.value
             let w1h = next.windows.first { $0.label == "Last hour" }?.value
             let avgVal = next.rates.first { $0.label == "Average" }?.value
             let peakVal = next.rates.first { $0.label == "Peak" }?.value
             let unitSuffix = next.unit == "Cost per turn" ? "/turn" : "/req"
 
-            let items: [(String, String, NSColor)]
+            let items: [(String, String, NSColor, CGFloat)]
             if let w5, let w1h {
                 let thirdLabel = (avgVal != nil && peakVal != nil) ? "Avg · Peak \(unitSuffix)" : "Lifetime"
                 let thirdVal = (avgVal != nil && peakVal != nil) ? "\(avgVal!) · \(peakVal!)" : (next.lifetime ?? "—")
                 items = [
-                    ("5 min", w5, next.burnHot ? orange : ink),
-                    ("1 hour", w1h, ink),
-                    (thirdLabel, thirdVal, ink),
+                    ("5 min", w5, next.burnHot ? orange : ink, usable * 0.27),
+                    ("1 hour", w1h, ink, usable * 0.27),
+                    (thirdLabel, thirdVal, ink, usable * 0.46),
                 ]
             } else {
-                items = next.windows.prefix(3).map { ($0.label, $0.value, ink) }
+                let colW = usable / CGFloat(max(1, min(3, next.windows.count)))
+                items = next.windows.prefix(3).map { ($0.label, $0.value, ink, colW) }
             }
-            for (idx, item) in items.enumerated() {
-                let cx = padX + CGFloat(idx) * colW
-                text(item.0, cx, 5, colW - 4, 10, .medium, dim, caption: true, in: card)
-                text(item.1, cx, 19, colW - 2, 12, .semibold, item.2, digits: true, label: item.0, in: card)
+            var cx = padX
+            for item in items {
+                text(item.0, cx, 5, item.3 - 2, 10, .medium, dim, caption: true, in: card)
+                text(item.1, cx, 19, item.3, 12, .semibold, item.2, digits: true, label: item.0, in: card)
+                cx += item.3
             }
             y += stripH + 4
         }
@@ -677,19 +683,20 @@ final class BreakdownView: NSView {
         if let split = next.costSplit, split.total > 0 {
             divider()
             let uncachedDominant = (split.uncached / split.total) >= 0.35
-            text("Spend mix", inset, y + 1, inner * 0.36, 12, .semibold, ink)
+            var cachePillW: CGFloat = 0
             if let pct = next.cacheHitPercent {
                 if next.cacheWarning {
                     let pillText = uncachedDominant && inner >= 290 ? "\(pct)% cache · cold input" : "\(pct)% cache"
-                    pill(pillText, dotColor: orange, textColor: softAmber,
-                         bgColor: orange.withAlphaComponent(0.16),
-                         rightEdge: inset + inner, top: y - 1, maxWidth: inner * 0.64)
+                    cachePillW = pill(pillText, dotColor: orange, textColor: softAmber,
+                                      bgColor: orange.withAlphaComponent(0.16),
+                                      rightEdge: inset + inner, top: y - 1, maxWidth: inner - 74)
                 } else {
-                    pill("\(pct)% cache", dotColor: emerald, textColor: emerald,
-                         bgColor: emerald.withAlphaComponent(0.14),
-                         rightEdge: inset + inner, top: y - 1, maxWidth: inner * 0.48)
+                    cachePillW = pill("\(pct)% cache", dotColor: emerald, textColor: emerald,
+                                      bgColor: emerald.withAlphaComponent(0.14),
+                                      rightEdge: inset + inner, top: y - 1, maxWidth: inner - 74)
                 }
             }
+            text("Spend mix", inset, y + 1, inner - (cachePillW > 0 ? cachePillW + 8 : 0), 12, .semibold, ink)
             y += 22
 
             // 4-segment bar
@@ -837,12 +844,12 @@ final class BreakdownView: NSView {
                     default: dotColor = cyan
                     }
                     let costStr = formattedCost(driver.cost, pending: false)
-                    let costW = ceil((costStr as NSString).size(withAttributes: [.font: costFont]).width) + 4
+                    let costW = ceil((costStr as NSString).size(withAttributes: [.font: costFont]).width) + 8
                     strip(inset, y + 5.5, 5, 5, dotColor, radius: 2.5)
                     var xCursor = inset + 9
                     if let clock = formattedClockTime(driver.ts) {
-                        text(clock, xCursor, y, 34, 10.5, .medium, dim, digits: true, caption: true)
-                        xCursor += 36
+                        text(clock, xCursor, y, 42, 10.5, .medium, dim, digits: true, caption: true)
+                        xCursor += 44
                     }
                     let labelW = max(40, (inset + inner - costW - 6) - xCursor)
                     text(driver.label, xCursor, y, labelW, 11, .medium, ink.withAlphaComponent(0.92), caption: true)
@@ -879,8 +886,8 @@ final class BreakdownView: NSView {
                 strip(4, 8.5, 5, 5, purple, radius: 2.5, in: rowView)
                 let titleStr = sub.model.map { "\(sub.role) · \($0)" } ?? sub.role
                 let chevronW: CGFloat = sub.clickable ? 11 : 0
-                let measuredDetail = ceil((sub.detail as NSString).size(withAttributes: [.font: detailFont]).width) + 4
-                let detailW = min(inner * 0.48, max(54, measuredDetail))
+                let measuredDetail = ceil((sub.detail as NSString).size(withAttributes: [.font: detailFont]).width) + 10
+                let detailW = min(inner * 0.50, max(56, measuredDetail))
                 let rightLimit = 4 + inner
                 let detailX = rightLimit - chevronW - detailW
                 let titleW = max(40, detailX - 13 - 6)

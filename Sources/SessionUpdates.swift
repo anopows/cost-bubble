@@ -62,10 +62,10 @@ extension Controller {
                     return
                 }
                 guard let id = value?.id, let label = value?.title else {
-                    self.nextIdentity = Date().addingTimeInterval(provider == "antigravity" ? 0.7 : 0.35)
+                    self.nextIdentity = Date().addingTimeInterval(provider == "antigravity" || provider == "codex" ? 0.7 : 0.35)
                     self.scope = nil
-                    if provider == "antigravity" {
-                        // Keep the bubble available on unsaved Antigravity draft chats so background sessions stay visible.
+                    if provider == "antigravity" || provider == "codex" {
+                        // Keep the bubble available on New Chat / unsaved draft screens so background sessions and today's list stay reachable.
                         self.idleSurface = true
                         self.currentTitle = ""
                         self.refreshList(provider)
