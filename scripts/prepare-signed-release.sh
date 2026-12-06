@@ -8,7 +8,7 @@ out=${1:?Usage: scripts/prepare-signed-release.sh /new/absolute/output-directory
 : "${NOTARY_PROFILE:?Set NOTARY_PROFILE to your notarytool keychain profile name}"
 [[ "$out" = /* && ! -e "$out" ]] || { echo "Choose a new absolute output directory." >&2; exit 1; }
 version=$(node -p 'require("./package.json").version')
-[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Sources/Info.plist)" == "$version" ]]
+[[ "$(node -p 'require("./v1/src-tauri/tauri.conf.json").version')" == "$version" ]]
 if [[ -f scripts/signed-release.json ]]; then
     previous_team=$(node -p 'require("./scripts/signed-release.json").teamID')
     [[ "$previous_team" == "$APPLE_TEAM_ID" ]] || { echo "The Apple Team ID differs from the last signed release." >&2; exit 1; }
@@ -18,7 +18,7 @@ app="$out/Cost Bubble.app"
 ./build.sh "$app" --release
 /usr/bin/codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APPLICATION" "$app"
 scripts/verify-release-app.sh "$app" "$APPLE_TEAM_ID" "$version"
-"$app/Contents/MacOS/SessionHUD" --check-bundle
+"$app/Contents/MacOS/cost-bubble" --check-bundle
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$out/notary-submission.zip"
 xcrun notarytool submit "$out/notary-submission.zip" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json > "$out/notary-result.json"
 node -e 'if (require(process.argv[1]).status !== "Accepted") process.exit(1)' "$out/notary-result.json"

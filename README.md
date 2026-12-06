@@ -1,6 +1,6 @@
 # Cost Bubble
 
-**Live session cost and context monitoring for Codex, Claude Code, and Antigravity on macOS.**
+**Live session cost and context monitoring for Codex, Claude Code, and Antigravity on macOS, Windows and Linux.**
 
 Cost Bubble sits as a lightweight native floating pill right beside your AI coding app’s sidebar—keeping the open session’s estimated spend, context-window fill, and active background chats visible at a glance without breaking your flow.
 
@@ -14,19 +14,22 @@ Cost Bubble sits as a lightweight native floating pill right beside your AI codi
 - **Input token gauge** — Four bars show the latest request’s input size. Their color changes at 50k, 100k, 200k and 300k tokens. Hover for a segmented cached/fresh context bar, headroom, and pricing-tier status. Purple dots underneath mark active subagents.
 - **Instant cost breakdown** — Hover or click any price for 5-minute, hourly, daily, and lifetime spend, spend mix with cache-hit efficiency and estimated cache-miss overhead, a 1-hour stacked burn chart, top cost drivers with timestamps, and clickable Codex subagents.
 - **Recent sessions on hover** — Hover the pill to compare recent chats, see today’s spend, sort by recent activity, daily cost or recency, or click any title to switch chats. Click outside or `×` to dismiss pinned popups.
-- **Native & unobtrusive** — Built in Swift/AppKit. Drag or resize per app; stays quietly available on New Chat screens in Codex, Claude Code, and Antigravity while hiding on ordinary non-Code Claude chats.
+- **Native & unobtrusive** — Built with native desktop integration. Drag or resize per app; stays quietly available on New Chat screens in Codex, Claude Code, and Antigravity while hiding on ordinary non-Code Claude chats.
 
 ---
 
 ## Install
 
-Requires **macOS 14+**, **Node.js 18+**, and **Python 3.8+**.
+Choose the download for your computer from the [latest release](https://github.com/anopows/cost-bubble/releases/latest).
 
-```sh
-npx cost-bubble@latest install
-```
+| Platform | Install |
+| --- | --- |
+| macOS 14 or later, Intel or Apple Silicon | Open **Cost-Bubble-macOS.zip**, move **Cost Bubble.app** into Applications, then open it. The universal app is signed and notarized. |
+| Windows 10/11, x64 or ARM64 | Run the **-setup.exe** for your system type. It installs for your Windows user. The installer is unsigned, so SmartScreen may ask you to confirm the publisher. |
+| Ubuntu 24.04, amd64 or arm64 | Download the matching **.deb**. From its folder run `sudo apt install ./cost-bubble_1.0.0_amd64.deb` (use `arm64` on ARM). Open **Cost Bubble** from the applications menu. |
+| Other compatible Linux distributions | Download the matching **.AppImage**, make it executable in file properties, then open it. |
 
-This installs **Cost Bubble.app** and enables its login item for your Mac account. No API keys or external pricing CLIs are required.
+On macOS, `npx cost-bubble@latest install` also installs the app and enables it at login. Use that command to upgrade an existing npm installation. On Linux, the floating HUD uses X11. Wayland desktops with AppIndicator support show spend in the tray.
 
 ### Enable Accessibility
 
@@ -55,16 +58,18 @@ Cost Bubble uses macOS Accessibility to detect the active chat, align beside the
 ## How Estimates Work
 
 - **Direct local pricing:** Reads your local session logs directly and prices token usage against [LiteLLM](https://github.com/BerriAI/litellm)’s public pricing catalog (refreshed daily to a local cache, with a bundled offline fallback). A **`—`** means pricing is unavailable; sessions with incomplete pricing show the sum of their priced requests. Estimates may differ from subscription invoices or API bills.
+- **Fast requests:** Codex uses the recorded response tier when available and falls back to the chat’s recorded speed. Fast, priority and Ultrafast estimates include the applicable cache and long-context rates. Claude uses the speed recorded on each response. A recognized premium tier without a known price is shown as unpriced. Antigravity estimates use the recorded model and tokens; its workflow mode alone does not establish a billing tier.
 - **Input token bars:** Mint, cyan, yellow, orange and red mark progressively larger input sizes including cached input. Hover for the exact token count and the context-window share when recorded.
 - **Subagents & auto-reviewers:** Up to four purple dots underneath the signal bars indicate ordinary subagents. Automatic reviewers are separated into their own row in the cost breakdown and included in totals when priced.
 - **Per-request vs. per-turn rates:** Latest, average, and peak figures measure individual requests in Codex and Antigravity, or turns in Claude Code. If a refresh fails, the pill retains its last successful reading and continues aging spend out of the 5-minute window.
-- **Local-only readers:** All three apps share the same Swift UI, while lightweight Python readers normalize each app’s local storage with incremental file-identity caching. Custom `CODEX_HOME` and `CLAUDE_CONFIG_DIR` paths are preserved at install time.
+- **Local-only readers:** The Rust readers normalize each app’s local storage and cache parsed usage. Custom `CODEX_HOME` and `CLAUDE_CONFIG_DIR` paths are preserved at install time.
 
 ---
 
 ## Update & Uninstall
 
-- **Update:** Re-run `npx cost-bubble@latest install`.
+- **Windows and Linux:** Install the latest matching package to update. Use Installed Apps on Windows, your package manager for the Debian package, or remove the downloaded AppImage.
+- **macOS update with npm:** Re-run `npx cost-bubble@latest install`.
 - **Quit temporarily:** Click the menu bar gauge icon and choose **Quit Cost Bubble**.
 - **Uninstall:** Unload the login agent, move the items below to the Trash, and optionally remove **Cost Bubble** from Accessibility Settings.
 
@@ -80,26 +85,6 @@ launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"
 
 ## Development
 
-Building from source requires **Apple Command Line Tools** (`xcode-select --install`).
-
-```sh
-# Install from a local checkout
-./install.sh
-
-# Build without installing and verify the bundled reader loads
-./build.sh "/absolute/path/Cost Bubble.app"
-"/absolute/path/Cost Bubble.app/Contents/MacOS/SessionHUD" --check-bundle
-
-# Run session-reader unit tests
-PYTHONPATH=Sources/Readers python3 -B -m unittest discover -s Tests/Readers -v
-```
-
-If a local rebuild stops recognizing chats while Accessibility is enabled, remove and re-add `~/Applications/Cost Bubble.app` in Accessibility Settings, then restart the helper if needed:
-
-```sh
-launchctl kickstart -k "gui/$(id -u)/io.github.anopows.cost-bubble"
-```
-
-See [Publishing a signed macOS release](docs/signed-releases.md) for signing, notarization, npm packaging, and upgrade verification.
+See the [cross-platform build and test instructions](v1/README.md) and [macOS signing instructions](docs/signed-releases.md).
 
 Released under the [MIT License](LICENSE).

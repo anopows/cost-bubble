@@ -12,4 +12,4 @@ actual=$(/usr/bin/shasum -a 256 "$archive")
 app="$destination/Cost Bubble.app"
 "$(dirname "$0")/verify-release-app.sh" "$app" "$team" "$version"
 /usr/sbin/spctl --assess --type execute "$app"
-"$app/Contents/MacOS/SessionHUD" --check-bundle
+"$app/Contents/MacOS/cost-bubble" --check-bundle

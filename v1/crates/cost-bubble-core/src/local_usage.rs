@@ -16,7 +16,7 @@ use crate::paths::AppPaths;
 use crate::pricing::{self, PricingCatalog};
 use crate::reviewer_records;
 
-pub const CACHE_VERSION: u32 = 1;
+pub const CACHE_VERSION: u32 = 2;
 
 const REVIEWER_ROLES: &[&str] = &[
     "guardian",
@@ -354,9 +354,20 @@ fn speed_from_tier(tier: Option<&str>) -> Option<&'static str> {
     }
     if s.eq_ignore_ascii_case("fast") || s.eq_ignore_ascii_case("priority") {
         Some("fast")
+    } else if s.eq_ignore_ascii_case("ultrafast") {
+        Some("ultrafast")
     } else {
         Some("standard")
     }
+}
+
+fn recorded_speed(record: &serde_json::Map<String, Value>) -> Option<&'static str> {
+    ["service_tier", "serviceTier", "speed"].iter().find_map(|key| {
+        match record.get(*key)? {
+            Value::Null => Some("standard"),
+            v => speed_from_tier(v.as_str()),
+        }
+    })
 }
 
 pub fn scan_codex_file(
@@ -419,11 +430,7 @@ pub fn scan_codex_file(
             {
                 current_model = Some(m.to_string());
             }
-            let tier = payload
-                .get("service_tier")
-                .or_else(|| payload.get("speed"))
-                .and_then(Value::as_str);
-            if let Some(spd) = speed_from_tier(tier) {
+            if let Some(spd) = recorded_speed(payload) {
                 current_speed = spd.to_string();
             }
             continue;
@@ -432,11 +439,7 @@ pub fn scan_codex_file(
             && payload.get("type").and_then(Value::as_str) == Some("thread_settings_applied")
         {
             if let Some(settings) = payload.get("thread_settings").and_then(Value::as_object) {
-                let tier = settings
-                    .get("service_tier")
-                    .or_else(|| settings.get("speed"))
-                    .and_then(Value::as_str);
-                if let Some(spd) = speed_from_tier(tier) {
+                if let Some(spd) = recorded_speed(settings) {
                     current_speed = spd.to_string();
                 }
             }
@@ -484,7 +487,7 @@ pub fn scan_codex_file(
                 cr: cached,
                 cw: cache_write,
                 cw1h: 0,
-                speed: current_speed.clone(),
+                speed: recorded_speed(payload).or_else(|| recorded_speed(usage)).unwrap_or(&current_speed).to_string(),
                 turn: None,
                 window: None,
                 estimated: false,
@@ -546,7 +549,7 @@ pub fn scan_codex_file(
                 cr: cached,
                 cw: cache_write,
                 cw1h: 0,
-                speed: current_speed.clone(),
+                speed: recorded_speed(info).or_else(|| recorded_speed(payload)).unwrap_or(&current_speed).to_string(),
                 turn: None,
                 window: None,
                 estimated: false,
@@ -990,14 +993,6 @@ pub fn fmt_compact_tokens(n: i64) -> String {
     }
 }
 
-fn fmt_multiplier(mult: f64) -> String {
-    if (mult - mult.round()).abs() < 0.05 {
-        format!("{}×", mult.round() as i64)
-    } else {
-        format!("{:.1}×", mult)
-    }
-}
-
 pub fn round_n(val: f64, decimals: i32) -> f64 {
     let factor = 10f64.powi(decimals);
     (val * factor).round() / factor
@@ -1016,16 +1011,10 @@ pub fn classify_call_driver(
     let fresh = inp + cw;
     let prompt = fresh + cr;
 
-    let entry = pricing::lookup(Some(&call.model), catalog);
-    let fast_mult = if call.speed == "fast" {
-        entry.and_then(|e| e.fast).unwrap_or(1.0)
-    } else {
-        1.0
-    };
-    let spd = if fast_mult > 1.01 {
-        format!(" · {}", fmt_multiplier(fast_mult))
-    } else {
-        String::new()
+    let spd = match call.speed.as_str() {
+        "fast" => " · Fast",
+        "ultrafast" => " · Ultrafast",
+        _ => "",
     };
     let threshold = pricing::model_tier_info(Some(&call.model), catalog).map(|t| t.threshold);
 

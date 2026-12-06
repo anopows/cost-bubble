@@ -264,3 +264,43 @@ fn presentation_decay_bands_helpers_and_breakdown_match_swift_tests() {
     assert_eq!(summary.total.cost, Some(0.0));
     let _ = presentation::BURN_CUTOFF;
 }
+
+#[test]
+fn codex_bills_the_recorded_speed_per_response() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("rollout.jsonl");
+    let usage = json!({"input_tokens":1000,"cached_input_tokens":400,"output_tokens":200});
+    let events = [
+        json!({"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"priority"}}}),
+        json!({"type":"token_usage_record","payload":{"response_id":"a","model":"gpt-6.2-sol","usage":usage}}),
+        json!({"type":"token_usage_record","payload":{"response_id":"b","model":"gpt-6.2-sol","service_tier":"default","usage":usage}}),
+        json!({"type":"token_usage_record","payload":{"response_id":"c","model":"gpt-6.2-sol","service_tier":"ultrafast","usage":usage}}),
+        json!({"type":"token_usage_record","payload":{"response_id":"d","model":"gpt-6.2-sol","usage":usage}}),
+        json!({"type":"turn_context","payload":{"model":"gpt-6.2-sol","service_tier":null}}),
+        json!({"type":"token_usage_record","payload":{"response_id":"e","model":"gpt-6.2-sol","usage":usage}}),
+    ];
+    fs::write(&file, events.iter().map(serde_json::Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    let (_, calls) = scan_codex_file(&file, None, None).unwrap();
+    let catalog = pricing::load_bundled_snapshot();
+    assert_eq!(calls.len(), 5);
+    for (call, expected) in calls.iter().zip([0.00648,0.00324,0.00972,0.00648,0.00324]) {
+        let price = pricing::cost(Some(&call.model), call.input, call.output, call.cr, 0, 0, &call.speed, &catalog).unwrap();
+        assert!((price - expected).abs() < 1e-9, "{}", call.speed);
+    }
+}
+
+#[test]
+fn prices_claude_fast_cache_and_distinct_priority_token_rates() {
+    let raw = json!({
+        "claude-opus-5-5":{"input_cost_per_token":0.000004,"output_cost_per_token":0.000020,"cache_read_input_token_cost":0.0000002,"cache_creation_input_token_cost":0.000005},
+        "gpt-test":{"input_cost_per_token":1,"output_cost_per_token":2,"cache_read_input_token_cost":0.1,
+                    "input_cost_per_token_priority":2,"output_cost_per_token_priority":5,"cache_read_input_token_cost_priority":0.4,
+                    "input_cost_per_token_above_1k_tokens":2,"output_cost_per_token_above_1k_tokens_priority":7}
+    });
+    let cat = pricing::parse_litellm(&raw);
+    let amount = pricing::cost(Some("claude-opus-5-5"), 100, 20, 200, 60, 10, "fast", &cat).unwrap();
+    assert!((amount - (100.*8. + 20.*40. + 200.*0.4 + 50.*10. + 10.*16.)/1e6).abs() < 1e-12);
+    let amount = pricing::cost(Some("gpt-test"), 1000, 2, 10, 0, 0, "fast", &cat).unwrap();
+    assert_eq!(amount, 4000. + 14. + 4.);
+    assert!(pricing::cost(Some("gpt-test"), 1, 1, 0, 0, 0, "ultrafast", &cat).is_none());
+}

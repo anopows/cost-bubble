@@ -17,28 +17,6 @@ case "${1:-}" in
     --signed|"") ;;
     *) echo "Usage: ./install.sh" >&2; exit 1 ;;
 esac
-if [[ "${1:-}" != "--signed" ]] && ! xcrun --find swiftc >/dev/null 2>&1; then
-    echo "Building from source requires Apple's Command Line Tools (xcode-select --install)." >&2
-    exit 1
-fi
-python=""
-clt_installed=0
-if xcode-select -p >/dev/null 2>&1; then clt_installed=1; fi
-for candidate in "${PYTHON_BIN:-}" /opt/homebrew/bin/python3 /usr/local/bin/python3 "$(command -v python3 || true)" /usr/bin/python3; do
-    if [[ "$candidate" == "/usr/bin/python3" && "$clt_installed" -eq 0 ]]; then continue; fi
-    if [[ "$candidate" == /* && -x "$candidate" ]]; then
-        resolved="$("$candidate" -c 'import plistlib, sqlite3, sys; assert sys.version_info >= (3, 8); print(sys.executable)' 2>/dev/null || true)"
-        if [[ "$resolved" == /* && -x "$resolved" ]]; then
-            python="$resolved"
-            break
-        fi
-    fi
-done
-if [[ -z "$python" ]]; then
-    echo "Python 3.8+ with sqlite3 is required (install via Homebrew or xcode-select --install), then run this installer again." >&2
-    exit 1
-fi
-export PYTHON_BIN="$python"
 if [[ -e "$app" ]] && [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)" != "$label" ]]; then
     echo "An unrelated app already exists at $app. Choose a different location for it first." >&2
     exit 1
@@ -86,24 +64,19 @@ if [[ "${1:-}" == "--signed" ]]; then
 else
     ./build.sh "$stage/$name.app"
 fi
-node_bin="$(command -v node || true)"
-"$python" - "$stage/agent.plist" "$label" "$app" "$python" "$node_bin" <<'PY'
-import os, plistlib, sys
-from pathlib import Path
-destination, label, app, python, node_bin = sys.argv[1:]
-bins = [str(Path(python).parent)]
-if node_bin.startswith("/"):
-    bins.append(str(Path(node_bin).parent))
-bins.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])
-env = {"PATH": os.pathsep.join(dict.fromkeys(bins)), "PYTHON_BIN": python}
-for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
-    if os.environ.get(key):
-        env[key] = str(Path(os.environ[key]).expanduser().resolve())
-with open(destination, "wb") as stream:
-    plistlib.dump({"Label": label, "ProgramArguments": [str(Path(app) / "Contents/MacOS/SessionHUD")],
-                   "EnvironmentVariables": env, "RunAtLoad": True, "LimitLoadToSessionType": "Aqua",
-                   "KeepAlive": {"SuccessfulExit": False}}, stream)
-PY
+/usr/bin/plutil -create xml1 "$stage/agent.plist"
+/usr/bin/plutil -insert Label -string "$label" "$stage/agent.plist"
+/usr/bin/plutil -insert ProgramArguments -json '[]' "$stage/agent.plist"
+/usr/bin/plutil -insert ProgramArguments.0 -string "$app/Contents/MacOS/cost-bubble" "$stage/agent.plist"
+/usr/bin/plutil -insert RunAtLoad -bool YES "$stage/agent.plist"
+/usr/bin/plutil -insert LimitLoadToSessionType -string Aqua "$stage/agent.plist"
+/usr/bin/plutil -insert KeepAlive -json '{"SuccessfulExit":false}' "$stage/agent.plist"
+/usr/bin/plutil -insert EnvironmentVariables -json '{}' "$stage/agent.plist"
+for key in CODEX_HOME CLAUDE_CONFIG_DIR; do
+    if [[ -n "${!key:-}" ]]; then
+        /usr/bin/plutil -insert "EnvironmentVariables.$key" -string "${!key}" "$stage/agent.plist"
+    fi
+done
 plutil -lint "$stage/agent.plist"
 if launchctl print "$job" >/dev/null 2>&1; then
     launchctl bootout "$job"

@@ -1,7 +1,7 @@
 name: v1 Cross-Platform CI
 on:
   push:
-    branches: [v1-unified, windows-hud]
+    branches: [main, v1-unified, windows-hud, release/1.0.0]
   pull_request:
     paths: ['v1/**', '.github/workflows/v1-ci.yml']
 
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.ref == 'refs/heads/windows-hud' && '["windows-latest","windows-11-arm"]' || '["macos-15","ubuntu-latest","windows-latest","windows-11-arm"]') }}
+        os: ${{ fromJSON(github.ref == 'refs/heads/windows-hud' && '["windows-latest","windows-11-arm"]' || '["macos-15","ubuntu-24.04","ubuntu-24.04-arm","windows-latest","windows-11-arm"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -87,6 +87,28 @@ jobs:
               dbus-run-session -- /usr/bin/python3 scripts/linux-smoke.py target/release/cost-bubble "${args[@]}"
           done
           dbus-run-session -- /usr/bin/python3 scripts/linux-wayland-smoke.py target/release/cost-bubble
+
+      - name: Package and verify Linux downloads
+        if: runner.os == 'Linux'
+        working-directory: v1
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          npm run tauri -- build --ci --bundles deb,appimage
+          sudo apt-get install -y ./target/release/bundle/deb/*.deb
+          /usr/bin/cost-bubble --check-bundle
+          target/release/bundle/appimage/*.AppImage --appimage-extract >/dev/null
+          squashfs-root/AppRun --check-bundle
+
+      - name: Save Linux installers
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cost-bubble-linux-${{ runner.arch }}
+          path: |
+            v1/target/release/bundle/deb/*.deb
+            v1/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
 
       - name: Build and install the Windows package
         if: runner.os == 'Windows'

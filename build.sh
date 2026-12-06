@@ -1,27 +1,15 @@
 #!/bin/bash
-# Build a locally signed, native app using Apple's Command Line Tools.
 set -euo pipefail
-cd "$(dirname "$0")"
-target=${1:?Usage: ./build.sh /absolute/path/Cost Bubble.app}
-[[ "$target" = /* && ! -e "$target" ]] || { echo "Choose a new, absolute output path." >&2; exit 1; }
-[[ "$(uname -s)" == Darwin ]] || { echo "This app requires macOS." >&2; exit 1; }
-mkdir -p "$target/Contents/MacOS" "$target/Contents/Resources"
-executable="$target/Contents/MacOS/SessionHUD"
+cd "$(dirname "$0")/v1"
+target=${1:?Pass a new absolute .app destination}
+[[ "$target" = /* && ! -e "$target" ]] || { echo "Choose a new absolute output path." >&2; exit 1; }
+args=()
+bundle="${CARGO_TARGET_DIR:-$PWD/target}"
 case "${2:-}" in
-    --release)
-        for arch in arm64 x86_64; do
-            xcrun swiftc -O -target "$arch-apple-macos14.0" Sources/*.swift -o "$executable.$arch"
-        done
-        /usr/bin/lipo -create "$executable.arm64" "$executable.x86_64" -output "$executable"
-        rm -- "$executable.arm64" "$executable.x86_64"
-        ;;
-    "") xcrun swiftc -O -target "$(uname -m)-apple-macos14.0" Sources/*.swift -o "$executable" ;;
-    *) echo "Unknown build option: $2" >&2; exit 1 ;;
+    --release) args+=(--target universal-apple-darwin); bundle="$bundle/universal-apple-darwin" ;;
+    "") ;;
+    *) echo "Unknown option: $2" >&2; exit 1 ;;
 esac
-install -m 644 Sources/Info.plist "$target/Contents/Info.plist"
-install -m 644 Sources/Readers/*.py Sources/Readers/pricing_snapshot.json "$target/Contents/Resources/"
-# The release driver signs the assembled universal bundle with Developer ID.
-if [[ "${2:-}" != --release ]]; then
-    /usr/bin/codesign --force --sign - "$target"
-    /usr/bin/codesign --verify --strict "$target"
-fi
+npm ci
+npm run tauri -- build --ci --bundles app ${args[@]+"${args[@]}"}
+ditto "$bundle/release/bundle/macos/Cost Bubble.app" "$target"

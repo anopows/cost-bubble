@@ -45,6 +45,8 @@ pub struct PriceEntry {
     pub cw: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<f64>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub speeds: HashMap<String, PriceEntry>,
     /// [threshold_tokens, in_rate, out_rate, cr_rate, cw_rate]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<Vec<Option<f64>>>,
@@ -172,14 +174,21 @@ pub fn parse_litellm(raw: &Value) -> PricingCatalog {
             ]
         });
 
-        let entry = PriceEntry {
+        let mut entry = PriceEntry {
             input: in_rate,
             output: out_rate,
             cr,
             cw,
             fast,
+            speeds: HashMap::new(),
             tier,
         };
+
+        for (speed, suffix) in [("fast", "priority"), ("ultrafast", "ultrafast")] {
+            if let Some(rates) = premium_rates(&entry, spec, suffix) {
+                entry.speeds.insert(speed.into(), rates);
+            }
+        }
 
         let key = name.to_lowercase();
         for prefix in PROVIDER_PREFIXES {
@@ -191,6 +200,52 @@ pub fn parse_litellm(raw: &Value) -> PricingCatalog {
     }
 
     catalog
+}
+
+// LiteLLM publishes independent rates for each token class and long-context tier.
+fn premium_rates(base: &PriceEntry, spec: &serde_json::Map<String, Value>, suffix: &str) -> Option<PriceEntry> {
+    let fields = ["input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost", "cache_creation_input_token_cost"];
+    let input = finite_nonneg(spec.get(&format!("{}_{}", fields[0], suffix)))?;
+    let factor = if base.input > 0.0 { input / base.input } else { 1.0 };
+    let standard = [Some(base.input), Some(base.output), base.cr, base.cw];
+    let rates = std::array::from_fn::<_, 4, _>(|i| {
+        finite_nonneg(spec.get(&format!("{}_{}", fields[i], suffix))).or_else(|| standard[i].map(|r| r * factor))
+    });
+    let mut tier = base.tier.clone();
+    if let Some(t) = &mut tier {
+        let k = t[0]? as u64 / 1000;
+        for (i, field) in fields.iter().enumerate() {
+            let ratio = match (rates[i], standard[i]) {
+                (Some(p), Some(b)) if b > 0.0 => p / b,
+                _ => factor,
+            };
+            t[i+1] = finite_nonneg(spec.get(&format!("{field}_above_{k}k_tokens_{suffix}")))
+                .or_else(|| t[i+1].map(|r| r * ratio));
+        }
+    }
+    Some(PriceEntry { input, output: rates[1]?, cr: rates[2], cw: rates[3], fast: None, speeds: HashMap::new(), tier })
+}
+
+// Anthropic's direct API uses usage.speed independently of its service tier.
+// https://platform.claude.com/docs/en/build-with-claude/fast-mode
+fn call_rates<'a>(model: Option<&str>, speed: &str, catalog: &'a PricingCatalog) -> Option<(&'a PriceEntry, f64)> {
+    let entry = lookup(model, catalog)?;
+    if speed == "standard" { return Some((entry, 1.0)); }
+    if let Some(rates) = entry.speeds.get(speed) { return Some((rates, 1.0)); }
+    if speed == "fast" {
+        if let Some(mult) = entry.fast { return Some((entry, mult)); }
+        for name in candidates(model?) {
+            let mult = match name.as_str() {
+                "claude-opus-4-6" | "claude-opus-4-7" => 6.0,
+                "claude-opus-4-8" | "claude-opus-5" | "claude-opus-5-5" |
+                "claude-fable-5-2" | "claude-mythos-5-2" => 2.0,
+                _ if name.ends_with("-fast") => 1.0, // already a separately priced SKU
+                _ => continue,
+            };
+            return Some((entry, mult));
+        }
+    }
+    None
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, payload: &T) {
@@ -247,7 +302,7 @@ pub fn load_catalog(cache_path: &Path, allow_network: bool, now: Option<f64>) ->
 
     if let Ok(bytes) = fs::read(cache_path) {
         if let Ok(parsed) = serde_json::from_slice::<PricingCacheFile>(&bytes) {
-            if parsed.version == 1 {
+            if parsed.version == 2 {
                 cached = parsed.data;
                 fetched_at = parsed.fetched_at;
                 failed_at = parsed.failed_at;
@@ -265,7 +320,7 @@ pub fn load_catalog(cache_path: &Path, allow_network: bool, now: Option<f64>) ->
             write_json_atomic(
                 cache_path,
                 &PricingCacheFile {
-                    version: 1,
+                    version: 2,
                     fetched_at: now,
                     failed_at: 0.0,
                     data: fresh,
@@ -275,7 +330,7 @@ pub fn load_catalog(cache_path: &Path, allow_network: bool, now: Option<f64>) ->
             write_json_atomic(
                 cache_path,
                 &PricingCacheFile {
-                    version: 1,
+                    version: 2,
                     fetched_at,
                     failed_at: now,
                     data: cached.clone(),
@@ -380,7 +435,7 @@ pub fn cost_split(
     speed: &str,
     catalog: &PricingCatalog,
 ) -> Option<(f64, f64, f64, f64)> {
-    let entry = lookup(model, catalog)?;
+    let (entry, multiplier) = call_rates(model, speed, catalog)?;
     let inp = input_tokens.max(0) as f64;
     let outp = output_tokens.max(0) as f64;
     let cr = cache_read.max(0) as f64;
@@ -421,11 +476,6 @@ pub fn cost_split(
         }
     }
 
-    let multiplier = if speed == "fast" {
-        entry.fast.unwrap_or(1.0)
-    } else {
-        1.0
-    };
     let uncached_cost =
         multiplier * (inp * in_rate + cw_5m * cw_rate + cw_1h * cw_rate * ONE_HOUR_CACHE_MULTIPLIER);
     let cached_cost = multiplier * (cr * cr_rate);
@@ -494,7 +544,7 @@ pub fn cache_miss_overhead(
     speed: &str,
     catalog: &PricingCatalog,
 ) -> f64 {
-    let Some(entry) = lookup(model, catalog) else {
+    let Some((entry, multiplier)) = call_rates(model, speed, catalog) else {
         return 0.0;
     };
     let Some(mut cr_rate) = entry.cr else {
@@ -538,11 +588,6 @@ pub fn cache_miss_overhead(
         }
     }
 
-    let multiplier = if speed == "fast" {
-        entry.fast.unwrap_or(1.0)
-    } else {
-        1.0
-    };
     let actual_uncached =
         multiplier * (inp * in_rate + cw_5m * cw_rate + cw_1h * cw_rate * ONE_HOUR_CACHE_MULTIPLIER);
     let cached_equiv = multiplier * (fresh_tokens * cr_rate);

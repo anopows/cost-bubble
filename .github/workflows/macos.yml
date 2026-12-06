@@ -22,11 +22,12 @@ jobs:
           done
           swiftc "${sources[@]}" Tests/main.swift -o "$RUNNER_TEMP/test-presentation"
           "$RUNNER_TEMP/test-presentation"
+      - uses: dtolnay/rust-toolchain@stable
       - name: Build and verify app
         run: |
           bash -n install.sh
           ./build.sh "$RUNNER_TEMP/Cost Bubble.app"
-          "$RUNNER_TEMP/Cost Bubble.app/Contents/MacOS/SessionHUD" --check-bundle
+          "$RUNNER_TEMP/Cost Bubble.app/Contents/MacOS/cost-bubble" --check-bundle
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
@@ -49,6 +50,6 @@ jobs:
           else
             ./install.sh
           fi
-          "$HOME/Applications/Cost Bubble.app/Contents/MacOS/SessionHUD" --check-bundle
+          "$HOME/Applications/Cost Bubble.app/Contents/MacOS/cost-bubble" --check-bundle
           launchctl print "gui/$(id -u)/io.github.anopows.cost-bubble"
           launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"
