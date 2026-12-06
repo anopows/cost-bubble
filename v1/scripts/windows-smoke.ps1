@@ -54,7 +54,7 @@ class Fixture {
 [IO.File]::WriteAllText($fixtureSource, $fixture)
 $framework = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
 $refs = ('WindowsBase','PresentationCore','PresentationFramework') | ForEach-Object { '/reference:'+(Join-Path $framework "WPF/$_.dll") }
-& (Join-Path $framework 'csc.exe') /nologo /target:winexe "/out:$fixtureExe" @refs $fixtureSource
+& (Join-Path $framework 'csc.exe') /nologo /target:winexe /reference:System.Xaml.dll "/out:$fixtureExe" @refs $fixtureSource
 if ($LASTEXITCODE) { throw 'Fixture compilation failed' }
 Add-Type -TypeDefinition @'
 using System;
