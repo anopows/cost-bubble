@@ -149,15 +149,10 @@ body {
   color: var(--meta);
 }
 
-.header-notice,
-.header-hint {
+.header-notice {
   font-size: calc(11.5px * var(--z));
   font-weight: 600;
   color: var(--meta);
-}
-
-.header-hint {
-  color: var(--cyan);
 }
 
 .header-controls {
@@ -262,7 +257,6 @@ body {
   cursor: pointer;
   padding: calc(1.5px * var(--z)) calc(3px * var(--z));
   border-radius: 4px;
-  transition: background-color 100ms ease, box-shadow 100ms ease;
 }
 
 .row-price:hover,
@@ -304,7 +298,6 @@ body {
   flex-shrink: 0;
   max-width: 52%;
   cursor: pointer;
-  transition: background-color 100ms ease, box-shadow 100ms ease;
 }
 
 .row-tokens:hover,
@@ -369,7 +362,6 @@ body {
   padding: 0 calc(4px * var(--z));
   margin: 0 calc(-4px * var(--z));
   border-radius: 4px;
-  transition: background-color 100ms ease, color 100ms ease;
 }
 
 .row-title-label {

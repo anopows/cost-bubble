@@ -5,9 +5,14 @@ import { DisplayRow, PillState, RowPart, TONE_COLORS } from './types';
 
 const appEl = document.getElementById('app')!;
 
+type HoverTarget =
+  | { kind: 'ctrl'; cmd: string }
+  | { kind: 'row'; id: string; part: RowPart };
+
 let state: PillState | null = null;
 let wheelAccum = 0;
 let lastCursorPos: { x: number; y: number } | null = null;
+let currentHover: HoverTarget | null = null;
 let lastHoveredEl: HTMLElement | null = null;
 
 // Drag / resize tracking
@@ -62,44 +67,24 @@ function signalBarsSvg(row: DisplayRow): string {
   return `<svg viewBox="0 0 17 15" aria-hidden="true">${bars.join('')}</svg>`;
 }
 
-function renderHeaderContent(hint: string | null): string {
-  if (!state) return '';
-  if (state.notice) {
-    return `<span class="header-notice">${esc(state.notice)}</span>`;
-  }
-  if (hint) {
-    return `<span class="header-hint">${esc(hint)}</span>`;
-  }
-  return `<span class="header-amount digits">${esc(state.headerTotal)}</span><span class="header-suffix">${esc(state.headerSuffix)}</span>`;
+function hoverEquals(a: HoverTarget | null, b: HoverTarget | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === 'ctrl' && b.kind === 'ctrl') return a.cmd === b.cmd;
+  if (a.kind === 'row' && b.kind === 'row') return a.id === b.id && a.part === b.part;
+  return false;
 }
 
-function hoverHintForElement(el: HTMLElement | null): string | null {
-  if (!state || !el) return null;
-  if (el.classList.contains('ctrl-btn')) {
-    const cmd = el.dataset.cmd;
-    if (cmd === 'toggle_order') return `Sort order (${state.order})`;
-    if (cmd === 'zoom_out') return 'Zoom out';
-    if (cmd === 'zoom_in') return 'Zoom in';
-    if (cmd === 'menu') return 'Options';
-    if (cmd === 'close_list') return 'Collapse list';
-    return null;
+function hoverFromElement(el: HTMLElement | null): HoverTarget | null {
+  if (!el) return null;
+  if (el.classList.contains('ctrl-btn') && el.dataset.cmd) {
+    return { kind: 'ctrl', cmd: el.dataset.cmd };
   }
   const rowEl = el.closest<HTMLElement>('[data-row-id]');
-  const rowId = rowEl?.dataset.rowId;
-  if (!rowId || rowId === '__idle__') return null;
+  const id = rowEl?.dataset.rowId;
   const part = el.dataset.part as RowPart | undefined;
-  if (part === 'price') {
-    const isOpen = state.activeDetailRowId === rowId && state.activeDetailPart === 'price';
-    return isOpen ? 'Click to close breakdown' : 'Click for cost breakdown';
-  }
-  if (part === 'tokens') {
-    const isOpen = state.activeDetailRowId === rowId && state.activeDetailPart === 'tokens';
-    return isOpen ? 'Click to close context' : 'Click for context details';
-  }
-  if (part === 'title' && el.classList.contains('switchable')) {
-    return 'Click to switch chat';
-  }
-  return null;
+  if (!id || id === '__idle__' || !part) return null;
+  return { kind: 'row', id, part };
 }
 
 function findHoverableTarget(pos: { x: number; y: number } | null): HTMLElement | null {
@@ -116,19 +101,24 @@ function findHoverableTarget(pos: { x: number; y: number } | null): HTMLElement 
 
 function applyHoverAt(pos: { x: number; y: number } | null): void {
   lastCursorPos = pos;
-  const target = findHoverableTarget(pos);
-  if (target !== lastHoveredEl) {
+  const el = findHoverableTarget(pos);
+  const next = hoverFromElement(el);
+  if (el !== lastHoveredEl) {
     lastHoveredEl?.classList.remove('is-hovered');
-    target?.classList.add('is-hovered');
-    lastHoveredEl = target;
+    el?.classList.add('is-hovered');
+    lastHoveredEl = el;
   }
-  const headerTextEl = document.getElementById('header-text');
-  if (headerTextEl && state && !state.notice) {
-    const html = renderHeaderContent(hoverHintForElement(target));
-    if (headerTextEl.innerHTML !== html) {
-      headerTextEl.innerHTML = html;
-    }
+  if (!hoverEquals(currentHover, next)) {
+    currentHover = next;
   }
+}
+
+function isHoveredCtrl(cmd: string): boolean {
+  return currentHover?.kind === 'ctrl' && currentHover.cmd === cmd;
+}
+
+function isHoveredRow(id: string, part: RowPart): boolean {
+  return currentHover?.kind === 'row' && currentHover.id === id && currentHover.part === part;
 }
 
 function render(): void {
@@ -138,15 +128,19 @@ function render(): void {
 
   const headerHtml = state.expanded
     ? `<div class="pill-header">
-        <div class="header-text" id="header-text" aria-description="Today’s total spend across all sessions in this app.">
-          ${renderHeaderContent(null)}
+        <div class="header-text" aria-description="Today’s total spend across all sessions in this app.">
+          ${
+            state.notice
+              ? `<span class="header-notice">${esc(state.notice)}</span>`
+              : `<span class="header-amount digits">${esc(state.headerTotal)}</span><span class="header-suffix">${esc(state.headerSuffix)}</span>`
+          }
         </div>
         <div class="header-controls">
-          <button class="ctrl-btn order-btn" data-cmd="toggle_order" aria-label="Change session order (currently ${esc(state.order)})">⇅ ${esc(state.order)}</button>
-          <button class="ctrl-btn icon-btn" data-cmd="zoom_out" aria-label="Zoom out">−</button>
-          <button class="ctrl-btn icon-btn" data-cmd="zoom_in" aria-label="Zoom in">+</button>
-          <button class="ctrl-btn menu-btn" data-cmd="menu" aria-label="List options">≡</button>
-          <button class="ctrl-btn icon-btn" data-cmd="close_list" aria-label="Collapse list">×</button>
+          <button class="ctrl-btn order-btn${isHoveredCtrl('toggle_order') ? ' is-hovered' : ''}" data-cmd="toggle_order" aria-label="Change session order (currently ${esc(state.order)})">⇅ ${esc(state.order)}</button>
+          <button class="ctrl-btn icon-btn${isHoveredCtrl('zoom_out') ? ' is-hovered' : ''}" data-cmd="zoom_out" aria-label="Zoom out">−</button>
+          <button class="ctrl-btn icon-btn${isHoveredCtrl('zoom_in') ? ' is-hovered' : ''}" data-cmd="zoom_in" aria-label="Zoom in">+</button>
+          <button class="ctrl-btn menu-btn${isHoveredCtrl('menu') ? ' is-hovered' : ''}" data-cmd="menu" aria-label="List options">≡</button>
+          <button class="ctrl-btn icon-btn${isHoveredCtrl('close_list') ? ' is-hovered' : ''}" data-cmd="close_list" aria-label="Collapse list">×</button>
         </div>
       </div>`
     : '';
@@ -156,11 +150,11 @@ function render(): void {
       const priceActive = state!.activeDetailRowId === row.id && state!.activeDetailPart === 'price';
       const tokensActive = state!.activeDetailRowId === row.id && state!.activeDetailPart === 'tokens';
       const switchable = row.id !== '__idle__' && !row.current;
-      const priceClass = `row-price digits ${row.current ? 'current' : 'other'}${row.burnHot ? ' hot' : ''}${priceActive ? ' active' : ''}`;
-      const tokensClass = `row-tokens${tokensActive ? ' active' : ''}`;
-      const titleClass = `row-title${row.current ? ' current' : ''}${switchable ? ' switchable' : ''}`;
+      const priceClass = `row-price digits ${row.current ? 'current' : 'other'}${row.burnHot ? ' hot' : ''}${priceActive ? ' active' : ''}${isHoveredRow(row.id, 'price') ? ' is-hovered' : ''}`;
+      const tokensClass = `row-tokens${tokensActive ? ' active' : ''}${isHoveredRow(row.id, 'tokens') ? ' is-hovered' : ''}`;
+      const titleClass = `row-title${row.current ? ' current' : ''}${switchable ? ' switchable' : ''}${switchable && isHoveredRow(row.id, 'title') ? ' is-hovered' : ''}`;
       const toneColor = TONE_COLORS[row.tokenTone] ?? TONE_COLORS.mint;
-      return `<div class="chat-row" data-row-id="${esc(row.id)}" style="opacity:${row.opacity.toFixed(3)}">
+      return `<div class="chat-row" data-row-id="${esc(row.id)}" style="opacity:${row.opacity.toFixed(2)}">
         ${row.burnHot ? `<span class="burn-dot"></span>` : ''}
         <span class="${priceClass}" data-part="price" aria-description="${esc(row.tooltip)}">${esc(row.amount)}</span>
         <span class="${tokensClass}" data-part="tokens">
@@ -182,13 +176,14 @@ function render(): void {
     })
     .join('');
 
-  lastHoveredEl = null;
   appEl.innerHTML = `<div class="pill-shell${state.expanded ? ' expanded' : ''}" id="pill-shell">
     <div class="resize-edge" id="resize-edge"></div>
     ${headerHtml}
     <div class="rows-wrap">${rowsHtml}</div>
   </div>`;
 
+  // Sync live element pointer without dropping or re-animating the hovered state.
+  lastHoveredEl = appEl.querySelector<HTMLElement>('.is-hovered');
   if (lastCursorPos) {
     applyHoverAt(lastCursorPos);
   }
@@ -225,7 +220,7 @@ window.addEventListener('pointermove', (e) => {
   applyHoverAt({ x: e.clientX, y: e.clientY });
 });
 
-appEl.addEventListener('pointerleave', () => {
+document.documentElement.addEventListener('mouseleave', () => {
   if (!dragging && !resizing) applyHoverAt(null);
 });
 

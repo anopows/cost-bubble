@@ -1426,7 +1426,7 @@ impl HudController {
                     token_tone: token_tone(ctx_tokens),
                     token_fill: fill,
                     agent_count,
-                    opacity: row_opacity(is_current, expanded, decay, is_idle_fallback_row),
+                    opacity: (row_opacity(is_current, expanded, decay, is_idle_fallback_row) * 100.0).round() / 100.0,
                     burn_hot: spend.is_some_and(|s| s.is_burn_hot(now)),
                     cache_warn_percent: stats.and_then(|s| s.cache_warning_percent(ctx_tokens)),
                     inline_tokens: inline,
