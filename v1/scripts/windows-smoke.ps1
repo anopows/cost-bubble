@@ -63,6 +63,10 @@ public static class Desktop {
     [DllImport("user32")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
     [DllImport("user32", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,System.Text.StringBuilder text,int limit);
     [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h);
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X,Y; }
+    [DllImport("user32")] public static extern IntPtr WindowFromPoint(Point p);
+    [DllImport("user32")] public static extern IntPtr GetAncestor(IntPtr h,uint flags);
+    [DllImport("user32")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int height,uint flags);
     [DllImport("user32")] public static extern bool SetCursorPos(int x,int y);
     [DllImport("user32")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
     [DllImport("user32")] public static extern bool ShowWindow(IntPtr h,int cmd);
@@ -101,10 +105,21 @@ try {
     $hud=Start-Process $bin -PassThru
     # Bring the provider forward after starting the tray application, as on a user's desktop.
     Wait-For 'HUD window creation' { (Handle 'Cost Bubble') -ne [IntPtr]::Zero }
-    $shell = New-Object -ComObject WScript.Shell
-    [void]$shell.AppActivate($hostApp.Id)
-    $null=[Desktop]::SetForegroundWindow($hostWindow)
-    Wait-For 'provider foreground' { [Desktop]::GetForegroundWindow() -eq $hostWindow }
+    # Windows can refuse programmatic foreground requests from the runner process.
+    # Give the fixture a real click, exclusively inside its own client area.
+    $fixtureBounds = Bounds $hostWindow
+    $point = [Desktop+Point]::new()
+    $point.X = $fixtureBounds.Left + 45
+    $point.Y = $fixtureBounds.Top + 220
+    $null=[Desktop]::SetWindowPos($hostWindow,[IntPtr](-1),0,0,0,0,0x13)
+    try {
+        Wait-For 'fixture under pointer' { [Desktop]::GetAncestor([Desktop]::WindowFromPoint($point),2) -eq $hostWindow }
+        $null=[Desktop]::SetCursorPos($point.X,$point.Y)
+        Click
+        Wait-For 'provider foreground' { [Desktop]::GetForegroundWindow() -eq $hostWindow }
+    } finally {
+        $null=[Desktop]::SetWindowPos($hostWindow,[IntPtr](-2),0,0,0,0,0x13)
+    }
     Wait-For 'visible HUD' { Visible 'Cost Bubble' }
     $pill=Handle 'Cost Bubble'
     $scale=[Desktop]::GetDpiForWindow($pill)/96.0
