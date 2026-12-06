@@ -134,6 +134,7 @@ try {
     if ($env:RUNNER_TEMP) {
         Add-Type -AssemblyName System.Drawing
         $d = Bounds (Handle 'Cost Bubble Detail')
+        $r = Bounds $pill
         $top = [Math]::Min($r.Top,$d.Top)
         $bottom = [Math]::Max((Bounds $pill).Bottom,$d.Bottom)
         $left = [Math]::Min($r.Left,$d.Left)
@@ -146,13 +147,15 @@ try {
         } finally { $g.Dispose(); $image.Dispose() }
     }
     Click
-    $null=[Desktop]::SetCursorPos($r.Left+20*$scale,$r.Top+410*$scale)
+    $null=[Desktop]::SetCursorPos($point.X,$point.Y)
+    if ([Desktop]::GetAncestor([Desktop]::WindowFromPoint($point),2) -ne $hostWindow) { throw 'Outside click did not target the provider' }
     Start-Sleep -Milliseconds 800
     if (!(Visible 'Cost Bubble Detail') -or [Desktop]::GetForegroundWindow() -ne $hostWindow) { throw 'Pin or non-activating click failed' }
     Click
     Wait-For 'outside-click dismissal' { !(Visible 'Cost Bubble Detail') }
     $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+12*$scale)
     Wait-For 'rows after dismissal' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 60*$scale }
+    $r=Bounds $pill
     $null=[Desktop]::SetCursorPos($r.Left+120*$scale,$r.Top+57*$scale)
     Click
     Wait-For 'second chat deep link' { (Test-Path $receipt) -and ([IO.File]::ReadAllText($receipt) -eq "claude://claude.ai/epitaxy/$secondRoute") }

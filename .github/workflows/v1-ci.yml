@@ -27,7 +27,7 @@ jobs:
           $dest = Join-Path $env:RUNNER_TEMP CostBubbleInstalled
           $p = Start-Process $setup.FullName -ArgumentList "/S /D=$dest" -Wait -PassThru
           if ($p.ExitCode) { exit $p.ExitCode }
-          ./v1/scripts/windows-smoke.ps1 -Binary (Join-Path $dest 'cost-bubble.exe')
+          ./v1/scripts/windows-test-desktop.ps1 -Binary (Join-Path $dest 'cost-bubble.exe')
       - name: Save test preview
         if: "!cancelled()"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
