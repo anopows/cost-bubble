@@ -6,8 +6,12 @@ $roaming = [Environment]::GetFolderPath('ApplicationData')
 $prefs = Join-Path $roaming 'io.github.anopows.cost-bubble'
 $sessions = Join-Path $roaming 'Claude/claude-code-sessions'
 if ((Test-Path $prefs) -or (Test-Path $sessions)) { throw 'This fixture requires a fresh Windows test account.' }
-$tmp = New-Item -Type Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("cb-smoke-"+[guid]::NewGuid()))
-$env:CLAUDE_CONFIG_DIR = Join-Path $tmp 'claude-config'
+$fixtureDir = Join-Path ([IO.Path]::GetTempPath()) ("cb-smoke-"+[guid]::NewGuid())
+[void][IO.Directory]::CreateDirectory($fixtureDir)
+$fixtureSource = Join-Path $fixtureDir 'fixture.cs'
+$fixtureExe = Join-Path $fixtureDir 'Claude.exe'
+$receipt = Join-Path $fixtureDir 'opened-uri.txt'
+$env:CLAUDE_CONFIG_DIR = Join-Path $fixtureDir 'claude-config'
 $project = New-Item -Type Directory -Force "$env:CLAUDE_CONFIG_DIR/projects/smoke"
 $secondRoute = $null
 $records = New-Item -Type Directory -Force (Join-Path $sessions 'test/workspace')
@@ -42,8 +46,8 @@ class Fixture {
     }
 }
 '@
-$fixture | Set-Content "$tmp/fixture.cs"
-& "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe "/out:$tmp/Claude.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "$tmp/fixture.cs"
+[IO.File]::WriteAllText($fixtureSource, $fixture)
+& "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe "/out:$fixtureExe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll $fixtureSource
 if ($LASTEXITCODE) { throw 'Fixture compilation failed' }
 Add-Type -TypeDefinition @'
 using System;
@@ -64,9 +68,10 @@ public static class Desktop {
 '@
 function Wait-For($label,[scriptblock]$check) {
     for ($i=0;$i -lt 120;$i++) { if (& $check) { return }; Start-Sleep -Milliseconds 125 }
+    Get-Process -Name Claude,cost-bubble -ErrorAction SilentlyContinue | Format-Table Id,MainWindowHandle,MainWindowTitle | Out-Host
     throw "Timed out waiting for $label. Foreground HWND $([Desktop]::GetForegroundWindow())"
 }
-function Handle($title) { [Desktop]::FindWindow($null,$title) }
+function Handle($title) { [Desktop]::FindWindow([NullString]::Value,$title) }
 function Visible($title) { [Desktop]::IsWindowVisible((Handle $title)) }
 function Bounds($h) { $r=[Desktop+Rect]::new(); $null=[Desktop]::GetWindowRect($h,[ref]$r); $r }
 function Click { [Desktop]::mouse_event(2,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [Desktop]::mouse_event(4,0,0,0,[UIntPtr]::Zero) }
@@ -77,8 +82,8 @@ if (Test-Path 'Registry::HKEY_CLASSES_ROOT/claude') { throw 'An existing Claude 
 $null = New-Item -Force "$protocol/shell/open/command"
 Set-Item "$protocol" -Value 'URL:Smoke Claude Protocol'
 $null = New-ItemProperty $protocol -Name 'URL Protocol' -Value ''
-Set-Item "$protocol/shell/open/command" -Value ('"'+$tmp.FullName+'\Claude.exe" "%1"')
-$hostApp=Start-Process "$tmp/Claude.exe" -PassThru
+Set-Item "$protocol/shell/open/command" -Value ('"'+$fixtureExe+'" "%1"')
+$hostApp=Start-Process $fixtureExe -PassThru
 try {
     Wait-For 'fixture window' { (Handle 'Windows smoke chat') -ne 0 }
     $hostWindow=Handle 'Windows smoke chat'
@@ -96,6 +101,20 @@ try {
     Wait-For 'two expanded rows' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 60*$scale }
     $null=[Desktop]::SetCursorPos($r.Left+19*$scale,$r.Top+36*$scale)
     Wait-For 'cost breakdown' { Visible 'Cost Bubble Detail' }
+    if ($env:RUNNER_TEMP) {
+        Add-Type -AssemblyName System.Drawing
+        $d = Bounds (Handle 'Cost Bubble Detail')
+        $top = [Math]::Min($r.Top,$d.Top)
+        $bottom = [Math]::Max((Bounds $pill).Bottom,$d.Bottom)
+        $left = [Math]::Min($r.Left,$d.Left)
+        $right = [Math]::Max($r.Right,$d.Right)
+        $image = [Drawing.Bitmap]::new($right-$left,$bottom-$top)
+        $g = [Drawing.Graphics]::FromImage($image)
+        try {
+            $g.CopyFromScreen($left,$top,0,0,$image.Size)
+            $image.Save((Join-Path $env:RUNNER_TEMP 'windows-hud.png'),[Drawing.Imaging.ImageFormat]::Png)
+        } finally { $g.Dispose(); $image.Dispose() }
+    }
     Click
     $null=[Desktop]::SetCursorPos($r.Left+20*$scale,$r.Top+410*$scale)
     Start-Sleep -Milliseconds 800
@@ -106,7 +125,7 @@ try {
     Wait-For 'rows after dismissal' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 60*$scale }
     $null=[Desktop]::SetCursorPos($r.Left+120*$scale,$r.Top+57*$scale)
     Click
-    Wait-For 'second chat deep link' { (Test-Path "$tmp/opened-uri.txt") -and ([IO.File]::ReadAllText("$tmp/opened-uri.txt") -eq "claude://claude.ai/epitaxy/$secondRoute") }
+    Wait-For 'second chat deep link' { (Test-Path $receipt) -and ([IO.File]::ReadAllText($receipt) -eq "claude://claude.ai/epitaxy/$secondRoute") }
     $null=[Desktop]::ShowWindow($hostWindow,6)
     Wait-For 'HUD hidden after minimize' { !(Visible 'Cost Bubble') }
     Write-Output "PASS Windows desktop at ${scale}x: UIA sidebar, hover, pin, outside click, focus, registered chat link and minimize."
