@@ -60,6 +60,8 @@ public static class Desktop {
     [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32")] public static extern bool GetWindowRect(IntPtr h,out Rect r);
     [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+    [DllImport("user32", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,System.Text.StringBuilder text,int limit);
     [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32")] public static extern bool SetCursorPos(int x,int y);
     [DllImport("user32")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
@@ -68,6 +70,13 @@ public static class Desktop {
 '@
 function Wait-For($label,[scriptblock]$check) {
     for ($i=0;$i -lt 120;$i++) { if (& $check) { return }; Start-Sleep -Milliseconds 125 }
+    $front = [Desktop]::GetForegroundWindow()
+    $procId = [uint32]0
+    [void][Desktop]::GetWindowThreadProcessId($front,[ref]$procId)
+    $caption = [Text.StringBuilder]::new(256)
+    [void][Desktop]::GetWindowText($front,$caption,256)
+    Write-Host "Foreground process $procId ($((Get-Process -Id $procId -ErrorAction Ignore).ProcessName)), caption [$caption]"
+    Write-Host "HUD HWND $(Handle 'Cost Bubble'), fixture HWND $(Handle 'Windows smoke chat')"
     Get-Process -Name Claude,cost-bubble -ErrorAction SilentlyContinue | Format-Table Id,MainWindowHandle,MainWindowTitle | Out-Host
     throw "Timed out waiting for $label. Foreground HWND $([Desktop]::GetForegroundWindow())"
 }
@@ -90,6 +99,12 @@ try {
     $null=[Desktop]::SetForegroundWindow($hostWindow)
     $null=[Desktop]::SetCursorPos(1,1)
     $hud=Start-Process $bin -PassThru
+    # Bring the provider forward after starting the tray application, as on a user's desktop.
+    Wait-For 'HUD window creation' { (Handle 'Cost Bubble') -ne [IntPtr]::Zero }
+    $shell = New-Object -ComObject WScript.Shell
+    [void]$shell.AppActivate($hostApp.Id)
+    $null=[Desktop]::SetForegroundWindow($hostWindow)
+    Wait-For 'provider foreground' { [Desktop]::GetForegroundWindow() -eq $hostWindow }
     Wait-For 'visible HUD' { Visible 'Cost Bubble' }
     $pill=Handle 'Cost Bubble'
     $scale=[Desktop]::GetDpiForWindow($pill)/96.0
