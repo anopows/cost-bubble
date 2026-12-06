@@ -182,7 +182,8 @@ def spend_stats(events, unit, now=None):
     amounts = [cost for _, cost in events]
     return {"average": sum(amounts) / len(amounts), "peak": max(amounts), "last": amounts[-1],
             "unit": unit, "asOf": now,
-            "score": sum(cost * 0.5 ** (max(0, now - when) / 150) for when, cost in events)}
+            "score": sum(cost * 0.5 ** (max(0, now - when) / 150) for when, cost in events),
+            "turns": [round(cost, 5) for _, cost in events[-12:]]}
 
 
 def cost_event(stamp, cost):
@@ -231,6 +232,8 @@ def read_cost(provider, session, catalog=None):
 def main():
     if sys.argv[1:2] in (["--overview"], ["--helpers"]) and len(sys.argv) == 3:
         return usage_activity.overview(sys.argv[2], HOME, metadata_only=sys.argv[1] == "--helpers")
+    if sys.argv[1:] == ["--daily-summary"]:
+        return local_usage.daily_summary(HOME)
     if sys.argv[1:] == ["--check-bundle"]:
         return {"reader": True, "pricing": len(pricing._load_snapshot()) > 0}
     if sys.argv[1:2] in (["--report"], ["--today"]) and sys.argv[2:] in (["claude"], ["antigravity"], ["codex"]):

@@ -6,6 +6,38 @@ struct Snapshot: Decodable {
     let title: String?
 }
 
+struct DailyTotal: Decodable, Equatable {
+    let cost: Double?
+    let partial: Bool
+
+    var display: String {
+        (partial && cost != nil ? "≥" : "") + formattedCost(cost, pending: false)
+    }
+}
+
+struct DailySummary: Decodable, Equatable {
+    var codex: DailyTotal?
+    var claude: DailyTotal?
+    var antigravity: DailyTotal?
+    var total: DailyTotal
+
+    mutating func merging(_ provider: String, value: DailyTotal) {
+        switch provider {
+        case "codex": codex = value
+        case "claude": claude = value
+        case "antigravity": antigravity = value
+        default: return
+        }
+        let entries = [codex, claude, antigravity]
+        let known = entries.compactMap { $0?.cost }
+        let anyMissing = entries.contains { $0 == nil || $0?.cost == nil }
+        let anyPartial = entries.contains { $0?.partial == true }
+        total = known.isEmpty
+            ? DailyTotal(cost: nil, partial: false)
+            : DailyTotal(cost: known.reduce(0, +), partial: anyPartial || anyMissing)
+    }
+}
+
 struct Usage: Decodable {
     let cost: Double?
     let ended: Double?
@@ -15,9 +47,28 @@ struct Usage: Decodable {
     let cacheReadTokens: Int?
     var cacheWriteTokens: Int? = nil
     var partialCost: Bool? = nil
+    var uncachedCost: Double? = nil
+    var cachedCost: Double? = nil
+    var outputCost: Double? = nil
+    var subagentCost: Double? = nil
 
     var displayCost: String {
         (partialCost == true && cost != nil ? "≥" : "") + formattedCost(cost, pending: false)
+    }
+
+    var totalPromptTokens: Int {
+        (inputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0)
+    }
+
+    var cacheHitPercent: Int? {
+        guard let cached = cacheReadTokens, totalPromptTokens > 0 else { return nil }
+        return Int((Double(cached) * 100.0 / Double(totalPromptTokens)).rounded())
+    }
+
+    func cacheWarningPercent(contextTokens: Int?) -> Int? {
+        guard let pct = cacheHitPercent, pct < 60 else { return nil }
+        guard (contextTokens ?? 0) >= 80_000 || totalPromptTokens >= 150_000 else { return nil }
+        return pct
     }
 
     func including(_ children: [Usage]) -> Usage {
@@ -30,9 +81,13 @@ struct Usage: Decodable {
         let partial = known.count < children.count + 1 || ([self] + children).contains { $0.partialCost == true }
         let sum = known.reduce(0, +)
         let estimated = known.isEmpty || (partial && sum == 0) ? nil : sum
+        let childSpend = children.compactMap(\.cost).reduce(0, +)
+        let mergedSub = (subagentCost ?? 0) + childSpend
         return Usage(cost: estimated, ended: ended, calls: total(\.calls), inputTokens: total(\.inputTokens),
                      outputTokens: total(\.outputTokens), cacheReadTokens: total(\.cacheReadTokens),
-                     cacheWriteTokens: total(\.cacheWriteTokens), partialCost: partial)
+                     cacheWriteTokens: total(\.cacheWriteTokens), partialCost: partial,
+                     uncachedCost: uncachedCost, cachedCost: cachedCost, outputCost: outputCost,
+                     subagentCost: mergedSub > 0 ? mergedSub : nil)
     }
 }
 
@@ -64,17 +119,28 @@ struct DisplayRow: Equatable {
     let title: String
     let tooltip: String
     let current: Bool
+    let showArrow: Bool
     let contextFraction: Double?
+    let contextTokens: Int?
     let agentCount: Int
+    let opacity: CGFloat
+    let burnHot: Bool
+    let cacheWarnPercent: Int?
 }
 
 func usageTip(_ usage: Usage?, amount: String) -> String {
-    var parts = ["Session estimate  " + amount]
+    var parts = ["Today’s estimate  " + amount]
     if let calls = usage?.calls { parts.append("\(calls.formatted()) model calls") }
     if let input = usage?.inputTokens, let output = usage?.outputTokens {
         parts.append("\(input.formatted()) input · \(output.formatted()) output tokens")
     }
-    if let cached = usage?.cacheReadTokens, cached > 0 { parts.append("\(cached.formatted()) cache-read tokens") }
+    if let cached = usage?.cacheReadTokens, cached > 0 {
+        if let pct = usage?.cacheHitPercent {
+            parts.append("\(cached.formatted()) cache-read tokens (\(pct)% cache hit)")
+        } else {
+            parts.append("\(cached.formatted()) cache-read tokens")
+        }
+    }
     return parts.joined(separator: "\n")
 }
 

@@ -1,12 +1,15 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 
 final class Controller: NSObject, NSApplicationDelegate {
-    let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
-                        backing: .buffered, defer: false)
+    let panel = HUDPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                         backing: .buffered, defer: false)
     let dragSurface = DragSurface()
     let header = NSView(), controls = NSView(), headerText = NSTextField(labelWithString: "")
-    let detailPanel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    let detailPanel = HUDPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                               backing: .buffered, defer: false)
+    let detailSurface = HoverVisualEffectView()
     let breakdown = BreakdownView()
     var lines: [ChatLine] = []
     var currentTitle = ""
@@ -16,18 +19,29 @@ final class Controller: NSObject, NSApplicationDelegate {
     var notice: (text: String, until: Date)?
     var navigationTicket = 0
     var lastPickerShortcut = Date.distantPast
-    var pinned = false, todayPrices = false, fitTitles = false
-    var scopeButton = NSButton(title: "", target: nil, action: nil)
+    var pinned = false
+    var fitTitles = UserDefaults.standard.bool(forKey: "fitTitles")
     var pillFrame = CGRect.zero
-    var suppressHover = false, showAll = false
-    var order = SessionOrder.recent, renderedOrder = SessionOrder.recent
+    var suppressHover = false
+    var showAll = UserDefaults.standard.bool(forKey: "showAllChats")
+    var hudHidden = UserDefaults.standard.bool(forKey: "hudHidden")
+    var order = SessionOrder(rawValue: UserDefaults.standard.string(forKey: "sessionOrder") ?? "") ?? .decay
+    var renderedOrder = SessionOrder.decay
     var lockedDetail: RowTarget?
+    var hoveredDetail: RowTarget?
+    var hoverActive = false
+    var collapseTimer: Timer?
     var spending: [String: (time: Date, value: SpendDetail?)] = [:]
     var spendInFlight = false
     var activity: [String: [String: SpendDetail]] = [:]
     var renderedZoom: CGFloat = 0
     var zoomSteps = min(4, max(-2, UserDefaults.standard.integer(forKey: "listZoomSteps")))
     var dailyReports: [String: [String: Usage]] = [:]
+    var rawDailyTotal: [String: DailyTotal] = [:]
+    var rawDailyCount: [String: Int] = [:]
+    var dailySummary: DailySummary?
+    var dailySummaryPending = false
+    var lastDailySummary = Date.distantPast
     var displayedRows: [DisplayRow] = []
     var recentChats: [RecentChat] = []
     var nextList = Date.distantPast
@@ -41,20 +55,21 @@ final class Controller: NSObject, NSApplicationDelegate {
     var reportPending = Set<String>()
     var activeProvider: String? { active?.components(separatedBy: "/").first }
     var statusItem: NSStatusItem?
+    var hotKeyHandler: EventHandlerRef?
+    var hotKeyRefs: [EventHotKeyRef] = []
+    var hotKeysActive = false
+
     func applicationDidFinishLaunching(_ note: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Session HUD"
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Cost Bubble"
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "gauge.medium", accessibilityDescription: name)
+        item.button?.imagePosition = .imageLeading
         if item.button?.image == nil { item.button?.title = "Σ" }
-        item.button?.toolTip = name
-        let menu = NSMenu()
-        menu.addItem(withTitle: name, action: nil, keyEquivalent: "")
-        menu.addItem(withTitle: "Open Accessibility Settings…", action: #selector(openPermissions), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Quit " + name, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        item.menu = menu
         statusItem = item
+        updateStatusMenu()
         configurePanels()
+        setupZoomShortcuts()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(tick),
             name: NSWorkspace.didActivateApplicationNotification, object: nil)
         Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.tick() }
@@ -66,7 +81,12 @@ final class Controller: NSObject, NSApplicationDelegate {
             let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
             _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
         }
+        refreshDailySummary()
         tick()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        unregisterZoomHotKeys()
     }
 
     func configurePanels() {
@@ -77,43 +97,59 @@ final class Controller: NSObject, NSApplicationDelegate {
         panel.becomesKeyOnlyIfNeeded = true
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
+        panel.onZoomStep = { [weak self] in self?.changeZoom($0) }
+        panel.onZoomReset = { [weak self] in self?.actualSize() }
+        panel.onEscape = { [weak self] in self?.handleEscape() }
+
         let bg = dragSurface
         bg.wantsLayer = true
+        bg.material = .hudWindow
+        bg.blendingMode = .behindWindow
+        bg.state = .active
         bg.appearance = NSAppearance(named: .darkAqua)
-        bg.layer?.backgroundColor = NSColor(srgbRed: 0.13, green: 0.13, blue: 0.14, alpha: 1).cgColor
-        bg.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
         bg.layer?.borderWidth = 1
-        bg.layer?.cornerRadius = 8
+        bg.layer?.cornerRadius = 9
         bg.layer?.masksToBounds = true
+        bg.setGlassStyle(expanded: false)
         panel.contentView = bg
+
         detailPanel.isOpaque = false
         detailPanel.backgroundColor = .clear
         detailPanel.hasShadow = true
         detailPanel.level = .floating
+        detailPanel.becomesKeyOnlyIfNeeded = true
         detailPanel.hidesOnDeactivate = false
-        detailPanel.ignoresMouseEvents = true
+        detailPanel.ignoresMouseEvents = false
         detailPanel.collectionBehavior = panel.collectionBehavior
-        let detail = NSVisualEffectView()
+        detailPanel.onZoomStep = { [weak self] in self?.changeZoom($0) }
+        detailPanel.onZoomReset = { [weak self] in self?.actualSize() }
+        detailPanel.onEscape = { [weak self] in self?.handleEscape() }
+
+        let detail = detailSurface
         detail.material = .hudWindow
         detail.blendingMode = .behindWindow
         detail.state = .active
         detail.appearance = bg.appearance
         detail.wantsLayer = true
-        detail.layer?.cornerRadius = 8
+        detail.layer?.cornerRadius = 9
         detail.layer?.masksToBounds = true
-        detailPanel.contentView = detail
-        detail.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        detail.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
         detail.layer?.borderWidth = 1
+        detail.hoverChanged = { [weak self] in self?.handleHoverEvent() }
+        detailPanel.contentView = detail
+
         breakdown.wantsLayer = true
-        breakdown.layer?.backgroundColor = NSColor(srgbRed: 0.065, green: 0.069, blue: 0.080, alpha: 0.92).cgColor
+        breakdown.layer?.backgroundColor = NSColor(srgbRed: 0.06, green: 0.066, blue: 0.088, alpha: 0.86).cgColor
+        breakdown.onSelectSubagent = { [weak self] subID in self?.openSubagent(id: subID) }
         detail.addSubview(breakdown)
+
         configureHeader()
         header.isHidden = true
         bg.addSubview(header)
         dragSurface.rowAt = { [weak self] in self?.target(at: $0) }
         dragSurface.openRow = { [weak self] in self?.openChat($0) }
         dragSurface.zoomBy = { [weak self] in self?.changeZoom($0) }
-        dragSurface.hoverChanged = { [weak self] in self?.updateHover() }
+        dragSurface.hoverChanged = { [weak self] in self?.handleHoverEvent() }
     }
 
     @objc func openPermissions() {
@@ -122,18 +158,65 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
     }
 
+    func pointerInsideHUD() -> Bool {
+        let mouse = NSEvent.mouseLocation
+        if panel.isVisible && panel.frame.contains(mouse) { return true }
+        if detailPanel.isVisible && detailPanel.frame.insetBy(dx: -4, dy: -6).contains(mouse) { return true }
+        return false
+    }
+
+    func handleHoverEvent() {
+        if pointerInsideHUD() {
+            collapseTimer?.invalidate()
+            collapseTimer = nil
+            hoverActive = true
+            updateHover()
+        } else {
+            scheduleCollapseIfOutside()
+        }
+    }
+
+    func scheduleCollapseIfOutside() {
+        guard collapseTimer == nil else { return }
+        collapseTimer = Timer.scheduledTimer(withTimeInterval: 0.24, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.collapseTimer = nil
+            if !self.pointerInsideHUD() {
+                self.hoverActive = false
+                self.hoveredDetail = nil
+                self.suppressHover = false
+                self.updateHover()
+            }
+        }
+    }
+
     func updateHover() {
-        guard let scope, let provider = activeProvider, !pillFrame.isEmpty else { return }
-        let inside = panel.frame.contains(NSEvent.mouseLocation)
-        if !inside { suppressHover = false }
+        guard let scope, let provider = activeProvider, !pillFrame.isEmpty, !hudHidden else {
+            syncZoomHotKeys(active: false)
+            return
+        }
+        let inside = pointerInsideHUD()
+        if inside {
+            collapseTimer?.invalidate()
+            collapseTimer = nil
+            hoverActive = true
+        } else if hoverActive && collapseTimer == nil {
+            scheduleCollapseIfOutside()
+        }
+        if !inside && !hoverActive { suppressHover = false }
         if let lockedDetail, lockedDetail.chat.id != scope && !recentChats.contains(where: { $0.id == lockedDetail.chat.id }) {
             self.lockedDetail = nil
         }
-        let expanded = (inside || pinned || lockedDetail != nil) && !suppressHover && !dragSurface.dragging && panel.isVisible
+        let expanded = (inside || hoverActive || pinned || lockedDetail != nil) && !suppressHover && !dragSurface.dragging && !dragSurface.resizingLeft && panel.isVisible
+        // Only capture global shortcuts while the user is actively interacting with the HUD (not when pinned in background).
+        let shortcutsActive = panel.isVisible && (inside || panel.isKeyWindow || detailPanel.isKeyWindow)
+        syncZoomHotKeys(active: shortcutsActive)
+        if dragSurface.expandedGlass != expanded {
+            dragSurface.setGlassStyle(expanded: expanded)
+        }
         if expanded { refreshList(provider) }
         let daily = dailyReports[provider]
-        let prices = reports[provider]
-        let displayedPrices = todayPrices ? daily : prices
+        let lifetime = reports[provider]
         let current = recentChats.first { $0.id == scope }
         let selected = RecentChat(id: scope, title: currentTitle, updated: current?.updated)
         let now = Date().timeIntervalSince1970
@@ -144,71 +227,96 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         if expanded && !showAll {
             others = candidates.filter { chat in
-                daily?[chat.id] != nil || (metrics(chat.id)?.recentCost(seconds: 300, now: now) ?? 0) > 0 ||
+                daily?[chat.id] != nil || (metrics(chat.id)?.decayScore(now: now) ?? 0) >= SessionPresentation.burnCutoff ||
                 chat.updated.map { Calendar.current.isDateInToday(Date(timeIntervalSince1970: $0)) } == true
             }
         }
-        if order == .activity && expanded {
+        if order == .decay {
             others.sort { a, b in
-                let left = metrics(a.id)?.recentCost(seconds: 300, now: now) ?? 0
-                let right = metrics(b.id)?.recentCost(seconds: 300, now: now) ?? 0
-                return left == right ? (a.updated ?? 0) > (b.updated ?? 0) : left > right
+                let left = metrics(a.id)?.decayScore(now: now) ?? 0
+                let right = metrics(b.id)?.decayScore(now: now) ?? 0
+                if abs(left - right) > 1e-6 { return left > right }
+                let lc = daily?[a.id]?.cost ?? -1, rc = daily?[b.id]?.cost ?? -1
+                if lc != rc { return lc > rc }
+                return (a.updated ?? 0) > (b.updated ?? 0)
             }
         } else if order == .cost {
-            others.sort { a,b in
-                let left = displayedPrices?[a.id]?.cost ?? -1, right = displayedPrices?[b.id]?.cost ?? -1
+            others.sort { a, b in
+                let left = daily?[a.id]?.cost ?? -1, right = daily?[b.id]?.cost ?? -1
                 return left == right ? (a.updated ?? 0) > (b.updated ?? 0) : left > right
             }
         }
         let z = zoom
-        let rowH = (20*z).rounded()
+        dragSurface.zoom = z
+        let rowH = (20 * z).rounded()
         let visible = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? pillFrame
-        let capacity = max(1, Int((visible.height - 32*z)/rowH))
+        let capacity = max(1, Int((visible.height - 32 * z) / rowH))
         let compact = SessionPresentation.compact(others, now: now, metrics: metrics)
-        let chats = [selected] + (expanded ? Array(others.prefix(min(capacity-1,11))) : Array(compact.prefix(capacity-1)))
+        let chats = [selected] + (expanded ? Array(others.prefix(min(capacity - 1, 11))) : Array(compact.prefix(capacity - 1)))
         if let lockedDetail, !chats.contains(where: { $0.id == lockedDetail.chat.id }) {
             self.lockedDetail = nil
             updateHover()
             return
         }
         refreshTokenDetails(provider, chats: chats)
+        let showArrow = chats.count > 1
         let rows = chats.map { chat -> DisplayRow in
-            let stats = displayedPrices?[chat.id]
-            let amount = stats?.displayCost ?? formattedCost(nil, pending: displayedPrices == nil)
-            let fraction = tokenDetails[provider + "/" + chat.id]?.detail?.fraction
-            return DisplayRow(amount: amount, title: chat.title, tooltip: usageTip(stats, amount: amount),
-                              current: chat.id == scope, contextFraction: fraction, agentCount: helpers(provider, chat.id).filter { !$0.reviewer }.count)
+            let stats = daily?[chat.id]
+            let amount: String
+            if let stats {
+                amount = stats.displayCost
+            } else if daily != nil {
+                amount = "$0.00"
+            } else {
+                amount = formattedCost(nil, pending: true)
+            }
+            let detail = tokenDetails[provider + "/" + chat.id]?.detail
+            let spend = metrics(chat.id)
+            let decay = spend?.decayScore(now: now) ?? 0
+            let isCurrent = chat.id == scope
+            return DisplayRow(
+                amount: amount,
+                title: chat.title,
+                tooltip: usageTip(stats, amount: amount),
+                current: isCurrent,
+                showArrow: showArrow,
+                contextFraction: detail?.fraction,
+                contextTokens: detail?.context,
+                agentCount: helpers(provider, chat.id).filter { !$0.reviewer }.count,
+                opacity: SessionPresentation.rowOpacity(current: isCurrent, expanded: expanded, decayScore: decay),
+                burnHot: spend?.isBurnHot(now: now) ?? false,
+                cacheWarnPercent: stats?.cacheWarningPercent(contextTokens: detail?.context)
+            )
         }
-        let h = expanded ? (32*z).rounded()+rowH*CGFloat(rows.count) : pillFrame.height + rowH * CGFloat(rows.count-1)
-        let idealTop = pillFrame.midY + (26*z).rounded() + rowH/2
-        let y = expanded ? min(max(idealTop - h, visible.minY), max(visible.minY, visible.maxY-h)) : min(max(pillFrame.maxY-h, visible.minY), visible.maxY-h)
-        let frame = NSRect(x:pillFrame.minX, y:y, width:pillFrame.width, height:h)
+        let h = expanded ? (32 * z).rounded() + rowH * CGFloat(rows.count) : pillFrame.height + rowH * CGFloat(rows.count - 1)
+        let idealTop = pillFrame.midY + (26 * z).rounded() + rowH / 2
+        let y = expanded ? min(max(idealTop - h, visible.minY), max(visible.minY, visible.maxY - h)) : min(max(pillFrame.maxY - h, visible.minY), visible.maxY - h)
+        let frame = NSRect(x: pillFrame.minX, y: y, width: pillFrame.width, height: h)
         let needsLayout = frame.size != panel.frame.size || header.isHidden == expanded || renderedZoom != z
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         header.isHidden = !expanded
         if expanded {
-            func total(_ report: [String: Usage]?) -> String {
-                guard let report else { return "…" }
-                let values = chats.compactMap { report[$0.id]?.cost }
-                guard !values.isEmpty else { return "—" }
-                let partial = chats.contains { report[$0.id]?.partialCost == true }
-                return (partial ? "≥" : "") + formattedCost(values.reduce(0,+), pending: false)
+            let amountText: String
+            if let total = rawDailyTotal[provider] {
+                amountText = total.display
+            } else if daily != nil {
+                let sum = chats.compactMap { daily?[$0.id]?.cost }.reduce(0, +)
+                amountText = formattedCost(sum, pending: false)
+            } else {
+                amountText = "…"
             }
-            let today = total(daily)
-            let totals = today + " / " + total(prices)
-            let totalText = notice.flatMap { $0.until > Date() ? $0.text : nil } ?? totals
-            if headerText.stringValue != totalText || renderedZoom != z || (scopeButton.state == .on) != todayPrices {
-                let text = NSMutableAttributedString(string: totalText, attributes: [
-                    .font: NSFont.systemFont(ofSize: 12.5*z, weight: .semibold),
-                    .foregroundColor: NSColor(srgbRed: 0.77, green: 0.86, blue: 0.98, alpha: 0.77)])
-                text.addAttribute(.font, value: NSFont.systemFont(ofSize: 14.5*z, weight: .bold),
-                                  range: NSRange(location: 0, length: min((totalText as NSString).length, (today as NSString).length)))
-                if totalText == totals {
-                    let selected = todayPrices ? NSRange(location: 0,length: (today as NSString).length) :
-                        NSRange(location: (today as NSString).length+3, length: (total(prices) as NSString).length)
-                    text.addAttribute(.foregroundColor, value: NSColor.white, range: selected)
-                }
-                scopeButton.state = todayPrices ? .on : .off
+            let count = rawDailyCount[provider] ?? 0
+            let suffix = count > 0 ? "  today · \(count)" : "  today"
+            let fullText = notice.flatMap { $0.until > Date() ? $0.text : nil } ?? (amountText + suffix)
+            if headerText.stringValue != fullText || renderedZoom != z {
+                let text = NSMutableAttributedString(string: fullText, attributes: [
+                    .font: NSFont.systemFont(ofSize: 11.5 * z, weight: .medium),
+                    .foregroundColor: NSColor(srgbRed: 0.77, green: 0.86, blue: 0.98, alpha: 0.78)])
+                let leadLen = min((fullText as NSString).length, (amountText as NSString).length)
+                text.addAttributes([
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 14.5 * z, weight: .bold),
+                    .foregroundColor: NSColor.white
+                ], range: NSRange(location: 0, length: leadLen))
                 headerText.attributedStringValue = text
             }
         }
@@ -226,11 +334,11 @@ final class Controller: NSObject, NSApplicationDelegate {
                         guard let self, let line, !line.isHidden, self.rowChats.indices.contains(index) else { return }
                         self.openChat(RowTarget(part: .title, revision: self.revision, chat: self.rowChats[index]))
                     }
-                    line.frame = NSRect(x: 10*z, y: expanded ? h-26*z-rowH*CGFloat(index+1) : h-(pillFrame.height+rowH)/2-rowH*CGFloat(index),
-                                        width: frame.width-19*z, height: rowH)
+                    line.frame = NSRect(x: 10 * z, y: expanded ? h - 26 * z - rowH * CGFloat(index + 1) : h - (pillFrame.height + rowH) / 2 - rowH * CGFloat(index),
+                                        width: frame.width - 19 * z, height: rowH)
                 }
             }
-            header.frame = NSRect(x: 10*z, y:h-26*z, width:frame.width-16*z, height:20*z)
+            header.frame = NSRect(x: 10 * z, y: h - 26 * z, width: frame.width - 16 * z, height: 20 * z)
             if expanded { positionHeader(header.frame.width, z) }
             displayedRows = rows
             renderedZoom = z
@@ -240,7 +348,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         updateCostDetail(chats, provider: provider, expanded: expanded)
         if provider == "claude" {
             let candidates = ([selected] + others).filter {
-                max($0.updated ?? 0, prices?[$0.id]?.ended ?? 0) >= now - 3600
+                max($0.updated ?? 0, lifetime?[$0.id]?.ended ?? 0) >= now - 3600
             }
             let oldest = candidates.min {
                 (spending[provider + "/" + $0.id]?.time ?? .distantPast) <
@@ -252,51 +360,82 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     func updateCostDetail(_ chats: [RecentChat], provider: String, expanded: Bool) {
         let lockedIndex = lockedDetail.flatMap { locked in chats.firstIndex { $0.id == locked.chat.id } }
-        let hovered = lockedIndex != nil ? (lockedDetail?.part == .tokens ? lockedIndex : nil) : expanded ? lines.indices.first(where: { i in
-            guard i < chats.count else { return false }
-            let line = lines[i]
-            let point = line.convert(panel.mouseLocationOutsideOfEventStream, from: nil)
-            return line.bars.frame.insetBy(dx: -2, dy: -2).contains(point)
-        }) : nil
-        for (i,line) in lines.enumerated() {
-            let hidden = i != hovered
+        let mouse = NSEvent.mouseLocation
+        let inDetailOrGap = detailPanel.isVisible && detailPanel.frame.insetBy(dx: -4, dy: -8).contains(mouse)
+
+        var hoveredTokenIndex: Int?
+        var hoveredPriceIndex: Int?
+        if expanded && lockedIndex == nil {
+            for i in chats.indices where i < lines.count {
+                let line = lines[i]
+                let point = line.convert(panel.mouseLocationOutsideOfEventStream, from: nil)
+                if line.bars.frame.insetBy(dx: -2, dy: -2).contains(point) {
+                    hoveredTokenIndex = i
+                    hoveredDetail = RowTarget(part: .tokens, revision: revision, chat: chats[i])
+                    break
+                } else if line.price.frame.insetBy(dx: -2, dy: -1).contains(point) {
+                    hoveredPriceIndex = i
+                    hoveredDetail = RowTarget(part: .price, revision: revision, chat: chats[i])
+                    break
+                }
+            }
+            if hoveredTokenIndex == nil && hoveredPriceIndex == nil {
+                if (inDetailOrGap || collapseTimer != nil), let prev = hoveredDetail,
+                   let idx = chats.firstIndex(where: { $0.id == prev.chat.id }) {
+                    if prev.part == .tokens { hoveredTokenIndex = idx } else { hoveredPriceIndex = idx }
+                } else {
+                    hoveredDetail = nil
+                }
+            }
+        }
+
+        let activeTokenIndex = lockedIndex != nil ? (lockedDetail?.part == .tokens ? lockedIndex : nil) : hoveredTokenIndex
+        for (i, line) in lines.enumerated() {
+            let hidden = i != activeTokenIndex
             if hidden != line.tokenLabel.isHidden { line.tokenLabel.isHidden = hidden; line.needsLayout = true }
         }
-        guard expanded, let index = lockedIndex ?? lines.indices.first(where: { index in
-            guard index < chats.count else { return false }
-            let row = lines[index]
-            let point = row.convert(panel.mouseLocationOutsideOfEventStream, from: nil)
-            return row.price.frame.contains(point) || index == hovered
-        }) else {
+        guard expanded, let index = lockedIndex ?? hoveredTokenIndex ?? hoveredPriceIndex, index < chats.count else {
             detailPanel.orderOut(nil)
             return
         }
         let chat = chats[index]
-        let stats = (todayPrices ? dailyReports : reports)[provider]?[chat.id]
+        let todayStats = dailyReports[provider]?[chat.id]
+        let lifetimeStats = reports[provider]?[chat.id]
         let detail = tokenDetails[provider + "/" + chat.id]?.detail
-        if index == hovered {
+        if index == activeTokenIndex {
             let line = lines[index]
             let inline = inlineTokens(detail, helpers: helpers(provider, chat.id), loading: detailPending.contains(provider + "/" + chat.id))
             if line.tokenLabel.stringValue != inline { line.tokenLabel.stringValue = inline; line.needsLayout = true }
         }
         let content: CostBreakdown
-        if index == hovered {
+        if index == activeTokenIndex {
+            let tone = SessionPresentation.tokenTone(fraction: detail?.fraction, tokens: detail?.context)
+            let badge = SessionPresentation.tokenBadgeText(fraction: detail?.fraction, tokens: detail?.context)
             content = CostBreakdown(title: "Latest request input tokens", total: detail?.context?.formatted() ?? "—",
-                                    model: detail?.model, windowDescription: detail?.windowDescription ?? "Context window unavailable")
+                                    model: detail?.model, windowDescription: detail?.windowDescription ?? "Context window unavailable",
+                                    tokenTone: detail?.context != nil ? tone : nil,
+                                    tokenBadge: detail?.context != nil ? badge : nil)
         } else {
             let spend = provider == "claude" ? requestSpend(provider, chat: chat) : activity[provider]?[chat.id]
-            let other = (todayPrices ? reports : dailyReports)[provider]
-            let counterpart = other?[chat.id]?.displayCost ?? formattedCost(nil, pending: other == nil)
-            content = CostBreakdown.estimate(amount: displayedRows[index].amount, today: todayPrices,
-                counterpart: counterpart, stats: stats, model: detail?.model, spend: spend,
-                helpers: helpers(provider, chat.id), now: Date().timeIntervalSince1970)
+            let lifetimeText = lifetimeStats?.displayCost ?? formattedCost(nil, pending: reports[provider] == nil)
+            content = CostBreakdown.estimate(
+                amount: displayedRows[index].amount,
+                lifetime: lifetimeText,
+                stats: todayStats,
+                model: detail?.model,
+                spend: spend,
+                helpers: helpers(provider, chat.id),
+                contextTokens: detail?.context,
+                subagentsClickable: provider == "codex",
+                now: Date().timeIntervalSince1970
+            )
         }
         let visible = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? panel.frame
-        let width = min(max(panel.frame.width, 336*zoom), visible.width)
+        let width = min(max(panel.frame.width, 336 * zoom), visible.width)
         let h = breakdown.show(content, width: width, zoom: zoom)
         let y = panel.frame.minY - h - 4
-        let frame = NSRect(x: min(panel.frame.minX, visible.maxX-width),
-                           y: y >= visible.minY ? y : min(panel.frame.maxY+4, visible.maxY-h),
+        let frame = NSRect(x: min(panel.frame.minX, visible.maxX - width),
+                           y: y >= visible.minY ? y : min(panel.frame.maxY + 4, visible.maxY - h),
                            width: width, height: h)
         if detailPanel.frame != frame { detailPanel.setFrame(frame, display: true) }
         if !detailPanel.isVisible { detailPanel.orderFrontRegardless() }
@@ -313,7 +452,9 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     @objc func tick() {
-        guard let app = NSWorkspace.shared.frontmostApplication,
+        refreshDailySummary()
+        guard !hudHidden,
+              let app = NSWorkspace.shared.frontmostApplication,
               let id = app.bundleIdentifier, [codex, agy, claude].contains(id),
               AXIsProcessTrusted(), let s = surfaceReader.surface(app) else {
             setActive(nil); return
@@ -328,21 +469,22 @@ final class Controller: NSObject, NSApplicationDelegate {
         let longest = fitTitles ? ([currentTitle] + recentChats.map(\.title)).map {
             ($0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12.5, weight: .bold)]).width
         }.max() ?? 0 : 0
-        let width = min(max(preferredWidth(), longest+115)*zoom, s.frame.width - 12)
+        let width = min(max(preferredWidth(), longest + 115) * zoom, s.frame.width - 12)
         let top = (NSScreen.screens.first?.frame.maxY ?? 0) - s.frame.minY - 10
-        let height = (32*zoom).rounded()
+        let height = (32 * zoom).rounded()
         let anchor = CGPoint(x: targetX(s, width: width), y: top - height)
         let pref = "dragOffset." + id
         let offset = UserDefaults.standard.dictionary(forKey: pref) as? [String: Double]
         let hostTop = top + 10
-        func bounded(_ point: CGPoint) -> CGPoint {
-            CGPoint(x: min(max(point.x, s.frame.minX), s.frame.maxX - width),
+        func bounded(_ point: CGPoint, w: CGFloat = width) -> CGPoint {
+            CGPoint(x: min(max(point.x, s.frame.minX), s.frame.maxX - w),
                     y: max(min(point.y, hostTop - height), hostTop - s.frame.height))
         }
         let origin = bounded(CGPoint(x: anchor.x + (offset?["x"] ?? 0), y: anchor.y + (offset?["y"] ?? 0)))
         let frame = NSRect(origin: origin, size: NSSize(width: width, height: height))
         pillFrame = frame
         dragSurface.pillOrigin = frame.origin
+        dragSurface.zoom = zoom
         if scope == nil, panel.frame != frame { panel.setFrame(frame, display: true) }
         dragSurface.moveTo = { [weak self] point in
             guard let self, self.active == key,
@@ -352,6 +494,21 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.dragSurface.pillOrigin = destination
             self.panel.setFrameOrigin(destination)
             UserDefaults.standard.set(["x": destination.x - anchor.x, "y": destination.y - anchor.y], forKey: pref)
+        }
+        dragSurface.resizeToWidth = { [weak self] baseWidth, rightEdge in
+            guard let self, self.active == key,
+                  NSWorkspace.shared.frontmostApplication?.bundleIdentifier == id else { return }
+            self.fitTitles = false
+            UserDefaults.standard.set(false, forKey: "fitTitles")
+            UserDefaults.standard.set(Double(baseWidth), forKey: "pillWidth")
+            let pixelW = min(baseWidth * self.zoom, s.frame.width - 12)
+            let newAnchorX = targetX(s, width: pixelW)
+            let desiredX = rightEdge - pixelW
+            let dest = bounded(CGPoint(x: desiredX, y: self.pillFrame.origin.y), w: pixelW)
+            self.pillFrame = NSRect(x: dest.x, y: dest.y, width: pixelW, height: height)
+            self.dragSurface.pillOrigin = dest
+            UserDefaults.standard.set(["x": dest.x - newAnchorX, "y": dest.y - anchor.y], forKey: pref)
+            self.updateHover()
         }
         updateIdentity(provider: provider, route: route, appID: id)
         updateReport(provider)

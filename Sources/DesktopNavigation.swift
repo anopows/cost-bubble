@@ -126,6 +126,24 @@ extension Controller {
         } else { navigationMessage("Conversation picker unavailable", target) }
     }
 
+    func openSubagent(id: String) {
+        guard activeProvider == "codex",
+              let app = NSWorkspace.shared.frontmostApplication,
+              app.bundleIdentifier == codex,
+              UUID(uuidString: id) != nil,
+              let appURL = app.bundleURL,
+              let url = URL(string: "codex://threads/" + id) else { return }
+        lockedDetail = nil
+        NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            if error != nil {
+                DispatchQueue.main.async {
+                    self.notice = ("Couldn’t open subagent", Date().addingTimeInterval(2))
+                    self.updateHover()
+                }
+            }
+        }
+    }
+
     func navigationMessage(_ message: String, _ target: RowTarget) {
         guard revision == target.revision else { return }
         notice = (message, Date().addingTimeInterval(2))

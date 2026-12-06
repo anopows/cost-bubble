@@ -205,7 +205,7 @@ def lookup(model, catalog):
     return None
 
 
-def cost(
+def cost_split(
     model,
     input_tokens=0,
     output_tokens=0,
@@ -215,7 +215,7 @@ def cost(
     speed="standard",
     catalog=None,
 ):
-    """Price one model call in USD, returning None when the model is unpriced."""
+    """Price one model call in USD as (total, uncached_in, cached_in, output), or None when unpriced."""
     entry = lookup(model, catalog)
     if entry is None:
         return None
@@ -249,11 +249,31 @@ def cost(
             cw_rate = float(tier[4])
 
     multiplier = float(entry.get("fast") or 1.0) if speed == "fast" else 1.0
-    total = (
-        inp * in_rate
-        + outp * out_rate
-        + cr * cr_rate
-        + cw_5m * cw_rate
-        + cw_1h * cw_rate * ONE_HOUR_CACHE_MULTIPLIER
+    uncached_cost = multiplier * (inp * in_rate + cw_5m * cw_rate + cw_1h * cw_rate * ONE_HOUR_CACHE_MULTIPLIER)
+    cached_cost = multiplier * (cr * cr_rate)
+    output_cost = multiplier * (outp * out_rate)
+    return uncached_cost + cached_cost + output_cost, uncached_cost, cached_cost, output_cost
+
+
+def cost(
+    model,
+    input_tokens=0,
+    output_tokens=0,
+    cache_read=0,
+    cache_write=0,
+    cache_write_1h=0,
+    speed="standard",
+    catalog=None,
+):
+    """Price one model call in USD, returning None when the model is unpriced."""
+    split = cost_split(
+        model,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read=cache_read,
+        cache_write=cache_write,
+        cache_write_1h=cache_write_1h,
+        speed=speed,
+        catalog=catalog,
     )
-    return multiplier * total
+    return split[0] if split is not None else None

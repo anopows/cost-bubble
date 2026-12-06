@@ -162,6 +162,11 @@ class ActivityTests(unittest.TestCase):
 
 
 class PricingTests(unittest.TestCase):
+    def setUp(self):
+        env = patch.dict("os.environ", COST_BUBBLE_NO_NETWORK="1", CLAUDE_CONFIG_DIR="", CODEX_HOME="")
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_litellm_parsing_tiers_and_cache_rates(self):
         raw = {
             "openai/gpt-5.4": {
@@ -280,3 +285,62 @@ class PricingTests(unittest.TestCase):
             ])) + "\n")
             calls = local_usage.scan_claude_file(p, expected_session="s")
             self.assertEqual([c["turn"] for c in calls], [1, 1, 2])
+
+    def test_cost_split_turns_and_daily_summary(self):
+        stamp = datetime.now().astimezone().replace(microsecond=0).isoformat()
+        now = activity.event_time(stamp)
+        catalog = {"test-model": {"in": 2e-6, "out": 10e-6, "cr": 2e-7}}
+        split = pricing.cost_split("test-model", input_tokens=100_000, output_tokens=10_000, cache_read=50_000, catalog=catalog)
+        self.assertIsNotNone(split)
+        total, uncached, cached, output = split
+        self.assertAlmostEqual(uncached, 0.20)
+        self.assertAlmostEqual(cached, 0.01)
+        self.assertAlmostEqual(output, 0.10)
+        self.assertAlmostEqual(total, 0.31)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            proj = home / ".claude/projects/demo"
+            proj.mkdir(parents=True)
+            (proj / "sess.jsonl").write_text("\n".join(map(json.dumps, [
+                {"type": "user", "uuid": "u1"},
+                {"type": "assistant", "sessionId": "sess", "requestId": "r1", "timestamp": stamp,
+                 "message": {"model": "test-model", "usage": {"input_tokens": 100_000, "cache_read_input_tokens": 50_000, "output_tokens": 10_000}}},
+            ])) + "\n")
+            sub_dir = proj / "sess/subagents"
+            sub_dir.mkdir(parents=True)
+            sub_file = sub_dir / "agent-1.jsonl"
+            sub_file.write_text(json.dumps({
+                "type": "assistant", "sessionId": "sess", "requestId": "r2", "timestamp": stamp,
+                "message": {"model": "test-model", "usage": {"input_tokens": 50_000, "output_tokens": 0}},
+            }) + "\n")
+            sub_file.with_suffix(".meta.json").write_text(json.dumps({"agentType": "researcher"}))
+
+            rep = local_usage.session_report("claude", home, period="today", now=now, catalog=catalog)
+            self.assertAlmostEqual(rep["sess"]["uncachedCost"], 0.20)
+            self.assertAlmostEqual(rep["sess"]["cachedCost"], 0.01)
+            self.assertAlmostEqual(rep["sess"]["outputCost"], 0.10)
+            self.assertAlmostEqual(rep["sess"]["subagentCost"], 0.10)
+            self.assertAlmostEqual(rep["sess"]["cost"], 0.41)
+
+            spend = local_usage.claude_spend("sess", home, now=now, catalog=catalog)
+            self.assertEqual(len(spend["turns"]), 1)
+            self.assertAlmostEqual(spend["turns"][0], 0.31)
+            self.assertEqual(spend["helpers"][0]["role"], "researcher")
+            self.assertEqual(spend["helpers"][0]["model"], "test-model")
+
+            summary = local_usage.daily_summary(home, now=now, catalog=catalog)
+            self.assertAlmostEqual(summary["claude"]["cost"], 0.41)
+            self.assertFalse(summary["claude"]["partial"])
+            self.assertAlmostEqual(summary["total"]["cost"], 0.41)
+            self.assertFalse(summary["total"]["partial"])
+
+            # Unknown-model calls should surface cost=None (not $0.00), and read errors should return None.
+            (proj / "unknown.jsonl").write_text(json.dumps({
+                "type": "assistant", "sessionId": "unknown", "requestId": "r3", "timestamp": stamp,
+                "message": {"model": "unpriced-xyz", "usage": {"input_tokens": 1000, "output_tokens": 100}},
+            }) + "\n")
+            partial_summary = local_usage.daily_summary(home, now=now, catalog=catalog)
+            self.assertAlmostEqual(partial_summary["claude"]["cost"], 0.41)
+            self.assertTrue(partial_summary["claude"]["partial"])
+            self.assertTrue(partial_summary["total"]["partial"])

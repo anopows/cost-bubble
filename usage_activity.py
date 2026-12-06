@@ -20,15 +20,21 @@ def is_reviewer(*roles):
     return local_usage.is_reviewer(*roles)
 
 
-def helper(key, *roles):
-    return {"id": key, "reviewer": is_reviewer(*roles)}
+def helper(key, *roles, role=None, model=None):
+    reviewer = is_reviewer(*roles)
+    item = {"id": key, "reviewer": reviewer}
+    if not reviewer and isinstance(role, str) and role.strip():
+        item["role"] = role.strip()[:24]
+    if not reviewer and isinstance(model, str) and model.strip():
+        item["model"] = model.strip().rsplit("/", 1)[-1][:28]
+    return item
 
 
 def codex_helpers(home):
     with codex_sessions.connect(home) as conn:
         conn.row_factory = sqlite3.Row
         cols = {r[1] for r in conn.execute("pragma table_info(threads)")}
-        fields = [c for c in ("id", "thread_source", "model", "source", "attached_thread_parent_id", "agent_role", "rollout_path") if c in cols]
+        fields = [c for c in ("id", "thread_source", "model", "source", "attached_thread_parent_id", "agent_role", "agent_nickname", "rollout_path") if c in cols]
         parents = {}
         if conn.execute("select 1 from sqlite_master where name='thread_spawn_edges'").fetchone():
             parents.update(conn.execute("select child_thread_id,parent_thread_id from thread_spawn_edges"))
@@ -45,7 +51,9 @@ def codex_helpers(home):
             except ValueError:
                 sub = {}
             role = sub.get("other") if isinstance(sub, dict) else sub
-            item = helper(key, role, record.get("thread_source"), record.get("model"), record.get("agent_role"))
+            display_role = record.get("agent_role") or (role if isinstance(role, str) else None) or record.get("agent_nickname")
+            item = helper(key, role, record.get("thread_source"), record.get("model"), record.get("agent_role"),
+                          role=display_role, model=record.get("model"))
             parent = parents.get(key) or record.get("attached_thread_parent_id")
             if item["reviewer"] and record.get("rollout_path"):
                 reviews[key] = record["rollout_path"]
@@ -74,7 +82,7 @@ def agy_helpers(db):
         groups = defaultdict(list)
         for parent, key, agent, source in rows:
             if parent != key:
-                groups[parent].append(helper(key, agent, source))
+                groups[parent].append(helper(key, agent, source, role=agent))
         return groups
 
 
@@ -87,7 +95,8 @@ def claude_helpers(projects):
                 meta = json.loads(transcript.with_suffix(".meta.json").read_bytes())
             except (OSError, ValueError):
                 meta = {}
-            groups[session].append(helper(transcript.stem, meta.get("agentType")))
+            agent_type = meta.get("agentType")
+            groups[session].append(helper(transcript.stem, agent_type, role=agent_type))
     return groups
 
 
@@ -143,11 +152,14 @@ def overview(provider, home, now=None, metadata_only=False, catalog=None):
     calls_by_session = local_usage.provider_calls(provider, home)
     events = defaultdict(list)
     counts = defaultdict(int)
+    models = {}
     for session, calls in calls_by_session.items():
         for call in calls:
             if call.get("estimated"):
                 continue
             counts[session] += 1
+            if call.get("model"):
+                models[session] = str(call["model"]).rsplit("/", 1)[-1][:28]
             cost_usd = pricing.cost(
                 call.get("model"),
                 input_tokens=call.get("in", 0),
@@ -171,6 +183,8 @@ def overview(provider, home, now=None, metadata_only=False, catalog=None):
         for child in children:
             detail = events.get(child["id"], [])
             combined.extend(detail)
+            if not child.get("reviewer") and not child.get("model") and models.get(child["id"]):
+                child["model"] = models[child["id"]]
             if counts.get(child["id"]):
                 child["calls"] = counts[child["id"]]
                 if len(detail) == child["calls"]:
@@ -178,7 +192,14 @@ def overview(provider, home, now=None, metadata_only=False, catalog=None):
         record = rollup(combined, now) if combined else {}
         record["helpers"] = children
         if own:
-            costs = [cost for _, cost in own]
-            record.update(average=sum(costs) / len(costs), peak=max(costs), last=max(own)[1], unit="requests")
+            ordered_own = sorted(own)
+            costs = [cost for _, cost in ordered_own]
+            record.update(
+                average=sum(costs) / len(costs),
+                peak=max(costs),
+                last=costs[-1],
+                unit="requests",
+                turns=[round(c, 5) for c in costs[-12:]],
+            )
         result[session] = record
     return result

@@ -452,39 +452,56 @@ def _claude_helper_role(transcript):
         return None
 
 
-def _summarize_calls(calls, catalog, day_start=None):
+def _summarize_calls(calls, catalog, day_start=None, sub_calls=None):
     total_cost = 0.0
+    uncached_cost = 0.0
+    cached_cost = 0.0
+    output_cost = 0.0
+    subagent_cost = 0.0
     priced_calls = 0
     total_calls = 0
     in_sum = out_sum = cr_sum = cw_sum = 0
     latest_ts = None
 
-    for call in calls:
-        if call.get("estimated"):
-            continue
-        ts = call.get("ts")
-        if day_start is not None and (ts is None or ts < day_start):
-            continue
-        total_calls += 1
-        in_sum += call.get("in", 0)
-        out_sum += call.get("out", 0)
-        cr_sum += call.get("cr", 0)
-        cw_sum += call.get("cw", 0)
-        if ts is not None and (latest_ts is None or ts > latest_ts):
-            latest_ts = ts
-        amount = pricing.cost(
-            call.get("model"),
-            input_tokens=call.get("in", 0),
-            output_tokens=call.get("out", 0),
-            cache_read=call.get("cr", 0),
-            cache_write=call.get("cw", 0),
-            cache_write_1h=call.get("cw1h", 0),
-            speed=call.get("speed", "standard"),
-            catalog=catalog,
-        )
-        if amount is not None:
-            total_cost += amount
-            priced_calls += 1
+    def accumulate(items, is_sub):
+        nonlocal total_cost, uncached_cost, cached_cost, output_cost, subagent_cost
+        nonlocal priced_calls, total_calls, in_sum, out_sum, cr_sum, cw_sum, latest_ts
+        for call in items:
+            if call.get("estimated"):
+                continue
+            ts = call.get("ts")
+            if day_start is not None and (ts is None or ts < day_start):
+                continue
+            total_calls += 1
+            in_sum += call.get("in", 0)
+            out_sum += call.get("out", 0)
+            cr_sum += call.get("cr", 0)
+            cw_sum += call.get("cw", 0)
+            if ts is not None and (latest_ts is None or ts > latest_ts):
+                latest_ts = ts
+            split = pricing.cost_split(
+                call.get("model"),
+                input_tokens=call.get("in", 0),
+                output_tokens=call.get("out", 0),
+                cache_read=call.get("cr", 0),
+                cache_write=call.get("cw", 0),
+                cache_write_1h=call.get("cw1h", 0),
+                speed=call.get("speed", "standard"),
+                catalog=catalog,
+            )
+            if split is not None:
+                total_cost += split[0]
+                if is_sub:
+                    subagent_cost += split[0]
+                else:
+                    uncached_cost += split[1]
+                    cached_cost += split[2]
+                    output_cost += split[3]
+                priced_calls += 1
+
+    accumulate(calls, False)
+    if sub_calls:
+        accumulate(sub_calls, True)
 
     if total_calls == 0:
         return None
@@ -497,6 +514,12 @@ def _summarize_calls(calls, catalog, day_start=None):
         "cacheReadTokens": cr_sum,
         "cacheWriteTokens": cw_sum,
     }
+    if priced_calls > 0:
+        record["uncachedCost"] = uncached_cost
+        record["cachedCost"] = cached_cost
+        record["outputCost"] = output_cost
+        if subagent_cost > 0:
+            record["subagentCost"] = subagent_cost
     if partial:
         record["partialCost"] = True
     if latest_ts is not None:
@@ -535,7 +558,8 @@ def session_report(provider, home, period="lifetime", now=None, catalog=None, ca
         paths = main_files.get(sid, [])
         if len(paths) > 1:
             continue
-        combined = []
+        main_calls = []
+        sub_calls = []
         if len(paths) == 1:
             p = paths[0]
             entry, changed = _cached_calls(
@@ -543,21 +567,62 @@ def session_report(provider, home, period="lifetime", now=None, catalog=None, ca
             )
             dirty = dirty or changed
             if entry:
-                combined.extend(entry.get("calls") or [])
+                main_calls.extend(entry.get("calls") or [])
         for sub in subagents.get(sid, []):
             entry, changed = _cached_calls(
                 cache, sub, lambda path=sub: {"calls": scan_claude_file(path, expected_session=None, is_subagent=True)}
             )
             dirty = dirty or changed
             if entry:
-                combined.extend(entry.get("calls") or [])
-        summary = _summarize_calls(combined, cat, day_start=day_start)
+                sub_calls.extend(entry.get("calls") or [])
+        summary = _summarize_calls(main_calls, cat, day_start=day_start, sub_calls=sub_calls)
         if summary is not None:
             report[sid] = summary
 
     if dirty:
         _save_cache(cpath, cache)
     return report
+
+
+def daily_summary(home, now=None, catalog=None, cache_path=None):
+    """Return today's total USD spend per provider and overall across all sessions."""
+    cat = catalog if catalog is not None else pricing.load_catalog(pricing.default_cache_path(home))
+    providers = {}
+    total_cost = 0.0
+    any_known = False
+    any_partial = False
+    any_unpriced = False
+    any_error = False
+
+    for provider in ("codex", "claude", "antigravity"):
+        try:
+            rep = session_report(provider, home, period="today", now=now, catalog=cat, cache_path=cache_path)
+            if not rep:
+                providers[provider] = {"cost": 0.0, "partial": False}
+                any_known = True
+                continue
+            known = [item["cost"] for item in rep.values() if isinstance(item.get("cost"), (int, float))]
+            partial = len(known) < len(rep) or any(item.get("partialCost") for item in rep.values())
+            if known:
+                subtotal = sum(known)
+                providers[provider] = {"cost": subtotal, "partial": bool(partial)}
+                total_cost += subtotal
+                any_known = True
+                if partial:
+                    any_partial = True
+            else:
+                providers[provider] = {"cost": None, "partial": False}
+                any_unpriced = True
+        except (OSError, ValueError, sqlite3.Error):
+            providers[provider] = None
+            any_error = True
+
+    if any_known:
+        overall = {"cost": total_cost, "partial": bool(any_partial or any_unpriced or any_error)}
+    else:
+        overall = {"cost": None, "partial": False}
+    providers["total"] = overall
+    return providers
 
 
 def claude_spend(session, home, now=None, catalog=None, cache_path=None):
@@ -614,10 +679,16 @@ def claude_spend(session, home, now=None, catalog=None, cache_path=None):
         dirty = dirty or changed
         sub_calls = (entry or {}).get("calls") or []
         role = _claude_helper_role(sub)
-        item = {"id": sub.stem, "reviewer": is_reviewer(role)}
+        reviewer = is_reviewer(role)
+        item = {"id": sub.stem, "reviewer": reviewer}
+        if not reviewer and isinstance(role, str) and role.strip():
+            item["role"] = role.strip()
         sub_cost = 0.0
         priced = 0
+        sub_model = None
         for call in sub_calls:
+            if call.get("model"):
+                sub_model = str(call["model"]).rsplit("/", 1)[-1]
             amt = pricing.cost(
                 call.get("model"),
                 input_tokens=call.get("in", 0),
@@ -634,6 +705,8 @@ def claude_spend(session, home, now=None, catalog=None, cache_path=None):
                 priced += 1
                 if ts is not None and now_ts - 3600 < ts <= now_ts + 60 and amt > 0:
                     recent_events.append((ts, amt))
+        if sub_model and not reviewer:
+            item["model"] = sub_model
         if sub_calls:
             item["calls"] = len(sub_calls)
             if priced == len(sub_calls):
@@ -659,6 +732,7 @@ def claude_spend(session, home, now=None, catalog=None, cache_path=None):
             unit="turns",
             asOf=now_ts,
             score=sum(c * 0.5 ** (max(0.0, now_ts - w) / 150.0) for w, c in priced_turns),
+            turns=[round(c, 5) for _, c in priced_turns[-12:]],
         )
     recent_events.sort()
     result["recent"] = [[ts, amt] for ts, amt in recent_events]

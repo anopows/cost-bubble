@@ -10,10 +10,15 @@ extension Controller {
         nextList = .distantPast
         recentChats = []
         lockedDetail = nil
+        hoveredDetail = nil
+        hoverActive = false
+        collapseTimer?.invalidate()
+        collapseTimer = nil
         notice = nil
         rowChats = []
         suppressHover = false
         header.isHidden = true
+        syncZoomHotKeys(active: false)
         detailPanel.orderOut(nil)
         panel.orderOut(nil)
     }
@@ -29,7 +34,8 @@ extension Controller {
             DispatchQueue.main.async {
                 guard self.revision == generation else { return }
                 self.pendingIdentity = nil
-                guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == appID,
+                guard !self.hudHidden,
+                      NSWorkspace.shared.frontmostApplication?.bundleIdentifier == appID,
                       let id = value?.id, let label = value?.title else {
                     self.nextIdentity = Date().addingTimeInterval(0.35)
                     self.scope = nil
@@ -40,6 +46,7 @@ extension Controller {
                 if self.scope != id {
                     self.navigationTicket += 1
                     self.lockedDetail = nil
+                    self.hoveredDetail = nil
                     self.nextList = .distantPast
                 }
                 self.scope = id
@@ -72,9 +79,36 @@ extension Controller {
             reports[provider] = inclusiveReport(lifetime, provider: provider)
         } else if reports[provider] == nil { reports[provider] = [:] }
         if let today {
-            dailyReports[provider] = inclusiveReport(today, provider: provider)
+            // Sum raw today costs before folding helpers into parents so subagent spend is counted exactly once.
+            let totalSummary: DailyTotal
+            if today.isEmpty {
+                totalSummary = DailyTotal(cost: 0, partial: false)
+            } else {
+                let known = today.values.compactMap(\.cost)
+                let partial = known.count < today.count || today.values.contains { $0.partialCost == true }
+                totalSummary = known.isEmpty
+                    ? DailyTotal(cost: nil, partial: false)
+                    : DailyTotal(cost: known.reduce(0, +), partial: partial)
+            }
+            let folded = inclusiveReport(today, provider: provider)
+            let childIDs: Set<String>
+            if provider != "claude", let sessions = activity[provider] {
+                childIDs = Set(sessions.values.flatMap { ($0.helpers ?? []).map(\.id) })
+            } else {
+                childIDs = []
+            }
+            let topCount = folded.filter { !childIDs.contains($0.key) && (($0.value.cost ?? 0) > 0 || ($0.value.calls ?? 0) > 0) }.count
+            rawDailyTotal[provider] = totalSummary
+            rawDailyCount[provider] = topCount
+            dailyReports[provider] = folded
+            if dailySummary != nil {
+                dailySummary?.merging(provider, value: totalSummary)
+                updateStatusMenu()
+            }
         } else if !Calendar.current.isDateInToday(reportTime[provider] ?? .distantPast) {
             dailyReports[provider] = [:]
+            rawDailyTotal.removeValue(forKey: provider)
+            rawDailyCount[provider] = 0
         }
     }
 
@@ -96,6 +130,32 @@ extension Controller {
                 self.reportPending.remove(provider)
                 self.reportTime[provider] = Date()
                 if self.activeProvider == provider { self.updateHover() }
+            }
+        }
+    }
+
+    func refreshDailySummary() {
+        guard !dailySummaryPending,
+              Date().timeIntervalSince(lastDailySummary) >= 60 else { return }
+        dailySummaryPending = true
+        DispatchQueue.global(qos: .utility).async {
+            let summary: DailySummary? = readSnapshot(["--daily-summary"])
+            DispatchQueue.main.async {
+                let previousTime = self.lastDailySummary
+                self.dailySummaryPending = false
+                self.lastDailySummary = Date()
+                if var next = summary {
+                    // Retain last same-day measurement if an individual provider read failed.
+                    if let prev = self.dailySummary, Calendar.current.isDateInToday(previousTime) {
+                        if next.codex == nil, let old = prev.codex { next.merging("codex", value: old) }
+                        if next.claude == nil, let old = prev.claude { next.merging("claude", value: old) }
+                        if next.antigravity == nil, let old = prev.antigravity { next.merging("antigravity", value: old) }
+                    }
+                    if next != self.dailySummary {
+                        self.dailySummary = next
+                        self.updateStatusMenu()
+                    }
+                }
             }
         }
     }
@@ -164,7 +224,7 @@ extension Controller {
             }
         } else {
             activeIDs = (activity[provider] ?? [:]).compactMap { id, usage in
-                usage.recentCost(seconds: 300, now: now) > 0 ? id : nil
+                usage.decayScore(now: now) >= SessionPresentation.burnCutoff ? id : nil
             }
         }
         pendingList = generation
