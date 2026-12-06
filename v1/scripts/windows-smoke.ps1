@@ -64,6 +64,8 @@ public static class Desktop {
     [DllImport("user32")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
+    [DllImport("user32")] public static extern bool IsHungAppWindow(IntPtr h);
+    [DllImport("user32")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32")] public static extern bool GetWindowRect(IntPtr h,out Rect r);
     [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
@@ -87,7 +89,7 @@ function Wait-For($label,[scriptblock]$check) {
     $caption = [Text.StringBuilder]::new(256)
     [void][Desktop]::GetWindowText($front,$caption,256)
     Write-Host "Foreground process $procId ($((Get-Process -Id $procId -ErrorAction Ignore).ProcessName)), caption [$caption]"
-    Write-Host "HUD HWND $(Handle 'Cost Bubble'), fixture HWND $(Handle 'Windows smoke chat')"
+    Write-Host "HUD HWND $(Handle 'Cost Bubble'), hung $([Desktop]::IsHungAppWindow((Handle 'Cost Bubble'))), fixture HWND $(Handle 'Windows smoke chat'), minimized $([Desktop]::IsIconic((Handle 'Windows smoke chat')))"
     Get-Process -Name Claude,cost-bubble -ErrorAction SilentlyContinue | Format-Table Id,MainWindowHandle,MainWindowTitle | Out-Host
     throw "Timed out waiting for $label. Foreground HWND $([Desktop]::GetForegroundWindow())"
 }
@@ -165,6 +167,15 @@ try {
     $r=Bounds $pill
     $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+12*$scale)
     Wait-For 'rows after dismissal' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 60*$scale }
+    # Check foreground loss both before and after shell activation.
+    $null=[Desktop]::ShowWindow($hostWindow,6)
+    Wait-For 'HUD hiding before chat navigation' { !(Visible 'Cost Bubble') }
+    $null=[Desktop]::ShowWindow($hostWindow,9)
+    $null=[Desktop]::SetForegroundWindow($hostWindow)
+    Wait-For 'restored HUD' { Visible 'Cost Bubble' }
+    $r=Bounds $pill
+    $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+12*$scale)
+    Wait-For 'restored rows' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 60*$scale }
     $r=Bounds $pill
     $null=[Desktop]::SetCursorPos($r.Left+120*$scale,$r.Top+57*$scale)
     Click
