@@ -108,6 +108,9 @@ pub trait DesktopPlatform: Send {
     fn frontmost_surface(&mut self) -> Option<Surface>;
     fn cursor_position(&self) -> Option<(f64, f64)>;
     fn open_deep_link(&self, provider: Provider, url: &str) -> Result<(), String>;
+    fn take_deep_link_error(&mut self) -> Option<(Provider, String)> {
+        None
+    }
     fn try_press_antigravity_sidebar(&self, chat_id: &str) -> bool;
     fn trigger_antigravity_picker(&mut self) -> bool;
     fn step_antigravity_picker(

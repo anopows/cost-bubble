@@ -1021,6 +1021,7 @@ impl HudController {
 
     pub fn tick(&mut self, app: &AppHandle) {
         self.refresh_daily_summary();
+        let link_error = self.platform.take_deep_link_error();
 
         if self.prefs.hud_hidden {
             self.drain_inbox(app);
@@ -1049,6 +1050,9 @@ impl HudController {
         let app_id = surface.app_id.clone();
         let key = format!("{}/{}", provider.as_str(), route);
         self.set_active(app, Some(key), Some(provider), Some(app_id.clone()));
+        if let Some((_, message)) = link_error.filter(|(source, _)| *source == provider) {
+            self.notice = Some((message, Instant::now() + Duration::from_secs(2)));
+        }
         self.last_surface = Some(surface.clone());
         self.drain_inbox(app);
         self.step_pending_picker(&route);

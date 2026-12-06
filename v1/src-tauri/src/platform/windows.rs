@@ -1,5 +1,6 @@
 mod accessibility;
 mod input;
+mod links;
 
 use super::{DesktopPlatform, HotkeyAction, PickerStepOutcome, Provider, Rect, Surface};
 use crate::prefs::Theme;
@@ -9,14 +10,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::WebviewWindow;
-use windows::core::{w, PCWSTR, PWSTR};
+use windows::core::PWSTR;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Shell::{
-    DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteW,
-};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -176,6 +175,7 @@ unsafe extern "system" fn no_activate(
 pub struct WindowsPlatform {
     dpi: Arc<AtomicU32>,
     worker: Worker,
+    links: links::Links,
     current: Option<Target>,
     inspection: Inspection,
     busy: bool,
@@ -190,6 +190,7 @@ impl WindowsPlatform {
         Self {
             dpi: Arc::new(AtomicU32::new(96)),
             worker: Worker::new(),
+            links: links::Links::new(),
             current: None,
             inspection: Inspection::default(),
             busy: false,
@@ -263,37 +264,10 @@ impl DesktopPlatform for WindowsPlatform {
         Some(cursor(pt, self.dpi.load(Ordering::Relaxed)))
     }
     fn open_deep_link(&self, provider: Provider, url: &str) -> Result<(), String> {
-        let prefix = match provider {
-            Provider::Codex => "codex://threads/",
-            Provider::Claude => "claude://claude.ai/epitaxy/local_",
-            _ => return Err("Unsupported chat link".into()),
-        };
-        if !url
-            .strip_prefix(prefix)
-            .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
-        {
-            return Err("Invalid chat link".into());
-        }
-        let url: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
-        let status = unsafe {
-            ShellExecuteW(
-                None,
-                w!("open"),
-                PCWSTR(url.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        if status.0 as isize > 32 {
-            Ok(())
-        } else {
-            Err(format!(
-                "Windows could not open the {} link ({})",
-                provider.as_str(),
-                status.0 as isize
-            ))
-        }
+        self.links.open(provider, url)
+    }
+    fn take_deep_link_error(&mut self) -> Option<(Provider, String)> {
+        self.links.errors.try_recv().ok()
     }
     fn try_press_antigravity_sidebar(&self, id: &str) -> bool {
         self.invoke_control(Action::Link(id.into()))
