@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use windows::Win32::Foundation::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -50,7 +51,8 @@ impl Listener {
 
     pub(super) fn clicks(dpi: Arc<AtomicU32>, callback: Click) -> Option<Self> {
         Self::start(move || unsafe {
-            let Ok(hook) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), None, 0) else {
+            let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
+            let Ok(hook) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), module, 0) else {
                 return;
             };
             CLICK.set(Some((dpi, callback)));

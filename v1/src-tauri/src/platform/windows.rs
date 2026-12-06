@@ -354,7 +354,12 @@ impl DesktopPlatform for WindowsPlatform {
         }
     }
     fn hide_hud_window(&self, win: &WebviewWindow) {
-        let _ = win.hide();
+        // Pair native show/hide. Tao's visibility flag does not track ShowWindow calls.
+        if let Ok(h) = win.hwnd() {
+            unsafe {
+                let _ = ShowWindow(HWND(h.0), SW_HIDE);
+            }
+        }
     }
     fn set_hud_window_frame(&self, win: &WebviewWindow, r: Rect) {
         let scale = self.dpi.load(Ordering::Relaxed) as f64 / 96.;

@@ -29,25 +29,32 @@ foreach ($title in 'Windows smoke chat','Second Windows chat') {
 
 $fixture = @'
 using System;
-using System.Drawing;
-using System.Windows.Forms;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Media;
 class Fixture {
     [STAThread] static void Main(string[] args) {
         if (args.Length == 1) {
             System.IO.File.WriteAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"opened-uri.txt"),args[0]);
             return;
         }
-        var f = new Form { Text="Windows smoke chat", ClientSize=new Size(800,540), BackColor=Color.White, StartPosition=FormStartPosition.Manual, Location=new Point(24,24) };
-        var sidebar = new Panel { AccessibleName="Sidebar", AccessibleRole=AccessibleRole.Grouping, Dock=DockStyle.Left, Width=184, BackColor=Color.Gainsboro };
-        sidebar.Controls.Add(new Button { Text="Chats" });
-        f.Controls.Add(sidebar);
-        f.Shown += (s,e) => { f.Activate(); };
-        Application.Run(f);
+        var f = new Window { Title="Windows smoke chat",Width=820,Height=560,Left=24,Top=24,Background=Brushes.White };
+        var layout=new DockPanel();
+        var sidebar=new GroupBox { Width=184, Content=new Button { Content="Chats" }, Background=Brushes.Gainsboro };
+        AutomationProperties.SetName(sidebar,"Sidebar");
+        DockPanel.SetDock(sidebar,Dock.Left);
+        layout.Children.Add(sidebar);
+        layout.Children.Add(new TextBlock { Text="Windows smoke chat" });
+        f.Content=layout;
+        new Application().Run(f);
     }
 }
 '@
 [IO.File]::WriteAllText($fixtureSource, $fixture)
-& "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe "/out:$fixtureExe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll $fixtureSource
+$framework = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
+$refs = ('WindowsBase','PresentationCore','PresentationFramework') | ForEach-Object { '/reference:'+(Join-Path $framework "WPF/$_.dll") }
+& (Join-Path $framework 'csc.exe') /nologo /target:winexe "/out:$fixtureExe" @refs $fixtureSource
 if ($LASTEXITCODE) { throw 'Fixture compilation failed' }
 Add-Type -TypeDefinition @'
 using System;
@@ -126,7 +133,8 @@ try {
     if ([Desktop]::GetForegroundWindow() -ne $hostWindow) { throw 'HUD stole focus on show' }
     $r=Bounds $pill
     $hostBounds=Bounds $hostWindow
-    if ([math]::Abs($r.Left-$hostBounds.Left-(190*$scale)) -gt 20*$scale) { throw "UIA sidebar anchoring failed at $($r.Left), host $($hostBounds.Left), scale $scale" }
+    Wait-For 'UI Automation sidebar alignment' { $current=Bounds $pill; [Math]::Abs($current.Left-$hostBounds.Left-(190*$scale)) -le 20*$scale }
+    $r=Bounds $pill
     $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+12*$scale)
     Wait-For 'two expanded rows' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 60*$scale }
     $null=[Desktop]::SetCursorPos($r.Left+19*$scale,$r.Top+36*$scale)

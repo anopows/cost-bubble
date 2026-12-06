@@ -1,6 +1,10 @@
 # Run a GUI fixture on its own input desktop so runner setup dialogs cannot cover it.
 param([Parameter(Mandatory)][string]$Binary)
 $ErrorActionPreference = 'Stop'
+if ($env:RUNNER_ARCH -ne 'ARM64') {
+    & (Join-Path $PSScriptRoot 'windows-smoke.ps1') -Binary $Binary
+    return
+}
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
