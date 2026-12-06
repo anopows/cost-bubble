@@ -49,7 +49,10 @@ pub fn selected_id(codex_home: &Path, logs_dir: &Path) -> Option<String> {
     selected_from_logs(codex_home, std::iter::once(logs_dir))
 }
 
-pub(crate) fn selected_from_logs<'a>(codex_home: &Path, roots: impl Iterator<Item = &'a Path>) -> Option<String> {
+pub(crate) fn selected_from_logs<'a>(
+    codex_home: &Path,
+    roots: impl Iterator<Item = &'a Path>,
+) -> Option<String> {
     let marker = b"IAB_LIFECYCLE received browser sidebar owner sync ";
     let mut days: BTreeSet<NaiveDate> = BTreeSet::new();
     let local_today = Local::now().date_naive();

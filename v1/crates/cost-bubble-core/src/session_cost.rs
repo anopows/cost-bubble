@@ -124,7 +124,10 @@ fn find_claude_records(root: &Path, filename_filter: Option<&str>) -> Vec<PathBu
 
 pub fn claude_record(paths: &AppPaths, route: &str) -> Option<PathBuf> {
     let exact = format!("local_{}.json", route);
-    let mut files = paths.claude_session_roots().flat_map(|root| find_claude_records(&root, Some(&exact))).collect::<Vec<_>>();
+    let mut files: Vec<_> = paths
+        .claude_session_roots()
+        .flat_map(|root| find_claude_records(&root, Some(&exact)))
+        .collect();
     if files.len() != 1 {
         None
     } else {
@@ -231,7 +234,9 @@ pub fn recent_sessions(
     }
 
     let records = if route == "new" {
-        paths.claude_session_roots().flat_map(|root| find_claude_records(&root, None)).collect::<Vec<_>>()
+        paths.claude_session_roots()
+            .flat_map(|root| find_claude_records(&root, None))
+            .collect::<Vec<_>>()
     } else {
         let Some(current) = claude_record(paths, route) else {
             return Vec::new();
