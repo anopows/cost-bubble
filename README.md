@@ -3,11 +3,11 @@
 A lightweight floating pill that shows live session cost and context fill right beside your **Codex**, **Claude Code**, or **Antigravity** sidebar—on **macOS**, **Windows**, and **Linux**.
 
 <p align="center">
-  <img src="docs/demo.gif" alt="Cost Bubble following Codex chats, expanding on hover, and opening context and cost breakdowns on click" width="840" />
+  <img src="docs/demo.gif" alt="Cost Bubble smoked-glass pill following Codex chats, expanding on hover with context details, and opening the inline Spend mix sheet on click" width="840" />
 </p>
 
-- **Live spend & context at a glance** — Follows your active chat automatically, with a 4-bar input gauge (color-coded up to 300k+ tokens) and purple dots for active subagents.
-- **Click for breakdowns** — Click any **price** for 5-min / 1-hr / daily / lifetime spend, cache efficiency, hourly burn chart, cost drivers, and clickable subagents. Click the **signal bars** for cached vs. fresh context and headroom.
+- **Live spend & context at a glance** — Follows your active chat automatically in a translucent smoked-glass pill, with a compact context micro-bar, purple dots for active subagents, and a hover status strip for context fill, cache hit rate, subagents, and call count.
+- **Inline Spend mix breakdown** — Click any session’s **cost** or **context bar** to expand a Spend mix sheet right inside the pill—showing uncached, cached, output, and subagent spend, estimated cache-miss overhead, and top cost drivers over $0.50.
 - **Switch chats from the pill** — Hover to compare today’s sessions and daily total, sort by activity or cost, or click any title to jump straight to that chat.
 
 ---
@@ -46,11 +46,10 @@ Or download **[AppImage (x86_64)](https://github.com/anopows/cost-bubble/release
 
 | Action | Result |
 | --- | --- |
-| **Hover pill** | Expand today’s sessions and daily total |
-| **Click price** | Toggle cost breakdown (hourly burn, spend mix, drivers, subagents) |
-| **Click signal bars** | Toggle context window & cache breakdown |
+| **Hover pill** | Expand today’s sessions, daily total, and live context/cache strip |
+| **Click cost or context bar** | Toggle inline Spend mix sheet (spend split, cache rate, top drivers >$0.50) |
 | **Click chat title** | Jump to that chat |
-| **Click outside / `Esc` / `×`** | Close open breakdown |
+| **Click outside / `Esc` / `×`** | Close open Spend mix sheet |
 | **Drag, left edge, `−` / `+`, `⇅`, `≡`** | Move, resize, zoom, sort, or change theme & options per app |
 
 ---
@@ -63,7 +62,7 @@ Cost Bubble reads your local session logs directly and prices token usage agains
 <summary>Pricing, update & uninstall details</summary>
 
 - **Fast & priority tiers:** Codex and Claude fast/priority/ultrafast requests use their recorded speed tier when priced; unrecognized premium tiers display as unpriced (`—`).
-- **Subagents & reviewers:** Purple dots mark active subagents; automatic reviewers appear in their own breakdown row and are included in totals.
+- **Subagents & reviewers:** Purple dots mark active subagents, and subagent/reviewer spend is included in session totals and the Spend mix breakdown.
 - **Custom config paths:** `CODEX_HOME` and `CLAUDE_CONFIG_DIR` are respected automatically.
 - **Update:** Re-run your platform’s install command above.
 - **Uninstall:**
