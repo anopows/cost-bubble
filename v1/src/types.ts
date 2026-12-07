@@ -19,6 +19,9 @@ export interface DisplayRow {
   burnHot: boolean;
   cacheWarnPercent: number | null;
   inlineTokens: string | null;
+  contextWindow: number | null;
+  cacheHitPercent: number | null;
+  calls: number | null;
 }
 
 export interface PillState {
@@ -37,6 +40,8 @@ export interface PillState {
   rows: DisplayRow[];
   activeDetailRowId: string | null;
   activeDetailPart: RowPart | null;
+  hoveredRowId: string | null;
+  breakdown: CostBreakdown | null;
 }
 
 export interface BreakdownMetric {

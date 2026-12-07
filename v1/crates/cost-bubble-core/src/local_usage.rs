@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -312,6 +312,12 @@ fn load_cache(path: &Path) -> HashMap<String, CachedFileEntry> {
     files
 }
 
+#[derive(Serialize)]
+struct UsageCacheFileRef<'a> {
+    version: u32,
+    files: &'a HashMap<String, CachedFileEntry>,
+}
+
 fn save_cache(path: &Path, files: &HashMap<String, CachedFileEntry>) {
     let Some(parent) = path.parent() else { return };
     if fs::create_dir_all(parent).is_err() {
@@ -320,12 +326,15 @@ fn save_cache(path: &Path, files: &HashMap<String, CachedFileEntry>) {
     let Ok(mut tmp) = tempfile::NamedTempFile::new_in(parent) else {
         return;
     };
-    let payload = UsageCacheFile {
+    let payload = UsageCacheFileRef {
         version: CACHE_VERSION,
-        files: files.clone(),
+        files,
     };
-    if serde_json::to_writer(&mut tmp, &payload).is_ok() {
-        let _ = tmp.flush();
+    let write_ok = {
+        let mut writer = BufWriter::with_capacity(256 * 1024, &mut tmp);
+        serde_json::to_writer(&mut writer, &payload).is_ok() && writer.flush().is_ok()
+    };
+    if write_ok {
         if tmp.persist(path).is_ok() {
             let mtime = file_mtime_ns(path);
             if let Ok(mut guard) = mem_cache().lock() {

@@ -136,40 +136,45 @@ def test(binary):
         pill = wait_for("HUD", lambda: window("Cost Bubble"))
         def anchored():
             px, py, w, _ = geometry(pill)
-            return abs(px-x-190*scale) <= 2 and abs(py-y-10*scale) <= 2 and w == 336*scale
+            expected_y = max(y + 10*scale, 29*scale)
+            return abs(px-x-190*scale) <= 2 and abs(py-expected_y) <= 2 and w == 336*scale
         wait_for("AT-SPI sidebar alignment", anchored)
         assert run("xdotool", "getactivewindow") == host
         from PIL import ImageGrab
-        def check_paint(wid, backdrop, surface, opacity):
+        def check_paint(wid, backdrop, surface, opacity, bottom_only=False):
             px, py, width, height = geometry(wid)
             img = ImageGrab.grab(bbox=(px, py, px + width, py + height))
-            for corner in ((0, 0), (width-1, 0), (0, height-1), (width-1, height-1)):
+            corners = ((0, height-1), (width-1, height-1)) if bottom_only else (
+                (0, 0), (width-1, 0), (0, height-1), (width-1, height-1)
+            )
+            for corner in corners:
                 if img.getpixel(corner)[:3] != backdrop:
                     return False
             alpha = opacity if composite else 1.0
             expected = tuple(round(a * alpha + b * (1-alpha)) for a, b in zip(surface, backdrop))
-            sample = img.getpixel((width - 16*scale, height // 2))[:3]
+            sample = img.getpixel((width // 2, height - 3*scale))[:3]
             return max(abs(a-b) for a, b in zip(sample, expected)) <= 3
 
         light_bg, dark_bg = (131, 228, 255), (52, 58, 72)
-        light, dark = (221, 228, 237), (19, 21, 28)
-        wait_for("light pill corners and fill", lambda: check_paint(pill, light_bg, light, .93))
+        light, dark = (232, 237, 244), (20, 22, 26)
+        wait_for("light pill corners and fill", lambda: check_paint(pill, light_bg, light, .88))
         fixture.send_signal(signal.SIGUSR1)
-        wait_for("live dark pill corners and fill", lambda: check_paint(pill, dark_bg, dark, .82))
+        wait_for("live dark pill corners and fill", lambda: check_paint(pill, dark_bg, dark, .62))
         def point(dx, dy):
             px, py, _, _ = geometry(pill)
             run("xdotool", "mousemove", str(px+dx*scale), str(py+dy*scale))
-        point(60, 12)
-        wait_for("expanded rows", lambda: geometry(pill)[3] >= 60*scale)
+        point(60, 18)
+        expanded_h = wait_for("expanded rows", lambda: h if (h := geometry(pill)[3]) >= 105*scale else None)
         def hidden(title):
             try:
                 return not window(title)
             except subprocess.CalledProcessError:
                 return True
-        point(19, 36)
+        point(300, 48)
         # Hovering the price must NOT open the breakdown or a native tooltip.
         time.sleep(1.2)
         assert hidden("Cost Bubble Detail"), "cost breakdown should not open on hover"
+        assert geometry(pill)[3] < expanded_h + 30*scale, "inline breakdown opened on hover"
         for wid in re.findall(r"^\s+(0x[\da-f]+) ", run("xwininfo", "-root", "-children"), re.MULTILINE):
             if "_NET_WM_WINDOW_TYPE_TOOLTIP" in run("xprop", "-id", wid, "_NET_WM_WINDOW_TYPE"):
                 assert "IsViewable" not in run("xwininfo", "-id", wid), "native tooltip covers the HUD"
@@ -177,26 +182,28 @@ def test(binary):
         run("xdotool", "mousedown", "1")
         time.sleep(.12)
         run("xdotool", "mouseup", "1")
-        detail = wait_for("cost breakdown on click", lambda: window("Cost Bubble Detail"))
-        wait_for("dark detail corners and fill", lambda: check_paint(detail, dark_bg, dark, .94))
+        wait_for("inline cost breakdown on click", lambda: geometry(pill)[3] >= expanded_h + 45*scale)
+        assert hidden("Cost Bubble Detail"), "legacy detail window should stay hidden"
+        wait_for("dark expanded corners and fill", lambda: check_paint(pill, dark_bg, dark, .70, bottom_only=True))
         assert run("xdotool", "getactivewindow") == host
         point(430, 240)
         time.sleep(.7)
-        assert window("Cost Bubble Detail") == detail, "detail closed before outside click"
+        assert geometry(pill)[3] >= expanded_h + 45*scale, "breakdown closed before outside click"
         run("xdotool", "click", "1")
-        wait_for("outside-click dismissal", lambda: hidden("Cost Bubble Detail"))
-        point(60, 12)
-        wait_for("second expansion", lambda: geometry(pill)[3] >= 60*scale)
-        point(79, 36)
+        wait_for("outside-click dismissal", lambda: geometry(pill)[3] < 60*scale)
+        point(60, 18)
+        wait_for("second expansion", lambda: geometry(pill)[3] >= 105*scale)
+        point(260, 48)
         time.sleep(.5)
-        assert hidden("Cost Bubble Detail"), "token breakdown should not open on hover"
+        assert hidden("Cost Bubble Detail"), "legacy detail window should not open on hover"
+        assert geometry(pill)[3] < expanded_h + 30*scale, "inline breakdown opened on bar hover"
         run("xdotool", "click", "1")
-        wait_for("token breakdown on click", lambda: window("Cost Bubble Detail"))
-        point(140, 56)
+        wait_for("inline breakdown on bar click", lambda: geometry(pill)[3] >= expanded_h + 45*scale)
+        point(120, 77)
         run("xdotool", "click", "1")
         uri = home / "opened-uri"
         wait_for("second chat deep link", lambda: uri.exists() and uri.read_text() == f"claude://claude.ai/epitaxy/local_{second}")
-        point(120, 12)
+        point(120, 18)
         run("xdotool", "key", "ctrl+equal")
         wait_for("global zoom shortcut over HUD", lambda: geometry(pill)[2] > 336 * scale)
         run("xdotool", "key", "ctrl+0")

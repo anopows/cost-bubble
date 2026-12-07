@@ -158,6 +158,11 @@ pub struct DisplayRow {
     pub cache_warn_percent: Option<i64>,
     #[serde(rename = "inlineTokens")]
     pub inline_tokens: Option<String>,
+    #[serde(rename = "contextWindow")]
+    pub context_window: Option<i64>,
+    #[serde(rename = "cacheHitPercent")]
+    pub cache_hit_percent: Option<i64>,
+    pub calls: Option<i64>,
 }
 
 pub fn format_int(n: i64) -> String {
@@ -866,6 +871,7 @@ impl CostBreakdown {
                 .as_deref()
                 .unwrap_or(&[])
                 .iter()
+                .filter(|d| d.cost > 0.50)
                 .take(3)
                 .cloned()
                 .collect();

@@ -18,6 +18,7 @@ pub enum HudAction {
     Tick,
     FrontendReady(String),
     ClickRow(String, RowPart),
+    HoverRow(Option<String>),
     ClickSubagent(String),
     DismissDetail,
     GlobalClick(f64, f64),
@@ -56,6 +57,7 @@ pub fn dispatch_action(app: &AppHandle, action: HudAction) {
             HudAction::Tick => ctrl.tick(&handle),
             HudAction::FrontendReady(label) => ctrl.reemit_state(&handle, &label),
             HudAction::ClickRow(row_id, part) => ctrl.on_click_row(&handle, row_id, part),
+            HudAction::HoverRow(row_id) => ctrl.on_hover_row(&handle, row_id),
             HudAction::ClickSubagent(id) => ctrl.on_click_subagent(&handle, id),
             HudAction::DismissDetail => ctrl.dismiss_locked_detail(&handle),
             HudAction::GlobalClick(x, y) => ctrl.on_global_click(&handle, x, y),
@@ -91,6 +93,11 @@ fn frontend_ready(app: AppHandle, label: String) {
 #[tauri::command]
 fn click_row(app: AppHandle, row_id: String, part: RowPart) {
     dispatch_action(&app, HudAction::ClickRow(row_id, part));
+}
+
+#[tauri::command]
+fn hover_row(app: AppHandle, row_id: Option<String>) {
+    dispatch_action(&app, HudAction::HoverRow(row_id));
 }
 
 #[tauri::command]
@@ -192,6 +199,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             frontend_ready,
             click_row,
+            hover_row,
             click_subagent,
             dismiss_detail,
             hud_command,

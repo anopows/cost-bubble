@@ -137,38 +137,37 @@ try {
     $hostBounds=Bounds $hostWindow
     Wait-For 'UI Automation sidebar alignment' { $current=Bounds $pill; [Math]::Abs($current.Left-$hostBounds.Left-(190*$scale)) -le 20*$scale }
     $r=Bounds $pill
-    $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+12*$scale)
-    Wait-For 'two expanded rows' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 60*$scale }
+    $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+18*$scale)
+    Wait-For 'two expanded rows' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 105*$scale }
     $r=Bounds $pill
-    $null=[Desktop]::SetCursorPos($r.Left+19*$scale,$r.Top+36*$scale)
+    $expandedHeight = $r.Bottom - $r.Top
+    $null=[Desktop]::SetCursorPos($r.Right-36*$scale,$r.Top+48*$scale)
     Start-Sleep -Milliseconds 600
-    if (Visible 'Cost Bubble Detail') { throw 'Cost breakdown opened on hover instead of click' }
+    $b=Bounds $pill
+    if ((Visible 'Cost Bubble Detail') -or (($b.Bottom-$b.Top) -ge ($expandedHeight + 30*$scale))) { throw 'Cost breakdown opened on hover instead of click' }
     Click
-    Wait-For 'cost breakdown on click' { Visible 'Cost Bubble Detail' }
+    Wait-For 'inline cost breakdown on click' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge ($expandedHeight + 45*$scale) }
+    if (Visible 'Cost Bubble Detail') { throw 'Legacy detail window should stay hidden' }
     if ($env:RUNNER_TEMP) {
         Add-Type -AssemblyName System.Drawing
-        $d = Bounds (Handle 'Cost Bubble Detail')
         $r = Bounds $pill
-        $top = [Math]::Min($r.Top,$d.Top)
-        $bottom = [Math]::Max((Bounds $pill).Bottom,$d.Bottom)
-        $left = [Math]::Min($r.Left,$d.Left)
-        $right = [Math]::Max($r.Right,$d.Right)
-        $image = [Drawing.Bitmap]::new($right-$left,$bottom-$top)
+        $image = [Drawing.Bitmap]::new($r.Right-$r.Left,$r.Bottom-$r.Top)
         $g = [Drawing.Graphics]::FromImage($image)
         try {
-            $g.CopyFromScreen($left,$top,0,0,$image.Size)
+            $g.CopyFromScreen($r.Left,$r.Top,0,0,$image.Size)
             $image.Save((Join-Path $env:RUNNER_TEMP 'windows-hud.png'),[Drawing.Imaging.ImageFormat]::Png)
         } finally { $g.Dispose(); $image.Dispose() }
     }
     $null=[Desktop]::SetCursorPos($point.X,$point.Y)
     if ([Desktop]::GetAncestor([Desktop]::WindowFromPoint($point),2) -ne $hostWindow) { throw 'Outside click did not target the provider' }
     Start-Sleep -Milliseconds 800
-    if (!(Visible 'Cost Bubble Detail') -or [Desktop]::GetForegroundWindow() -ne $hostWindow) { throw 'Click-open detail or non-activating click failed' }
+    $b=Bounds $pill
+    if ((($b.Bottom-$b.Top) -lt ($expandedHeight + 45*$scale)) -or [Desktop]::GetForegroundWindow() -ne $hostWindow) { throw 'Click-open breakdown or non-activating click failed' }
     Click
-    Wait-For 'outside-click dismissal' { !(Visible 'Cost Bubble Detail') }
+    Wait-For 'outside-click dismissal' { $b=Bounds $pill; ($b.Bottom-$b.Top) -lt 60*$scale }
     $r=Bounds $pill
-    $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+12*$scale)
-    Wait-For 'rows after dismissal' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 60*$scale }
+    $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+18*$scale)
+    Wait-For 'rows after dismissal' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 105*$scale }
     # Check foreground loss both before and after shell activation.
     $null=[Desktop]::ShowWindow($hostWindow,6)
     Wait-For 'HUD hiding before chat navigation' { !(Visible 'Cost Bubble') }
@@ -176,10 +175,10 @@ try {
     $null=[Desktop]::SetForegroundWindow($hostWindow)
     Wait-For 'restored HUD' { Visible 'Cost Bubble' }
     $r=Bounds $pill
-    $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+12*$scale)
-    Wait-For 'restored rows' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 60*$scale }
+    $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+18*$scale)
+    Wait-For 'restored rows' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 105*$scale }
     $r=Bounds $pill
-    $null=[Desktop]::SetCursorPos($r.Left+120*$scale,$r.Top+57*$scale)
+    $null=[Desktop]::SetCursorPos($r.Left+120*$scale,$r.Top+77*$scale)
     Click
     Wait-For 'second chat deep link' { (Test-Path $receipt) -and ([IO.File]::ReadAllText($receipt) -eq "claude://claude.ai/epitaxy/$secondRoute") }
     $null=[Desktop]::ShowWindow($hostWindow,6)

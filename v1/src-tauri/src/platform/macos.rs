@@ -1018,9 +1018,9 @@ impl DesktopPlatform for MacPlatform {
         let _ = window.set_focusable(false);
         let _ = apply_vibrancy(
             window,
-            NSVisualEffectMaterial::Popover,
+            NSVisualEffectMaterial::HudWindow,
             Some(NSVisualEffectState::Active),
-            Some(9.0),
+            Some(12.0),
         );
         if let Ok(ns_win_ptr) = window.ns_window() {
             unsafe {

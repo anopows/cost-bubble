@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::fs;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -256,10 +256,13 @@ fn write_json_atomic<T: Serialize>(path: &Path, payload: &T) {
     let Ok(mut tmp) = tempfile::NamedTempFile::new_in(parent) else {
         return;
     };
-    if serde_json::to_writer(&mut tmp, payload).is_err() {
+    let write_ok = {
+        let mut writer = BufWriter::new(&mut tmp);
+        serde_json::to_writer(&mut writer, payload).is_ok() && writer.flush().is_ok()
+    };
+    if !write_ok {
         return;
     }
-    let _ = tmp.flush();
     let _ = tmp.persist(path);
 }
 

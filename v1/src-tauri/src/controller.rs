@@ -67,6 +67,9 @@ pub struct PillState {
     pub active_detail_row_id: Option<String>,
     #[serde(rename = "activeDetailPart")]
     pub active_detail_part: Option<RowPart>,
+    #[serde(rename = "hoveredRowId")]
+    pub hovered_row_id: Option<String>,
+    pub breakdown: Option<CostBreakdown>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -98,6 +101,12 @@ fn target_x(s: &Surface, width: f64) -> f64 {
     (s.sidebar_edge + 6.0)
         .min(s.frame.max_x() - width - 6.0)
         .max(s.frame.x + 6.0)
+        .round()
+}
+
+fn target_y(s: &Surface, header_h: f64) -> f64 {
+    (s.frame.y + 10.0)
+        .max(s.screen_visible.y + header_h)
         .round()
 }
 
@@ -166,6 +175,7 @@ pub struct HudController {
 
     // Visibility & geometry (top-left screen coords)
     panel_visible: bool,
+    panel_expanded: bool,
     detail_visible: bool,
     pill_frame: Rect,
     panel_frame: Rect,
@@ -178,6 +188,7 @@ pub struct HudController {
     hover_active: bool,
     collapse_deadline: Option<Instant>,
     locked_detail: Option<RowTarget>,
+    hovered_row_id: Option<String>,
     last_pill_cursor: Option<(i32, i32)>,
     last_detail_cursor: Option<(i32, i32)>,
     notice: Option<(String, Instant)>,
@@ -260,6 +271,7 @@ impl HudController {
             revision: 0,
             navigation_ticket: 0,
             panel_visible: false,
+            panel_expanded: false,
             detail_visible: false,
             pill_frame: zero,
             panel_frame: zero,
@@ -270,6 +282,7 @@ impl HudController {
             hover_active: false,
             collapse_deadline: None,
             locked_detail: None,
+            hovered_row_id: None,
             last_pill_cursor: None,
             last_detail_cursor: None,
             notice: None,
@@ -372,6 +385,7 @@ impl HudController {
                             self.current_title = ident.title;
                             self.refresh_list(provider);
                             self.show_panel(app);
+                            self.update_report(provider);
                         }
                         None => {
                             let delay = if provider == Provider::Claude { 3000 } else { 700 };
@@ -382,6 +396,7 @@ impl HudController {
                             self.current_title.clear();
                             self.refresh_list(provider);
                             self.show_panel(app);
+                            self.update_report(provider);
                         }
                     }
                 }
@@ -611,17 +626,10 @@ impl HudController {
             }
             self.panel_visible = false;
         }
+        self.panel_expanded = false;
+        self.hovered_row_id = None;
         if self.last_pill_cursor.take().is_some() {
             let _ = app.emit_to("pill", "pill-cursor", Option::<serde_json::Value>::None);
-        }
-    }
-
-    fn show_detail(&mut self, app: &AppHandle) {
-        if !self.detail_visible {
-            if let Some(w) = app.get_webview_window("detail") {
-                self.platform.show_hud_window(&w);
-                self.detail_visible = true;
-            }
         }
     }
 
@@ -957,13 +965,29 @@ impl HudController {
             .or_else(|| self.activity.get(&provider).and_then(|m| m.get(id)))
     }
 
-    fn bounded_origin(surface: &Surface, x: f64, y: f64, width: f64, height: f64) -> (f64, f64) {
+    fn bounded_origin(
+        surface: &Surface,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        header_h: f64,
+        strip_h: f64,
+    ) -> (f64, f64) {
         let bx = x
             .max(surface.frame.x)
-            .min(surface.frame.max_x() - width);
-        let by = y
-            .max(surface.frame.y)
-            .min(surface.frame.max_y() - height);
+            .min((surface.frame.max_x() - width).max(surface.frame.x));
+        let min_y = surface.frame.y.max(surface.screen_visible.y + header_h);
+        let max_y = (surface.frame.max_y() - height)
+            .min(surface.screen_visible.max_y() - height - strip_h);
+        let by = if max_y >= min_y {
+            y.clamp(min_y, max_y)
+        } else {
+            let screen_max_y = (surface.screen_visible.max_y() - height - strip_h)
+                .max(surface.screen_visible.y);
+            let screen_min_y = (surface.screen_visible.y + header_h).min(screen_max_y);
+            y.clamp(screen_min_y, screen_max_y)
+        };
         (bx, by)
     }
 
@@ -1049,12 +1073,21 @@ impl HudController {
         } else {
             0.0
         };
-        let width = ((self.prefs.preferred_width().max(longest + 115.0)) * z)
+        let fit_min = if self.prefs.fit_titles {
+            (longest + 145.0).max(344.0)
+        } else {
+            0.0
+        };
+        let width = ((self.prefs.preferred_width().max(fit_min)) * z)
             .min(surface.frame.width - 12.0)
             .round();
-        let height = (32.0 * z).round();
+        let pad_y = (6.0 * z).round();
+        let row_h = (27.0 * z).round();
+        let header_h = (29.0 * z).round();
+        let strip_h = (25.0 * z).round();
+        let height = (row_h + 2.0 * pad_y).round();
         let anchor_x = target_x(&surface, width);
-        let anchor_y = (surface.frame.y + 10.0).round();
+        let anchor_y = target_y(&surface, header_h);
 
         let (ox, oy) = self
             .prefs
@@ -1065,7 +1098,15 @@ impl HudController {
         let (x, y) = if self.dragging || self.resizing_left {
             (self.pill_frame.x, self.pill_frame.y)
         } else {
-            Self::bounded_origin(&surface, anchor_x + ox, anchor_y + oy, width, height)
+            Self::bounded_origin(
+                &surface,
+                anchor_x + ox,
+                anchor_y + oy,
+                width,
+                height,
+                header_h,
+                strip_h,
+            )
         };
         let frame = Rect {
             x,
@@ -1088,7 +1129,9 @@ impl HudController {
         }
 
         self.update_identity(app, provider, &route, &app_id);
-        self.update_report(provider);
+        if self.scope.is_some() || self.idle_surface {
+            self.update_report(provider);
+        }
         self.update_hover(app);
     }
 
@@ -1133,6 +1176,7 @@ impl HudController {
                 || self.recent_chats.iter().any(|c| c.id == locked.chat_id);
             if !valid {
                 self.locked_detail = None;
+                self.detail_measured_height = None;
             }
         }
         self.sync_outside_monitor(app, self.locked_detail.is_some());
@@ -1242,13 +1286,19 @@ impl HudController {
         }
 
         let z = self.prefs.zoom();
-        let row_h = (20.0 * z).round();
+        let pad_y = (6.0 * z).round();
+        let row_h = (27.0 * z).round();
+        let row_gap = (2.0 * z).round();
+        let header_h = (29.0 * z).round();
+        let strip_h = (25.0 * z).round();
+        let step_h = row_h + row_gap;
         let visible = self
             .last_surface
             .as_ref()
             .map(|s| s.screen_visible)
             .unwrap_or(self.pill_frame);
-        let capacity = (((visible.height - 32.0 * z) / row_h).floor() as usize).max(1);
+        let remaining_h = (visible.max_y() - self.pill_frame.y - 2.0 * pad_y - strip_h).max(row_h);
+        let capacity = (((remaining_h + row_gap) / step_h).floor() as usize).max(1);
         let compact = compact_chats(&others, now, |id| self.metrics_for(provider, id));
 
         let mut is_idle_fallback_row = false;
@@ -1335,12 +1385,13 @@ impl HudController {
         if let Some(ref locked) = self.locked_detail {
             if !chats.iter().any(|c| c.id == locked.chat_id) {
                 self.locked_detail = None;
+                self.detail_measured_height = None;
             }
         }
 
         self.refresh_token_details(provider, &chats);
 
-        // Cost and token detail popouts open only on click (`locked_detail`), never on hover.
+        // Cost breakdown sheet opens only on click (`locked_detail`), never on hover.
         let cursor_pos = self.platform.cursor_position();
 
         let locked_idx = self
@@ -1348,12 +1399,29 @@ impl HudController {
             .as_ref()
             .and_then(|l| chats.iter().position(|c| c.id == l.chat_id));
 
-        let active_detail = if let (Some(idx), Some(ref locked)) = (locked_idx, &self.locked_detail)
-        {
-            Some((idx, locked.part, true))
+        let active_detail = if let Some(idx) = locked_idx {
+            Some((idx, RowPart::Price, true))
         } else {
             None
         };
+
+        let inline_breakdown = if expanded {
+            active_detail.and_then(|(idx, _, is_pinned)| {
+                self.build_cost_breakdown(provider, chats.get(idx)?, is_pinned)
+            })
+        } else {
+            None
+        };
+        if inline_breakdown.is_none() {
+            self.detail_measured_height = None;
+        }
+        let breakdown_h = inline_breakdown
+            .as_ref()
+            .map(|b| {
+                self.detail_measured_height
+                    .unwrap_or_else(|| estimate_inline_breakdown_height(b, z))
+            })
+            .unwrap_or(0.0);
 
         let show_arrow = self.scope.is_some() && chats.len() > 1;
         let rows: Vec<DisplayRow> = chats
@@ -1376,6 +1444,9 @@ impl HudController {
                         burn_hot: false,
                         cache_warn_percent: None,
                         inline_tokens: None,
+                        context_window: None,
+                        cache_hit_percent: None,
+                        calls: None,
                     };
                 }
                 let daily = self.daily_reports.get(&provider);
@@ -1430,21 +1501,75 @@ impl HudController {
                     burn_hot: spend.is_some_and(|s| s.is_burn_hot(now)),
                     cache_warn_percent: stats.and_then(|s| s.cache_warning_percent(ctx_tokens)),
                     inline_tokens: inline,
+                    context_window: detail.and_then(|d| d.context_window),
+                    cache_hit_percent: stats.and_then(|s| s.cache_hit_percent()),
+                    calls: stats.and_then(|s| s.calls),
                 }
             })
             .collect();
 
-        // Compute top-left pill window geometry (matches Swift's expanded growth upward/downward from pillFrame)
-        let h = if expanded {
-            (32.0 * z).round() + row_h * (rows.len() as f64)
+        // Compute top-left pill window geometry with zero vertical shift for Row 0 on hover.
+        let rows_h = if rows.is_empty() {
+            0.0
         } else {
-            self.pill_frame.height + row_h * (rows.len().saturating_sub(1) as f64)
+            rows.len() as f64 * row_h + (rows.len() - 1) as f64 * row_gap
         };
         let ideal_y = if expanded {
-            self.pill_frame.mid_y() - (26.0 * z).round() - row_h * 0.5
+            self.pill_frame.y - header_h
         } else {
             self.pill_frame.y
         };
+        let base_h = 2.0 * pad_y + if expanded { header_h } else { 0.0 } + rows_h;
+        let base_y = ideal_y
+            .min(visible.max_y() - base_h)
+            .max(visible.y)
+            .round();
+        let hit_panel_y = if self.panel_expanded == expanded && !self.panel_frame.is_empty() {
+            self.panel_frame.y
+        } else {
+            base_y
+        };
+        let row_0_y = hit_panel_y + pad_y + if expanded { header_h } else { 0.0 };
+
+        let hovered_row_id = if self.panel_visible && !self.dragging && !self.resizing_left {
+            cursor_pos.and_then(|(mx, my)| {
+                if mx < self.pill_frame.x || mx > self.pill_frame.x + self.pill_frame.width {
+                    return None;
+                }
+                if !rows.is_empty() && my >= row_0_y && my < row_0_y + rows_h {
+                    let idx = (((my - row_0_y) / step_h).floor() as usize).min(rows.len() - 1);
+                    let row = &rows[idx];
+                    if row.id != "__idle__" {
+                        return Some(row.id.clone());
+                    }
+                    return None;
+                }
+                if breakdown_h == 0.0 {
+                    if let Some(ref prev_id) = self.hovered_row_id {
+                        let strip_top = row_0_y + rows_h;
+                        let strip_bottom = strip_top + strip_h + pad_y;
+                        if my >= strip_top
+                            && my <= strip_bottom
+                            && rows.iter().any(|r| &r.id == prev_id && r.id != "__idle__")
+                        {
+                            return Some(prev_id.clone());
+                        }
+                    }
+                }
+                None
+            })
+        } else {
+            None
+        };
+        self.hovered_row_id = hovered_row_id.clone();
+
+        let show_strip = hovered_row_id.is_some() || inline_breakdown.is_some();
+        let h = (2.0 * pad_y
+            + if expanded { header_h } else { 0.0 }
+            + rows_h
+            + breakdown_h
+            + if show_strip { strip_h } else { 0.0 })
+            .min(visible.height);
         let clamped_y = ideal_y
             .min(visible.max_y() - h)
             .max(visible.y);
@@ -1461,6 +1586,7 @@ impl HudController {
                 self.platform.set_hud_window_frame(&w, frame);
             }
         }
+        self.panel_expanded = expanded;
 
         // Build header text
         let daily = self.daily_reports.get(&provider);
@@ -1477,9 +1603,9 @@ impl HudController {
         };
         let count = self.raw_daily_count.get(&provider).copied().unwrap_or(0);
         let suffix = if count > 0 {
-            format!("  today · {}", count)
+            format!(" · {}", count)
         } else {
-            "  today".to_string()
+            String::new()
         };
         let active_notice = self
             .notice
@@ -1503,6 +1629,8 @@ impl HudController {
             rows: rows.clone(),
             active_detail_row_id: active_detail.map(|(i, _, _)| chats[i].id.clone()),
             active_detail_part: active_detail.map(|(_, p, _)| p),
+            hovered_row_id,
+            breakdown: inline_breakdown,
         };
         if self.last_pill_state.as_ref() != Some(&pill_state) {
             let _ = app.emit_to("pill", "pill-state", &pill_state);
@@ -1511,8 +1639,8 @@ impl HudController {
 
         self.row_chats = chats.clone();
 
-        // Update detail popup
-        self.update_cost_detail(app, provider, &chats, expanded, active_detail, visible);
+        // Cost breakdown is integrated inside the pill; keep legacy separate detail window hidden.
+        self.hide_detail(app);
 
         // Push local cursor coords to pill window so hover tokens/subs & clickable hints work while unfocused
         let next_pill_cursor = if self.panel_visible && !self.dragging && !self.resizing_left {
@@ -1594,29 +1722,15 @@ impl HudController {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn update_cost_detail(
+    fn build_cost_breakdown(
         &mut self,
-        app: &AppHandle,
         provider: Provider,
-        chats: &[RecentChat],
-        expanded: bool,
-        active_detail: Option<(usize, RowPart, bool)>,
-        visible: Rect,
-    ) {
-        let Some((index, part, is_pinned)) = active_detail.filter(|_| expanded) else {
-            self.hide_detail(app);
-            return;
-        };
-        let Some(chat) = chats.get(index) else {
-            self.hide_detail(app);
-            return;
-        };
+        chat: &RecentChat,
+        is_pinned: bool,
+    ) -> Option<CostBreakdown> {
         if chat.id == "__idle__" {
-            self.hide_detail(app);
-            return;
+            return None;
         }
-
         let key = format!("{}/{}", provider.as_str(), chat.id);
         let detail = self.token_details.get(&key).and_then(|(_, d)| d.clone());
         let today_stats = self
@@ -1630,89 +1744,40 @@ impl HudController {
             .and_then(|m| m.get(&chat.id))
             .cloned();
         let helpers = self.helpers_for(provider, &chat.id);
-
-        let breakdown = if part == RowPart::Tokens {
-            CostBreakdown::tokens(detail.as_ref(), is_pinned)
+        let spend = if provider == Provider::Claude {
+            self.request_spend(provider, &chat.id)
         } else {
-            let spend = if provider == Provider::Claude {
-                self.request_spend(provider, &chat.id)
-            } else {
-                self.activity
-                    .get(&provider)
-                    .and_then(|m| m.get(&chat.id))
-                    .cloned()
-            };
-            let today_text = today_stats
-                .as_ref()
-                .map(|u| u.display_cost())
-                .unwrap_or_else(|| {
-                    if self.daily_reports.contains_key(&provider) {
-                        "$0.00".to_string()
-                    } else {
-                        formatted_cost(None, true)
-                    }
-                });
-            let lifetime_text = lifetime_stats
-                .as_ref()
-                .map(|u| u.display_cost())
-                .unwrap_or_else(|| formatted_cost(None, !self.reports.contains_key(&provider)));
-            CostBreakdown::estimate(
-                &today_text,
-                &lifetime_text,
-                today_stats.as_ref(),
-                detail.as_ref().and_then(|d| d.model.clone()),
-                spend.as_ref(),
-                &helpers,
-                detail.as_ref().and_then(|d| d.context),
-                provider == Provider::Codex,
-                now_unix(),
-                is_pinned,
-            )
+            self.activity
+                .get(&provider)
+                .and_then(|m| m.get(&chat.id))
+                .cloned()
         };
-
-        let z = self.prefs.zoom();
-        let width = self.panel_frame.width.max(336.0 * z).min(visible.width).round();
-        let est_height = self
-            .detail_measured_height
-            .unwrap_or_else(|| estimate_breakdown_height(&breakdown, z));
-        let max_h = (visible.height - 16.0).max(120.0);
-        let h = est_height.min(max_h).round();
-
-        let below_y = self.panel_frame.max_y() + 4.0;
-        let above_y = self.panel_frame.y - h - 4.0;
-        let y = if below_y + h <= visible.max_y() {
-            below_y
-        } else if above_y >= visible.y {
-            above_y
-        } else {
-            (visible.max_y() - h).max(visible.y)
-        };
-        let x = self.panel_frame.x.min(visible.max_x() - width).max(visible.x);
-        let dframe = Rect {
-            x: x.round(),
-            y: y.round(),
-            width,
-            height: h,
-        };
-
-        let state = DetailState {
-            appearance: self.appearance(),
-            visible: true,
-            zoom: z,
-            width,
-            breakdown: Some(breakdown),
-        };
-        if self.last_detail_state.as_ref() != Some(&state) {
-            let _ = app.emit_to("detail", "detail-state", &state);
-            self.last_detail_state = Some(state);
-        }
-        if self.detail_frame != dframe {
-            self.detail_frame = dframe;
-            if let Some(w) = app.get_webview_window("detail") {
-                self.platform.set_hud_window_frame(&w, dframe);
-            }
-        }
-        self.show_detail(app);
+        let today_text = today_stats
+            .as_ref()
+            .map(|u| u.display_cost())
+            .unwrap_or_else(|| {
+                if self.daily_reports.contains_key(&provider) {
+                    "$0.00".to_string()
+                } else {
+                    formatted_cost(None, true)
+                }
+            });
+        let lifetime_text = lifetime_stats
+            .as_ref()
+            .map(|u| u.display_cost())
+            .unwrap_or_else(|| formatted_cost(None, !self.reports.contains_key(&provider)));
+        Some(CostBreakdown::estimate(
+            &today_text,
+            &lifetime_text,
+            today_stats.as_ref(),
+            detail.as_ref().and_then(|d| d.model.clone()),
+            spend.as_ref(),
+            &helpers,
+            detail.as_ref().and_then(|d| d.context),
+            provider == Provider::Codex,
+            now_unix(),
+            is_pinned,
+        ))
     }
 
     // --- Frontend & Tray Actions ---
@@ -1726,9 +1791,16 @@ impl HudController {
             return;
         }
         self.detail_measured_height = Some(next);
-        if self.detail_visible {
+        if self.detail_visible || self.locked_detail.is_some() {
             self.update_hover(app);
         }
+    }
+
+    pub fn on_hover_row(&mut self, app: &AppHandle, _row_id: Option<String>) {
+        if !self.panel_visible || self.dragging || self.resizing_left {
+            return;
+        }
+        self.update_hover(app);
     }
 
     pub fn on_click_row(&mut self, app: &AppHandle, row_id: String, part: RowPart) {
@@ -1748,14 +1820,14 @@ impl HudController {
             let same = self
                 .locked_detail
                 .as_ref()
-                .is_some_and(|l| l.chat_id == chat.id && l.part == part);
+                .is_some_and(|l| l.chat_id == chat.id);
             self.detail_measured_height = None;
             self.locked_detail = if same {
                 None
             } else {
                 self.suppress_hover = false;
                 Some(RowTarget {
-                    part,
+                    part: RowPart::Price,
                     revision: self.revision,
                     chat_id: chat.id,
                     chat_title: chat.title,
@@ -1845,6 +1917,7 @@ impl HudController {
 
     pub fn dismiss_locked_detail(&mut self, app: &AppHandle) {
         self.locked_detail = None;
+        self.detail_measured_height = None;
         if !self.pointer_inside_hud() {
             self.hover_active = false;
         }
@@ -1953,6 +2026,7 @@ impl HudController {
     pub fn close_list(&mut self, app: &AppHandle) {
         self.pinned = false;
         self.locked_detail = None;
+        self.detail_measured_height = None;
         self.suppress_hover = true;
         self.hover_active = false;
         self.collapse_deadline = None;
@@ -1989,12 +2063,17 @@ impl HudController {
         };
         let dx = cursor.0 - self.drag_start_cursor.0;
         let dy = cursor.1 - self.drag_start_cursor.1;
+        let z = self.prefs.zoom();
+        let header_h = (29.0 * z).round();
+        let strip_h = (25.0 * z).round();
         let (nx, ny) = Self::bounded_origin(
             &surface,
             self.drag_start_origin.0 + dx,
             self.drag_start_origin.1 + dy,
             self.pill_frame.width,
             self.pill_frame.height,
+            header_h,
+            strip_h,
         );
         self.pill_frame.x = nx.round();
         self.pill_frame.y = ny.round();
@@ -2004,7 +2083,7 @@ impl HudController {
             self.platform.set_hud_window_frame(&w, self.panel_frame);
         }
         let anchor_x = target_x(&surface, self.pill_frame.width);
-        let anchor_y = (surface.frame.y + 10.0).round();
+        let anchor_y = target_y(&surface, header_h);
         self.prefs.drag_offsets.insert(
             app_id,
             DragOffset {
@@ -2044,6 +2123,8 @@ impl HudController {
             return;
         };
         let z = self.prefs.zoom().max(0.5);
+        let header_h = (29.0 * z).round();
+        let strip_h = (25.0 * z).round();
         let delta = (self.resize_start_cursor_x - cursor.0) / z;
         let base_w = (self.resize_start_width + delta).round().clamp(240.0, 520.0);
         self.prefs.fit_titles = false;
@@ -2056,12 +2137,14 @@ impl HudController {
             self.pill_frame.y,
             pixel_w,
             self.pill_frame.height,
+            header_h,
+            strip_h,
         );
         self.pill_frame.x = bx.round();
         self.pill_frame.y = by.round();
         self.pill_frame.width = pixel_w;
         let new_anchor_x = target_x(&surface, pixel_w);
-        let anchor_y = (surface.frame.y + 10.0).round();
+        let anchor_y = target_y(&surface, header_h);
         self.prefs.drag_offsets.insert(
             app_id,
             DragOffset {
@@ -2081,46 +2164,27 @@ impl HudController {
     }
 }
 
-fn estimate_breakdown_height(b: &CostBreakdown, z: f64) -> f64 {
-    let mut y = 16.0;
-    if b.pinned {
-        y += 31.0;
-    }
-    if let Some(ref tok) = b.token_summary {
-        y += 22.0 + 29.0 + 17.0 + 46.0;
-        if tok.tier_threshold.is_some() {
-            y += 18.0;
+fn estimate_inline_breakdown_height(b: &CostBreakdown, z: f64) -> f64 {
+    // Outer top margin (6) + inner vertical padding (18) + header row (18)
+    let mut y = 6.0 + 18.0 + 18.0;
+    if let Some(ref sp) = b.cost_split {
+        if sp.uncached + sp.cached + sp.output + sp.subagents > 0.0 {
+            // Segmented bar (11) + 2x2 legend (35)
+            y += 11.0 + 35.0;
+            if b.cache_miss_overhead
+                .is_some_and(|o| o >= 0.01 && (b.cache_warning || o >= 0.50))
+            {
+                y += 18.0;
+            }
+        } else {
+            y += 20.0;
         }
-        return (y * z).ceil();
-    }
-    y += 17.0 + 30.0;
-    if !b.windows.is_empty() {
-        y += 42.0;
-    }
-    if b.cost_split.is_some() {
-        y += 14.0 + 22.0 + 11.0 + 36.0;
-        if b.cache_warning && b.cache_miss_overhead.is_some_and(|o| o >= 0.01) {
-            y += 19.0;
-        }
-    } else if !b.tokens.is_empty() || !b.cache.is_empty() {
-        y += 14.0 + 29.0 + 64.0;
-    }
-    if !b.buckets.is_empty() {
-        y += 14.0 + 19.0 + 37.0 + 16.0;
+    } else {
+        y += 20.0;
     }
     if !b.drivers.is_empty() {
-        y += 19.0 + 18.0 * (b.drivers.len() as f64);
-    } else if b.buckets.is_empty() && b.unit.is_some() && !b.rates.is_empty() {
-        y += 14.0 + 19.0 + 32.0;
-    }
-    if !b.subagents.is_empty() || b.review_summary.is_some() {
-        y += 14.0 + 20.0 + 22.0 * (b.subagents.len() as f64);
-        if b.extra_subagents.is_some() {
-            y += 19.0;
-        }
-        if b.review_summary.is_some() {
-            y += 19.0;
-        }
+        // Divider + heading + driver rows
+        y += 25.0 + 17.0 * (b.drivers.len().min(3) as f64);
     }
     (y * z).ceil()
 }

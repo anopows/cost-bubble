@@ -542,7 +542,7 @@ fn poll_events(x11: &X11State, stop: &AtomicBool, mut handle: impl FnMut(Event))
 fn shape_hud(window: &gtk::ApplicationWindow) {
     let width = window.allocated_width();
     let height = window.allocated_height();
-    let radius = 9.min(width / 2).min(height / 2);
+    let radius = 12.min(width / 2).min(height / 2);
     if radius <= 0 {
         return;
     }

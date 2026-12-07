@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -167,8 +167,11 @@ pub fn review_index(
         if let Some(parent) = cache_path.parent() {
             if fs::create_dir_all(parent).is_ok() {
                 if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(parent) {
-                    if serde_json::to_writer(&mut tmp, &result).is_ok() {
-                        let _ = tmp.flush();
+                    let write_ok = {
+                        let mut writer = BufWriter::new(&mut tmp);
+                        serde_json::to_writer(&mut writer, &result).is_ok() && writer.flush().is_ok()
+                    };
+                    if write_ok {
                         let _ = tmp.persist(cache_path);
                     }
                 }

@@ -211,14 +211,15 @@ fn presentation_decay_bands_helpers_and_breakdown_match_swift_tests() {
     assert_eq!(valid.cache_hit_percent(), Some(31));
     assert_eq!(valid.cache_warning_percent(Some(160_000)), Some(31));
 
-    let spend: SpendDetail = decode(r#"{"unit":"turns","last":0.1,"peak":0.5,"average":0.2,"turns":[0.1,0.5,0.1],"recent":[[999,2.0]],"buckets":[[700,0.4,0.1,0.2,0.0],[1000,0.2,0.05,0.1,0.1]],"drivers":[{"ts":999,"cost":0.84,"kind":"uncached","label":"Cache miss · 195k fresh"}]}"#);
+    let spend: SpendDetail = decode(r#"{"unit":"turns","last":0.1,"peak":0.5,"average":0.2,"turns":[0.1,0.5,0.1],"recent":[[999,2.0]],"buckets":[[700,0.4,0.1,0.2,0.0],[1000,0.2,0.05,0.1,0.1]],"drivers":[{"ts":999,"cost":0.84,"kind":"uncached","label":"Cache miss · 195k fresh"},{"ts":998,"cost":0.50,"kind":"output","label":"Boundary output"},{"ts":997,"cost":0.25,"kind":"cached","label":"Small cached read"},{"ts":996,"cost":0.51,"kind":"subagent","label":"Subagent burst"}]}"#);
     let panel = CostBreakdown::estimate("$1.25", "$5.00", Some(&valid), Some("Example".into()), Some(&spend), &combined, Some(160_000), true, clock, true);
     assert_eq!(panel.windows.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(), vec!["Last 5 min", "Last hour", "Lifetime"]);
     assert_eq!(panel.windows[0].value, "$2.00");
     assert!(panel.burn_hot);
     assert!(panel.cache_warning);
     assert_eq!(panel.buckets.len(), 12);
-    assert_eq!(panel.drivers.len(), 1);
+    assert_eq!(panel.drivers.len(), 2);
+    assert_eq!(panel.drivers.iter().map(|d| d.cost).collect::<Vec<_>>(), vec![0.84, 0.51]);
     assert_eq!(panel.unit.as_deref(), Some("Cost per turn"));
 
     // Stale buckets age out
