@@ -169,6 +169,7 @@ try {
     $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+18*$scale)
     Wait-For 'rows after dismissal' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 105*$scale }
     # Check foreground loss both before and after shell activation.
+    $null=[Desktop]::SetCursorPos(1,1)
     $null=[Desktop]::ShowWindow($hostWindow,6)
     Wait-For 'HUD hiding before chat navigation' { !(Visible 'Cost Bubble') }
     $null=[Desktop]::ShowWindow($hostWindow,9)
