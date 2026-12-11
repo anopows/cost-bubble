@@ -1,6 +1,6 @@
-# Cost Bubble 2.0 candidate
+# Cost Bubble 2.0.0
 
-The release branch is `release/2.0.0`. The shared Rust, Tauri and TypeScript app is in `v1/`. Start with [the build instructions](README.md) and [release notes](../docs/release-2.0.md).
+The release branch is `release/2.0.0`. The release tag is `v2.0.0`. The shared Rust, Tauri and TypeScript app is in `v1/`. Start with [the build instructions](README.md) and [release notes](../docs/release-2.0.md).
 
 Neon High and Opus 5.5 High reviewed the candidate. Follow-up changes cover screen bounds, wider totals, unknown context limits, daily driver selection, midnight rollover, cache rewrite pricing and guardian detection across resumed sessions.
 
@@ -8,6 +8,6 @@ On macOS the default Codex placement now uses the free space after the chat titl
 
 Hover now keeps the compact header mounted while the webview measures the breakdown at its requested width. The native window waits for that height before resizing. The offline smoke test passed in Chromium and WebKit. It compares the compact frame pixel for pixel before and during measurement, including wide totals and cache warnings. Check the native transition on a desktop too, since the browser test cannot observe OS window compositing. The cache details explain how the estimate contributes to today’s total.
 
-The Rust workspace, production frontend and optional UI smoke test passed locally. Both [cross-platform CI](https://github.com/anopows/cost-bubble/actions/runs/48882887212) and the [macOS build](https://github.com/anopows/cost-bubble/actions/runs/48882887622) passed on `dd6ada0`. The README screenshots show the compiled 2.0 interface over a staged Codex conversation with sample usage. Recheck CI on the exact release commit. Windows and X11 tests use synthetic provider windows. Wayland checks the tray. Check real signed-in chat selection separately when available.
+All 17 local Rust tests passed. The README screenshots show the compiled 2.0 interface over a staged Codex conversation with sample usage. Windows and X11 smoke tests use synthetic provider windows. Wayland checks the tray. Check real signed-in chat selection separately when available.
 
-The npm installer manifest stays on the last published build until signing. For publication, follow [the signed release procedure](../docs/signed-releases.md), verify the new manifest, check the Windows and Linux artifacts from the approved commit and run the package checks before tagging or publishing.
+The macOS installer uses the signed archive digest in `scripts/signed-release.json`. Keep each published version’s assets available for older installers. Follow [the signed release procedure](../docs/signed-releases.md) for updates. Use Windows and Linux packages built by the cross-platform workflow on the same commit as the tag.

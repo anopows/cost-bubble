@@ -17,7 +17,7 @@ The colored bar shows how much went to new input, reused input, output and other
 
 ## Install
 
-The screenshots show the [2.0 preview](docs/release-2.0.md). The downloads below install the latest stable version. To try the preview, [build it from this branch](v1/README.md).
+Choose a download below or use the command line. [What’s new in 2.0](docs/release-2.0.md)
 
 | Platform | Download | First steps |
 | --- | --- | --- |

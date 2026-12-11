@@ -1,7 +1,7 @@
 {
   "name": "cost-bubble",
   "version": "2.0.0",
-  "description": "macOS installer for the Cost Bubble cross-platform desktop HUD.",
+  "description": "Install Cost Bubble on macOS to see estimated chat costs and context usage in Codex, Claude Code and Antigravity.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -24,8 +24,9 @@
     "scripts/unpack-release.sh",
     "scripts/verify-release-app.sh",
     "scripts/signed-release.json",
-    "docs/*.png",
-    "docs/demo.gif"
+    "docs/codex.png",
+    "docs/codex-breakdown.png",
+    "docs/release-2.0.md"
   ],
   "scripts": {
     "prepack": "node scripts/signed-release.cjs"
