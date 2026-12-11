@@ -36,7 +36,10 @@ using System.Windows.Media;
 class Fixture {
     [STAThread] static void Main(string[] args) {
         if (args.Length == 1) {
-            System.IO.File.WriteAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"opened-uri.txt"),args[0]);
+            // Let the polling test see the receipt only after the writer releases its handle.
+            var receipt = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "opened-uri.txt");
+            System.IO.File.WriteAllText(receipt + ".tmp", args[0]);
+            System.IO.File.Move(receipt + ".tmp", receipt);
             return;
         }
         var f = new Window { Title="Windows smoke chat",Width=820,Height=560,Left=24,Top=24,Background=Brushes.White };
