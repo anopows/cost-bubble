@@ -119,6 +119,43 @@ fn target_y(s: &Surface, header_h: f64) -> f64 {
         .round()
 }
 
+// Use the compact width to choose a slot. Expanding on hover must not
+// move the bubble down or pull it away from the pointer.
+#[cfg(target_os = "macos")]
+fn codex_origin(
+    s: &Surface,
+    offset: Option<&DragOffset>,
+    compact: f64,
+    height: f64,
+    panel: f64,
+) -> Option<(f64, f64)> {
+    if s.provider != Provider::Codex || offset.is_some_and(|d| d.x.abs() > 2.0 || d.y.abs() > 2.0) {
+        return None;
+    }
+    let left = s.frame.x.max(s.screen_visible.x) + 6.0;
+    let right = s.frame.max_x().min(s.screen_visible.max_x()) - 6.0;
+    let top = s.frame.y.max(s.screen_visible.y);
+    let gap = s.codex_header_gap.unwrap_or_else(|| {
+        // Some versions expose only the web area. Leave space on both
+        // sides for the chat title, window navigation and toolbar.
+        let x = s.sidebar_edge.max(s.frame.x + 150.0) + 240.0;
+        Rect {
+            x,
+            y: s.frame.y,
+            width: s.frame.max_x() - 210.0 - x,
+            height: 48.0,
+        }
+    });
+    let x = gap.x.max(left);
+    if x + compact <= gap.max_x().min(right) && height <= gap.height && gap.y >= top {
+        return Some((x.round(), (gap.mid_y() - height / 2.0).round()));
+    }
+    // A narrow window, long title or large zoom can leave no safe slot.
+    // Clear the entire title row and align to the chat's leading edge.
+    let x = (s.sidebar_edge + 14.0).min(right - panel).max(left);
+    Some((x.round(), (top + 52.0).round()))
+}
+
 pub enum WorkerResult {
     Identity {
         generation: u64,
@@ -984,6 +1021,8 @@ impl HudController {
         let bx = x
             .max(surface.frame.x)
             .min((surface.frame.max_x() - width).max(surface.frame.x));
+        #[cfg(target_os = "macos")]
+        let header_h = if surface.provider == Provider::Codex { 0.0 } else { header_h };
         let min_y = surface.frame.y.max(surface.screen_visible.y + header_h);
         let max_y = (surface.frame.max_y() - height)
             .min(surface.screen_visible.max_y() - height - strip_h);
@@ -1420,6 +1459,21 @@ impl HudController {
         let warning = rows[0].cache_idle || rows[0].cache_warn_percent.is_some();
         let total = self.raw_daily_total.get(&provider);
         let narrow = twin_width(warning, total);
+        #[cfg(target_os = "macos")]
+        if !self.dragging && !self.resizing_left {
+            if let Some(surface) = self.last_surface.as_ref() {
+                if let Some((x, y)) = codex_origin(
+                    surface,
+                    self.prefs.drag_offsets.get(&surface.app_id),
+                    (narrow * z).round().min(self.pill_frame.width),
+                    self.pill_frame.height,
+                    self.pill_frame.width,
+                ) {
+                    self.pill_frame.x = x;
+                    self.pill_frame.y = y;
+                }
+            }
+        }
         let width = if expanded { self.pill_frame.width } else {
             (narrow * z).round().min(self.pill_frame.width)
         }.min(visible.width);
@@ -1427,8 +1481,12 @@ impl HudController {
             self.detail_measured_height.unwrap_or((262.0 * z).ceil())
         } else { self.pill_frame.height };
         let height = height.min(visible.height).round();
+        let right = visible.max_x();
+        #[cfg(target_os = "macos")]
+        let right = self.last_surface.as_ref().filter(|s| s.provider == Provider::Codex)
+            .map_or(right, |s| right.min(s.frame.max_x()));
         let frame = Rect {
-            x: self.pill_frame.x.min(visible.max_x() - width).max(visible.x).round(),
+            x: self.pill_frame.x.min(right - width).max(visible.x).round(),
             y: self.pill_frame.y.min(visible.max_y() - height).max(visible.y).round(),
             width, height,
         };
@@ -1903,7 +1961,7 @@ impl HudController {
         if let Some(cursor) = self.platform.cursor_position() {
             self.dragging = true;
             self.drag_start_cursor = cursor;
-            self.drag_start_origin = (self.pill_frame.x, self.pill_frame.y);
+            self.drag_start_origin = (self.panel_frame.x, self.panel_frame.y);
             self.update_hover(app);
         }
     }
@@ -1964,7 +2022,7 @@ impl HudController {
             let z = self.prefs.zoom().max(0.5);
             self.resizing_left = true;
             self.resize_start_width = self.pill_frame.width / z;
-            self.resize_start_right_edge = self.pill_frame.max_x();
+            self.resize_start_right_edge = self.panel_frame.max_x();
             self.resize_start_cursor_x = cursor.0;
         }
     }
@@ -2018,6 +2076,75 @@ impl HudController {
             self.resizing_left = false;
             self.prefs.save();
             self.update_hover(app);
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod placement_tests {
+    use super::*;
+
+    fn codex() -> Surface {
+        // 2x Retina screenshot: window starts at pixel 66 and the
+        // sidebar ends at 614. The title and menu end near pixel 890.
+        let frame = Rect {
+            x: 0.0,
+            y: 33.0,
+            width: 1009.0,
+            height: 820.0,
+        };
+        Surface {
+            frame,
+            screen_visible: frame,
+            sidebar_edge: 307.0,
+            provider: Provider::Codex,
+            app_id: "com.openai.codex".into(),
+            route: None,
+            codex_header_gap: Some(Rect {
+                x: 457.0,
+                y: 33.0,
+                width: 290.0,
+                height: 48.0,
+            }),
+        }
+    }
+
+    #[test]
+    fn codex_aligns_with_title_even_at_menu_bar_and_ignores_roundoff() {
+        let s = codex();
+        let offset = DragOffset { x: -1.0, y: 0.0 };
+        for width in [172.0, 260.0] {
+            let pos = codex_origin(&s, Some(&offset), width, 39.0, 336.0);
+            assert_eq!(pos, Some((457.0, 38.0)));
+        }
+    }
+
+    #[test]
+    fn codex_falls_below_controls_only_when_needed() {
+        let mut s = codex();
+        s.codex_header_gap.as_mut().unwrap().width = 180.0;
+        assert_eq!(
+            codex_origin(&s, None, 172.0, 39.0, 336.0),
+            Some((457.0, 38.0))
+        );
+        for (w, h) in [(260.0, 39.0), (172.0, 49.0)] {
+            assert_eq!(codex_origin(&s, None, w, h, 336.0), Some((321.0, 85.0)));
+        }
+        s.codex_header_gap = None;
+        assert_eq!(
+            codex_origin(&s, None, 172.0, 39.0, 336.0),
+            Some((547.0, 38.0))
+        );
+    }
+
+    #[test]
+    fn codex_respects_manual_drag_and_other_providers() {
+        let mut s = codex();
+        let moved = DragOffset { x: 20.0, y: 35.0 };
+        assert_eq!(codex_origin(&s, Some(&moved), 164.0, 39.0, 336.0), None);
+        for provider in [Provider::Claude, Provider::Antigravity] {
+            s.provider = provider;
+            assert_eq!(codex_origin(&s, None, 164.0, 39.0, 336.0), None);
         }
     }
 }

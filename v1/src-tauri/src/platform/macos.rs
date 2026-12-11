@@ -122,6 +122,12 @@ extern "C" {
     fn AXValueGetTypeID() -> CFTypeID;
     fn AXUIElementCreateApplication(pid: c_int) -> AXUIElementRef;
     fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, timeout_in_seconds: f32) -> AXError;
+    fn AXUIElementCopyElementAtPosition(
+        app: AXUIElementRef,
+        x: f32,
+        y: f32,
+        element: *mut AXUIElementRef,
+    ) -> AXError;
     fn AXUIElementCopyAttributeValue(
         element: AXUIElementRef,
         attribute: CFStringRef,
@@ -355,6 +361,103 @@ fn ax_app(pid: i32) -> Option<CfOwned> {
     }
     unsafe { AXUIElementSetMessagingTimeout(raw, 0.25) };
     Some(CfOwned(raw))
+}
+
+// Ask the provider's own AX tree, so our floating window cannot hide the
+// underlying controls. Only inspect geometry, never the text of the title.
+fn codex_header_gap(app: &CfOwned, frame: Rect, sidebar: f64) -> Option<Rect> {
+    let mut last_hit: Option<(CfOwned, Rect)> = None;
+    measure_header(frame, sidebar, |x, y| {
+        let mut hit = std::ptr::null();
+        let err =
+            unsafe { AXUIElementCopyElementAtPosition(app.as_ptr(), x as f32, y as f32, &mut hit) };
+        if err != K_AX_ERROR_SUCCESS || hit.is_null() {
+            return None;
+        }
+        let element = CfOwned(hit);
+        // Consecutive hits in the same blank strip share their bounds.
+        if let Some((previous, rect)) = &last_hit {
+            if previous == &element {
+                return Some(*rect);
+            }
+        }
+        let mut rect = ax_bounds(&element)?;
+        if rect.height <= 48.0 && rect.width <= 480.0 {
+            // Include the whole button when its label was hit.
+            if let Some(parent) = ax_attr(&element, "AXParent").as_ref().and_then(ax_bounds) {
+                if parent.contains(x, y)
+                    && parent.height <= 48.0
+                    && parent.width <= rect.width + 80.0
+                {
+                    rect = parent;
+                }
+            }
+        }
+        last_hit = Some((element, rect));
+        Some(rect)
+    })
+}
+
+fn measure_header(
+    frame: Rect,
+    sidebar: f64,
+    mut hit_at: impl FnMut(f64, f64) -> Option<Rect>,
+) -> Option<Rect> {
+    let y = frame.y + 24.0;
+    let start = if sidebar > frame.x + 100.0 {
+        sidebar
+    } else {
+        frame.x + 150.0
+    };
+    let right = frame.max_x() - 12.0;
+    let mut left = start + 12.0;
+    let mut x = start + 24.0;
+    let mut found_title = false;
+    let mut end = right;
+    // Probe across the title row, skipping the full width of each control.
+    // Bound the work even on ultrawide displays. Stop once the widest
+    // normal bubble and its warning have space.
+    for _ in 0..36 {
+        if x >= right {
+            break;
+        }
+        let bounds = hit_at(x, y)?;
+        // A web area or full-width toolbar can also be the hit target.
+        // Do not mistake that container for a title or button.
+        if bounds.height <= 48.0
+            && !bounds.is_empty()
+            && bounds.contains(x, y)
+            && bounds.width < (frame.max_x() - start) * 0.8
+            && bounds.x >= left - 24.0
+            && bounds.width <= 480.0
+        {
+            if found_title && bounds.x - left >= 60.0 {
+                end = bounds.x - 10.0;
+                break;
+            }
+            found_title = true;
+            left = bounds.max_x() + 12.0;
+            x = left;
+        } else {
+            if !found_title && x > start + 64.0 {
+                return None;
+            }
+            if x - left >= 440.0 {
+                break;
+            }
+            x += 16.0;
+        }
+    }
+    if !found_title {
+        return None;
+    }
+    end = end.min(x);
+    Some(Rect {
+        x: left.ceil(),
+        y: frame.y,
+        width: (end.floor() - left.ceil()).max(0.0),
+        height: 48.0,
+    })
 }
 
 fn first_match<F>(root: &CfOwned, mut predicate: F, enter_web: bool) -> Option<CfOwned>
@@ -600,6 +703,8 @@ pub struct MacPlatform {
     last_window: Option<CfOwned>,
     last_web: Option<CfOwned>,
     last_sidebar: Option<CfOwned>,
+    header_gap: Option<Rect>,
+    header_key: Option<(f64, String)>,
     last_frame: Rect,
     last_scan: Instant,
     last_pid: Option<i32>,
@@ -618,6 +723,8 @@ impl MacPlatform {
             last_window: None,
             last_web: None,
             last_sidebar: None,
+            header_gap: None,
+            header_key: None,
             last_frame: Rect {
                 x: 0.0,
                 y: 0.0,
@@ -747,6 +854,7 @@ impl DesktopPlatform for MacPlatform {
             || self.last_frame != frame
             || self.last_scan.elapsed() >= Duration::from_secs(1)
         {
+            self.header_key = None;
             self.last_scan = Instant::now();
             self.last_frame = frame;
             self.last_window = Some(win.clone());
@@ -861,7 +969,16 @@ impl DesktopPlatform for MacPlatform {
             }
         }
 
+        if provider == Provider::Codex {
+            let key = (sidebar_edge, raw_url);
+            if self.header_key.as_ref() != Some(&key) {
+                self.header_gap = codex_header_gap(&ax, frame, sidebar_edge);
+                self.header_key = Some(key);
+            }
+        }
+
         Some(Surface {
+            codex_header_gap: self.header_gap,
             provider,
             app_id: bundle_id,
             frame,
@@ -1177,5 +1294,44 @@ impl DesktopPlatform for MacPlatform {
             }
             self.hotkeys_active = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+
+    #[test]
+    fn detect_title_gap_without_counting_the_toolbar_as_a_button() {
+        let frame = Rect {
+            x: 0.0,
+            y: 33.0,
+            width: 1009.0,
+            height: 820.0,
+        };
+        let bar = Rect {
+            x: 307.0,
+            width: 702.0,
+            height: 48.0,
+            ..frame
+        };
+        let title = Rect {
+            x: 320.0,
+            y: 42.0,
+            width: 125.0,
+            height: 30.0,
+        };
+        let button = Rect {
+            x: 757.0,
+            width: 38.0,
+            ..title
+        };
+        let gap = measure_header(frame, bar.x, |x, y| {
+            [title, button, bar].into_iter().find(|r| r.contains(x, y))
+        })
+        .unwrap();
+        assert_eq!((gap.x, gap.width), (457.0, 290.0));
+        assert_eq!(measure_header(frame, bar.x, |_, _| Some(bar)), None);
+        assert_eq!(measure_header(frame, bar.x, |_, _| None), None);
     }
 }

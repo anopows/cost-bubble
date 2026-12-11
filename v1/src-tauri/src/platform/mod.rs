@@ -76,6 +76,8 @@ pub struct Surface {
     pub app_id: String,
     pub frame: Rect,
     pub sidebar_edge: f64,
+    #[cfg(target_os = "macos")]
+    pub codex_header_gap: Option<Rect>,
     pub route: Option<String>,
     pub screen_visible: Rect,
 }
