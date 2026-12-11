@@ -40,7 +40,7 @@ fn claude_day_and_latest_ignore_older_turns_and_helper_recency() {
         json!({
             "type":"assistant","requestId":id,"timestamp":ts,"sessionId":"chat",
             "message":{"model":"claude-opus-5-5","usage":{"input_tokens":6000,
-            "cache_creation_input_tokens":1000,"cache_read_input_tokens":read,"output_tokens":100}}
+            "cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_1h_input_tokens":1000},"cache_read_input_tokens":read,"output_tokens":100}}
         })
     };
     let old = request("a", "2026-12-07T00:00:00Z", 80000);
@@ -60,6 +60,7 @@ fn claude_day_and_latest_ignore_older_turns_and_helper_recency() {
     assert!(report("lifetime")["chat"].cost > today.cost);
     let prompt = today.latest.as_ref().unwrap();
     assert_eq!((prompt.input, prompt.cached), (100000, 93000));
+    assert!((prompt.rewrite_extra.unwrap() - 93000.0 * (0.000008 - 0.0000002)).abs() < 1e-8);
     assert!(!prompt.idle(now));
     assert!(prompt.idle(now + 1800.0));
     assert_eq!(prompt.low_hit(), None);
@@ -105,6 +106,14 @@ fn agy_neon_cli_sqlite_to_pocket() {
         .unwrap();
     drop(db);
     let prices = pricing::load_bundled_snapshot();
+    assert_eq!(
+        pricing::lookup(Some("gemini-3.8-flash-tiered"), &prices)
+            .unwrap()
+            .input,
+        pricing::lookup(Some("gemini-3.8-flash"), &prices)
+            .unwrap()
+            .input
+    );
     let report =
         local_usage::session_report("antigravity", &paths, "lifetime", None, &prices, None);
     let usage = &report["example"];
@@ -116,4 +125,51 @@ fn agy_neon_cli_sqlite_to_pocket() {
     assert!(!last.idle(last.ts.unwrap() + 3600.0));
     let detail = local_usage::antigravity_detail("example", &paths, None).unwrap();
     assert_eq!(detail.context, Some(100000));
+}
+
+#[test]
+fn codex_cold_cost_reprices_the_prefix_as_fresh_input() {
+    let temp = TempDir::new().unwrap();
+    let paths = AppPaths::for_test_home(temp.path());
+    let dir = paths.codex_home.join("sessions/2026/12/11");
+    fs::create_dir_all(&dir).unwrap();
+    let sid = "00000000-0000-4000-8000-000000000001";
+    let path = dir.join(format!("rollout-2026-12-11-{sid}.jsonl"));
+    let meta = json!({"type":"session_meta","payload":{"id":sid}});
+    let call = json!({"type":"token_usage_record","timestamp":"2026-12-11T12:00:00Z",
+        "payload":{"model":"gpt-6.3-astra","response_id":"r1","usage":{"input_tokens":110000,"cached_input_tokens":100000,"output_tokens":100}}});
+    fs::write(path, format!("{meta}\n{call}\n")).unwrap();
+    let prices = pricing::load_bundled_snapshot();
+    let report = local_usage::session_report("codex", &paths, "lifetime", None, &prices, None);
+    let latest = report[sid].latest.as_ref().unwrap();
+    assert!((latest.rewrite_extra.unwrap() - 0.76).abs() < 1e-8);
+    assert_eq!(latest.input, 110000);
+}
+
+#[test]
+fn resumed_metadata_does_not_reclassify_previous_calls() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("resume.jsonl");
+    let meta = |scope| {
+        json!({"type":"session_meta","payload":{"account_scoped":scope,
+        "source":{"subagent":{"other":"guardian"}},"creator_account_id":"fixture","model_provider":"openai"}})
+    };
+    let call = |id| {
+        json!({"type":"token_usage_record","timestamp":"2026-12-11T12:00:00Z",
+        "payload":{"model":"codex-auto-review","response_id":id,"usage":{"input_tokens":100,"output_tokens":50}}})
+    };
+    fs::write(
+        &path,
+        format!(
+            "{}\n{}\n{}\n{}\n",
+            meta(false),
+            call("r1"),
+            meta(true),
+            call("r2")
+        ),
+    )
+    .unwrap();
+    let calls = local_usage::scan_codex_file(&path, None, None).unwrap().1;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].rid.as_deref(), Some("r1"));
 }

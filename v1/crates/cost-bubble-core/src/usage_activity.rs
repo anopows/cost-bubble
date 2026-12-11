@@ -470,6 +470,10 @@ pub fn overview(
     }
 
     let calls_by_session = local_usage::provider_calls(provider, paths, cache_path);
+    // A successfully scanned guardian with no remaining calls adds no
+    // usage. Keep reviewers with unknown pricing or an unreadable source.
+    let empty: HashSet<_> = calls_by_session.iter()
+        .filter(|(_, calls)| calls.is_empty()).map(|(id, _)| id.clone()).collect();
     let mut events: HashMap<String, Vec<(f64, f64)>> = HashMap::new();
     let mut own_splits: HashMap<String, Vec<(f64, f64, f64, f64, f64)>> = HashMap::new();
     let mut own_drivers: HashMap<String, Vec<CostDriver>> = HashMap::new();
@@ -536,6 +540,9 @@ pub fn overview(
     let mut result = HashMap::new();
     for session in all_sessions {
         let mut children = descendants(&groups, &session);
+        if provider == "codex" {
+            children.retain(|child| !child.reviewer || !empty.contains(&child.id));
+        }
         let own = events.get(&session).cloned().unwrap_or_default();
         let mut combined = own.clone();
         let mut combined_splits = own_splits.get(&session).cloned().unwrap_or_default();

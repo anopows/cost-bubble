@@ -1,18 +1,24 @@
 # Cost Bubble
 
-A lightweight floating pill that shows live session cost and context fill right beside your **Codex**, **Claude Code**, or **Antigravity** sidebar—on **macOS**, **Windows**, and **Linux**.
+Track the estimated cost and context usage of your active **Codex**, **Claude Code** or **Antigravity** conversation on macOS, Windows and Linux.
 
 <p align="center">
-  <img src="docs/demo.gif" alt="Cost Bubble smoked-glass pill following Codex chats, expanding on hover with context details, and opening the inline Spend mix sheet on click" width="840" />
+  <img src="docs/twin-stacks.png" alt="Twin stacks showing $10.67 of $72.77 today and 166k of 258k tokens" width="164" />
 </p>
 
-- **Live spend & context at a glance** — Follows your active chat automatically in a translucent smoked-glass pill, with a compact context micro-bar, purple dots for active subagents, and a hover status strip for context fill, cache hit rate, subagents, and call count.
-- **Inline Spend mix breakdown** — Click any session’s **cost** or **context bar** to expand a Spend mix sheet right inside the pill—showing uncached, cached, output, and subagent spend, estimated cache-miss overhead, and top cost drivers over $0.50.
-- **Switch chats from the pill** — Hover to compare today’s sessions and daily total, sort by activity or cost, or click any title to jump straight to that chat.
+**Twin stacks** puts the current thread’s spend today above the provider’s daily total. The other stack shows tokens used and the context limit. When the app can’t read the limit, it shows a dash and uses absolute token bands for the meter.
+
+<p align="center">
+  <img src="docs/pocket.png" alt="Pocket showing spend mix, cache hits, included overhead and the top cost driver for a synthetic thread" width="336" />
+</p>
+
+Hover to open **Pocket**. Compare uncached input, cache reads, output and agents. Check today’s cache rate alongside the latest main call, or open the most expensive calls for the day. [What changed in 2.0](docs/release-2.0.md)
 
 ---
 
 ## Install
+
+These commands install the latest published release. For the 2.0 candidate, use the [source build instructions](v1/README.md).
 
 ### macOS
 
@@ -46,11 +52,13 @@ Or download **[AppImage (x86_64)](https://github.com/anopows/cost-bubble/release
 
 | Action | Result |
 | --- | --- |
-| **Hover pill** | Expand today’s sessions, daily total, and live context/cache strip |
-| **Click cost or context bar** | Toggle inline Spend mix sheet (spend split, cache rate, top drivers >$0.50) |
-| **Click chat title** | Jump to that chat |
-| **Click outside / `Esc` / `×`** | Close open Spend mix sheet |
-| **Drag, left edge, `−` / `+`, `⇅`, `≡`** | Move, resize, zoom, sort, or change theme & options per app |
+| **Hover the bubble** | Open Pocket |
+| **Click the stacks** | Pin or release the breakdown |
+| **Click the daily total in Pocket** | Compare other threads by activity or spend. Choose a title to switch or an amount to inspect |
+| **Click a spend category, cache row or top driver** | Inspect that part of today’s estimate |
+| **Thread details** | See lifetime spend, context, token counts and recent costs where available |
+| **Click outside or use ×** | Collapse Pocket |
+| **Drag, left edge, − / +, ≡** | Move, resize, zoom or change appearance and options |
 
 ---
 
@@ -62,7 +70,7 @@ Cost Bubble reads your local session logs directly and prices token usage agains
 <summary>Pricing, update & uninstall details</summary>
 
 - **Fast & priority tiers:** Codex and Claude fast/priority/ultrafast requests use their recorded speed tier when priced; unrecognized premium tiers display as unpriced (`—`).
-- **Subagents & reviewers:** Purple dots mark active subagents, and subagent/reviewer spend is included in session totals and the Spend mix breakdown.
+- **Subagents & reviewers:** Agent spend is included once. The known account-scoped Codex guardian auto-reviewer is excluded. Other reviewers remain eligible for pricing.
 - **Custom config paths:** `CODEX_HOME` and `CLAUDE_CONFIG_DIR` are respected automatically.
 - **Update:** Re-run your platform’s install command above.
 - **Uninstall:**

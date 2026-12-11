@@ -99,6 +99,13 @@ fn is_today(ts: f64) -> bool {
         .is_some_and(|dt| dt.date_naive() == today)
 }
 
+fn twin_width(warning: bool, total: Option<&DailyTotal>) -> f64 {
+    let base = if warning { 252.0 } else { 164.0 };
+    let Some(total) = total else { return base };
+    let chars = total.display().len() + if total.partial { 2 } else { 0 };
+    base + 8.0 * chars.saturating_sub(6) as f64
+}
+
 fn target_x(s: &Surface, width: f64) -> f64 {
     (s.sidebar_edge + 6.0)
         .min(s.frame.max_x() - width - 6.0)
@@ -643,10 +650,11 @@ impl HudController {
     }
 
     fn set_active(&mut self, app: &AppHandle, next: Option<String>, provider: Option<Provider>, app_id: Option<String>) {
-        if self.active == next {
+        if self.active == next && self.active_provider == provider && self.active_app_id == app_id {
             return;
         }
         self.active = next;
+        self.detail_measured_height = None;
         self.active_provider = provider;
         self.active_app_id = app_id;
         self.revision += 1;
@@ -1407,16 +1415,17 @@ impl HudController {
 
         // Keep the top-left anchor stable across hover, including on scaled displays.
         let warning = rows[0].cache_idle || rows[0].cache_warn_percent.is_some();
-        let narrow = if warning { 252.0 } else { 164.0 };
+        let total = self.raw_daily_total.get(&provider);
+        let narrow = twin_width(warning, total);
         let width = if expanded { self.pill_frame.width } else {
             (narrow * z).round().min(self.pill_frame.width)
-        };
+        }.min(visible.width);
         let height = if expanded {
             self.detail_measured_height.unwrap_or((262.0 * z).ceil())
         } else { self.pill_frame.height };
         let height = height.min(visible.height).round();
         let frame = Rect {
-            x: self.pill_frame.x,
+            x: self.pill_frame.x.min(visible.max_x() - width).max(visible.x).round(),
             y: self.pill_frame.y.min(visible.max_y() - height).max(visible.y).round(),
             width, height,
         };
@@ -1607,9 +1616,9 @@ impl HudController {
             });
         let lifetime_text = lifetime_stats
             .as_ref()
-            .map(|u| u.display_cost())
+            .map(|u| if u.partial_cost == Some(true) { format!("≥ {}", u.display_cost()) } else { u.display_cost() })
             .unwrap_or_else(|| formatted_cost(None, !self.reports.contains_key(&provider)));
-        Some(CostBreakdown::estimate(
+        let mut result = CostBreakdown::estimate(
             &today_text,
             &lifetime_text,
             today_stats.as_ref(),
@@ -1618,9 +1627,17 @@ impl HudController {
             &helpers,
             detail.as_ref().and_then(|d| d.context),
             provider == Provider::Codex,
-            now_unix(),
+            // Buckets contain absolute timestamps. Stabilize them between refreshes to
+            // avoid re-creating the DOM and remeasuring on every pointer poll.
+            (now_unix() / 60.0).floor() * 60.0,
             is_pinned,
-        ))
+        );
+        // Pocket shows the top priced call even for low-cost sessions.
+        // Never substitute a historic driver in today's overview.
+        result.drivers = spend.as_ref().and_then(|s| s.drivers.as_ref())
+            .into_iter().flatten().filter(|d| d.ts.is_some_and(is_today) && d.cost > 0.0)
+            .take(3).cloned().collect();
+        Some(result)
     }
 
     // --- Frontend & Tray Actions ---
@@ -1876,11 +1893,7 @@ impl HudController {
     }
 
     pub fn handle_escape(&mut self, app: &AppHandle) {
-        if self.locked_detail.is_some() {
-            self.dismiss_locked_detail(app);
-        } else {
-            self.close_list(app);
-        }
+        self.close_list(app);
     }
 
     pub fn start_drag(&mut self, app: &AppHandle) {

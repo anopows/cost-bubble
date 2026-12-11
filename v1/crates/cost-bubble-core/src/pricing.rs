@@ -383,6 +383,11 @@ fn candidates(raw_model: &str) -> Vec<String> {
         if untiered != item && !seen.contains(&untiered) {
             queue.push_back(untiered);
         }
+        // Antigravity also records Flash without an explicit reasoning level.
+        // Prefer an exact model price if the catalog has one.
+        if item == "gemini-3.8-flash-tiered" {
+            queue.push_back("gemini-3.8-flash".to_string());
+        }
         for suffix in TRAILING_TAGS {
             if let Some(base) = item.strip_suffix(suffix) {
                 if !seen.contains(base) {

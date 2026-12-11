@@ -1,6 +1,6 @@
-# Cost Bubble v1.0 (Unified Cross-Platform Rewrite)
+# Cost Bubble 2.0
 
-Unified Rust + Tauri v2 rewrite of Cost Bubble, eliminating the Python/Node runtime requirements while preserving exact parity with the v0.3 macOS Swift/AppKit app and enabling Linux & Windows support.
+The maintained Rust and Tauri app lives in `v1/` on all three platforms. The directory name is independent of the release number.
 
 ## Architecture
 
@@ -18,7 +18,7 @@ Unified Rust + Tauri v2 rewrite of Cost Bubble, eliminating the Python/Node runt
     - `macos.rs` — `AXUIElement`, `NSPanel` non-activating floating HUD + vibrancy, `NSWorkspace`, `CGEvent`, Carbon hotkeys, global click-outside monitor
     - `linux.rs` — X11 window tracking, AT-SPI2 chat and sidebar detection, GTK overlays, and a tray on Wayland
     - `windows.rs` — Win32 foreground and monitor geometry, non-activating HUD windows, UI Automation and registered chat links
-- `src/` — Shared Vite + TypeScript UI (`index.html` pill + `detail.html` 1A/2A breakdown popups)
+- `src/` — Shared Vite + TypeScript UI (`index.html` pill + `detail.html` helper breakdowns)
 
 ## Build & Test
 
@@ -27,6 +27,7 @@ Unified Rust + Tauri v2 rewrite of Cost Bubble, eliminating the Python/Node runt
 cargo test --manifest-path v1/Cargo.toml --workspace
 
 # 2. Build frontend
+npm --prefix v1 ci
 npm --prefix v1 run build
 
 # 3. Build native release app bundle
@@ -36,9 +37,17 @@ npm --prefix v1 run tauri -- build --bundles app
 "v1/target/release/bundle/macos/Cost Bubble.app/Contents/MacOS/cost-bubble" --check-bundle
 ```
 
+### Optional frontend smoke test
+
+After the frontend build, run the following from the repository root with a Chromium executable and a separate install of `playwright-core`. The script serves compiled files locally through a synthetic Tauri bridge and blocks requests to other hosts.
+
+```sh
+NODE_PATH=/path/to/node_modules CHROMIUM_PATH=/path/to/chromium node v1/scripts/pocket-smoke.cjs
+```
+
 ### Linux
 
-On Ubuntu 24.04, install the Debian package for your processor with `sudo apt install ./cost-bubble_1.0.0_amd64.deb` (or the `arm64` package). Launch **Cost Bubble** from the applications menu. The floating pill follows supported chat windows on X11. Click a price or token meter to open its breakdown, and click again, press `×`, or click outside to close it. On Wayland, the tray menu shows spend on desktops with StatusNotifier/AppIndicator support.
+On Ubuntu 24.04, install the Debian package for your processor with `sudo apt install ./cost-bubble_2.0.0_amd64.deb` (or the `arm64` package). Launch **Cost Bubble** from the applications menu. The floating pill follows supported chat windows on X11. Hover to open Pocket. Click the stacks to pin the breakdown and use × or click outside to close it. On Wayland, the tray menu shows spend on desktops with StatusNotifier/AppIndicator support.
 
 The pill and detail popups share an appearance. Choose **≡ → Appearance → Automatic, Light or Dark**. Automatic follows the system on macOS. On X11 it checks three pixels along the active provider’s top edge and uses the system preference when the result is ambiguous. A running X11 compositor supplies translucent surfaces. Without one, the HUD uses a solid fill with rounded corners.
 

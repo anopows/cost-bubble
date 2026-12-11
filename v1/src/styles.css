@@ -213,7 +213,7 @@ body {
   height: 1.8em;
   font-size: 1.15em;
 }
-.pill-shell .twin:has(.alert) + .tools button:nth-child(-n + 2) {
+.pill-shell .twin.warned + .tools button:nth-child(-n + 2) {
   display: none;
 }
 .pocket {

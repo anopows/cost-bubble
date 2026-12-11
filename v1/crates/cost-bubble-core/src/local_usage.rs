@@ -40,15 +40,23 @@ pub struct LatestPrompt {
 }
 
 impl LatestPrompt {
-    fn from_call(c: &CallRecord, catalog: &PricingCatalog) -> Self {
+    fn from_call(c: &CallRecord, catalog: &PricingCatalog, provider: &str) -> Self {
         let input = c.input + c.cr + c.cw;
         // Reprice the same prefix, preserving the tier and the recorded speed.
         // Keep all fresh input, output and unrelated writes constant.
         let rewrite_extra = if c.cr > 0 {
-            let price = |read, write| pricing::cost(
-                Some(&c.model), c.input, 0, read, write, c.cw1h, &c.speed, catalog,
-            );
-            price(0, c.cw + c.cr).zip(price(c.cr, c.cw))
+            let price = |input, read, write, hour| {
+                pricing::cost(Some(&c.model), input, 0, read, write, hour, &c.speed, catalog)
+            };
+            // A Claude prefix is rewritten using the observed cache duration.
+            // For mixed/unknown durations use the standard short-write estimate.
+            let cold = if provider == "claude" {
+                let hour = if c.cw1h > 0 && c.cw1h == c.cw { c.cw1h + c.cr } else { c.cw1h };
+                price(c.input, 0, c.cw + c.cr, hour)
+            } else {
+                price(c.input + c.cr, 0, c.cw, c.cw1h)
+            };
+            cold.zip(price(c.input, c.cr, c.cw, c.cw1h))
                 .map(|(cold, warm)| cold - warm).filter(|v| *v > 0.0)
         } else {
             None
@@ -522,6 +530,9 @@ pub fn scan_codex_file(
             if total_in == 0 && out == 0 {
                 continue;
             }
+            if account_guardian && model == "codex-auto-review" {
+                continue;
+            }
             calls.push(CallRecord {
                 id: None,
                 rid: resp_id,
@@ -584,6 +595,9 @@ pub fn scan_codex_file(
             if total_in == 0 && out == 0 {
                 continue;
             }
+            if account_guardian && current_model.as_deref() == Some("codex-auto-review") {
+                continue;
+            }
             calls.push(CallRecord {
                 id: None,
                 rid: None,
@@ -604,10 +618,6 @@ pub fn scan_codex_file(
 
     if session_id.is_none() {
         session_id = infer_codex_session_id(path);
-    }
-    // Keep paid or unknown models, including other reviewers in the same file.
-    if account_guardian {
-        calls.retain(|c| c.model != "codex-auto-review");
     }
     Ok((session_id, calls))
 }
@@ -1215,6 +1225,7 @@ pub fn select_top_drivers(
 }
 
 fn summarize_calls(
+    provider: &str,
     calls: &[CallRecord],
     catalog: &PricingCatalog,
     day_start: Option<f64>,
@@ -1303,7 +1314,7 @@ fn summarize_calls(
     }
     let partial = priced_calls > 0 && priced_calls < total_calls;
     Some(Usage {
-        latest: latest.map(|call| LatestPrompt::from_call(call, catalog)),
+        latest: latest.map(|call| LatestPrompt::from_call(call, catalog, provider)),
         cost: if priced_calls > 0 { Some(total_cost) } else { None },
         ended: latest_ts,
         calls: Some(total_calls),
@@ -1346,7 +1357,7 @@ pub fn session_report(
         let calls_map = provider_calls(provider, paths, cache_path);
         let mut report = HashMap::new();
         for (sid, calls) in calls_map {
-            if let Some(summary) = summarize_calls(&calls, catalog, day_start, None) {
+            if let Some(summary) = summarize_calls(provider, &calls, catalog, day_start, None) {
                 report.insert(sid, summary);
             }
         }
@@ -1399,7 +1410,7 @@ pub fn session_report(
                 }
             }
         }
-        if let Some(summary) = summarize_calls(&main_calls, catalog, day_start, Some(&sub_calls)) {
+        if let Some(summary) = summarize_calls(provider, &main_calls, catalog, day_start, Some(&sub_calls)) {
             report.insert(sid, summary);
         }
     }

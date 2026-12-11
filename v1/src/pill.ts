@@ -46,7 +46,7 @@ const labels = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravit
 const money = (n: number | null) => (n === null ? '—' : esc(fmtCost(n)));
 const cost = (s: string, partial: boolean) => (partial ? '≥ ' : '') + esc(s);
 const pair = (label: string, value: string) =>
-  `<div class="kv"><span>${esc(label)}</span><b>${value}</b></div>`;
+  `<span class="kv"><span>${esc(label)}</span><b>${value}</b></span>`;
 const metric = (n: number | null) => (n === null ? '—' : fmtCompactTokens(n));
 const button = (target: string, body: string, cls = 'kv') =>
   `<button class="${cls}" data-page="${target}">${body}</button>`;
@@ -57,18 +57,20 @@ function hit(row: DisplayRow) {
 }
 function twin(row: DisplayRow, s: PillState) {
   const ratio =
-    row.contextWindow && row.contextTokens !== null ? row.contextTokens / row.contextWindow : 0;
+    row.contextWindow && row.contextTokens !== null
+      ? row.contextTokens / row.contextWindow
+      : row.tokenFill;
   const warning = row.cacheIdle
     ? 'Cache idle'
     : row.cacheWarnPercent !== null
-      ? 'Cache ' + hit(row)
+      ? 'Cache ' + (row.latest ? hit(row) : row.cacheWarnPercent + '%')
       : '';
   const active = row.id !== '__idle__';
   const attrs = active ? `data-row-id="${esc(row.id)}" data-part="price"` : 'data-page="threads"';
   const today = cost(s.headerTotal, s.partial);
-  return `<button class="twin" ${attrs} aria-label="${labels[s.provider]} · ${active ? cost(row.amount, row.partial) : 'New chat'} of ${today} today · ${metric(row.contextTokens)} of ${metric(row.contextWindow)} tokens · ${warning}">
+  return `<button class="twin${warning ? ' warned' : ''}" ${attrs} aria-label="${labels[s.provider]} · ${active ? cost(row.amount, row.partial) : 'New chat'} of ${today} today · ${metric(row.contextTokens)} of ${metric(row.contextWindow)} tokens · ${warning}">
  <span class="price-stack"><b>${active ? cost(row.amount, row.partial) : 'New chat'}</b><small>of ${today} today</small></span>
- <span class="meter"><i style="height:${100 * Math.max(0, Math.min(1, ratio))}%;background:var(--${row.tokenTone === 'mint' ? 'emerald' : row.tokenTone})"></i></span>
+ <span class="meter" aria-label="${row.contextWindow ? 'Context used' : 'Token band · context limit unknown'}"><i style="height:${100 * Math.max(0, Math.min(1, ratio))}%;background:var(--${row.tokenTone === 'mint' ? 'emerald' : row.tokenTone})"></i></span>
  <span class="token-stack"><b>${metric(row.contextTokens)}</b><small>${metric(row.contextWindow)}</small></span>
  ${warning ? `<span class="alert">${warning}</span>` : ''}</button>`;
 }
@@ -107,9 +109,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
     b.cacheMissOverhead === null ? '—' : money(b.cacheMissOverhead) + ' included',
   );
   const miss = latest?.rewriteExtra ?? null;
-  const drivers = b.drivers.filter(
-    (d) => d.ts !== null && new Date(d.ts * 1000).toDateString() === new Date().toDateString(),
-  );
+  const drivers = b.drivers;
   const split = b.costSplit;
   const segments = split
     ? ([
@@ -137,7 +137,12 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
       back() +
       pair('Today', cost(b.total, row.partial)) +
       pair('Thread lifetime', esc(b.lifetime || '—')) +
-      pair('Context', metric(row.contextTokens) + ' / ' + metric(row.contextWindow)) +
+      pair(
+        'Context',
+        metric(row.contextTokens) +
+          ' / ' +
+          (row.contextWindow ? metric(row.contextWindow) : 'limit unknown'),
+      ) +
       b.tokens.map((x) => pair(x.label, esc(x.value))).join('') +
       (b.turns.length
         ? `<p>${esc(b.unit || 'Recent costs')} · latest first</p>` +
@@ -151,7 +156,9 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
     );
   if (page === 'drivers')
     return (
-      back() + drivers.map((d) => pair((fmtClock(d.ts) || '') + ' · ' + d.label, money(d.cost))).join('')
+      back() +
+      (drivers.map((d) => pair((fmtClock(d.ts) || '') + ' · ' + d.label, money(d.cost))).join('') ||
+        '<p>No priced calls today</p>')
     );
   if (page === 'agents')
     return (
@@ -191,8 +198,8 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
   const warning = row.cacheIdle || row.cacheWarnPercent !== null;
   const cache = button(
     'cache',
-    `<div class="kv"><span>${row.cacheIdle ? 'Cache idle' : warning ? 'Low cache reuse' : 'Cache hits'}</span><b>${hitToday} today <small> · ${hit(row)} latest</small></b></div>
- ${row.cacheIdle ? pair('Full rewrite · estimated extra', money(miss)) : ''}${overhead}`,
+    `<span class="kv"><span>${row.cacheIdle ? 'Cache idle' : warning ? 'Low cache reuse' : 'Cache hits'}</span><b>${hitToday} today <small> · ${hit(row)} latest</small></b></span>
+ ${row.cacheIdle && miss !== null ? pair('Full rewrite · estimated extra', money(miss)) : ''}${overhead}`,
     warning ? 'cache-info warning' : 'cache-info',
   );
   const top = drivers[0];
@@ -211,10 +218,11 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
   );
 }
 function navigate(target: string) {
+  appEl.querySelector('.pill-shell')?.scrollTo(0, 0);
   page = target;
   render();
 }
-function controls(s: PillState) {
+function controls() {
   return `<div class="tools">${[
     ['zoom_out', '−', 'Zoom out'],
     ['zoom_in', '+', 'Zoom in'],
@@ -227,6 +235,7 @@ function controls(s: PillState) {
 function reportBreakdownHeight() {
   const content = document.getElementById('natural');
   if (!content || !state?.expanded) return;
+  // CSS layout already includes --z. Native frame units are logical pixels.
   const h = Math.ceil(content.getBoundingClientRect().height) + 2;
   void invoke('hud_command', { cmd: 'detail_height', value: h });
 }
@@ -239,7 +248,7 @@ function render() {
   const prev = appEl.querySelector('.pill-shell')?.scrollTop ?? 0;
   document.documentElement.style.setProperty('--z', String(s.zoom));
   appEl.innerHTML = `<div class="pill-shell digits${s.expanded ? ' expanded' : ''}">
- <div id="natural"><div class="twin-line">${twin(current, s)}${s.expanded ? controls(s) : ''}</div>
+ <div id="natural"><div class="twin-line">${twin(current, s)}${s.expanded ? controls() : ''}</div>
  ${s.expanded ? `<div class="pocket">${s.notice ? '<p>' + esc(s.notice) + '</p>' : ''}${panel(s, row, s.breakdown)}</div>` : ''}</div></div>`;
   if (prev) appEl.querySelector('.pill-shell')!.scrollTop = prev;
   if (s.expanded) requestAnimationFrame(reportBreakdownHeight);
@@ -290,10 +299,6 @@ appEl.addEventListener('pointerdown', (e) => {
     const cmd = ctrlBtn.dataset.cmd!;
     if (cmd === 'menu') {
       void invoke('hud_command', { cmd: 'open_options' });
-      return;
-    }
-    if (cmd === 'dismiss_detail') {
-      void invoke('dismiss_detail');
       return;
     }
     if (cmd === 'zoom_in') {
