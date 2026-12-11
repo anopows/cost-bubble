@@ -1,6 +1,10 @@
 # Cost Bubble 2.0.0
 
-The release branch is `release/2.0.0`. The release tag is `v2.0.0`. The shared Rust, Tauri and TypeScript app is in `v1/`. Start with [the build instructions](README.md) and [release notes](../docs/release-2.0.md).
+[GitHub v2.0.0](https://github.com/anopows/cost-bubble/releases/tag/v2.0.0) and [npm 2.0.0](https://www.npmjs.com/package/cost-bubble/v/2.0.0) are published. The tag and `release/2.0.0` point to `607ce96`. Continue development on `main`. The shared Rust, Tauri and TypeScript app is in `v1/`. Start with [the build instructions](README.md) and [release notes](../docs/release-2.0.md).
+
+[Native CI](https://github.com/anopows/cost-bubble/actions/runs/48892298463) and the [macOS build](https://github.com/anopows/cost-bubble/actions/runs/48892298462) passed at the tag commit. All seven public downloads matched their SHA-256 checksums. The npm tarball matched the tested package byte for byte. Both the packed installer and `npx cost-bubble@latest install` launched the notarized universal app and enabled it at login. Gatekeeper, the stapled ticket and the bundled reader checks passed.
+
+The live macOS check confirmed the compact display, opening the breakdown by click and collapsing it. It did not measure native hover flicker. For the next patch, check the spend bar below $1 in `src/pill.ts`. At $0.18 the segments filled only part of the bar because the flex factors use raw dollar values. Normalize the proportions and cover zero spend.
 
 Neon High and Opus 5.5 High reviewed the candidate. Follow-up changes cover screen bounds, wider totals, unknown context limits, daily driver selection, midnight rollover, cache rewrite pricing and guardian detection across resumed sessions.
 
