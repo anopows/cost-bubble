@@ -134,6 +134,10 @@ pub struct CostBreakdown {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DisplayRow {
+    pub latest: Option<crate::local_usage::LatestPrompt>,
+    #[serde(rename = "cacheIdle")]
+    pub cache_idle: bool,
+    pub partial: bool,
     pub id: String,
     pub amount: String,
     pub title: String,
@@ -309,6 +313,7 @@ impl Usage {
             .fold(None::<f64>, |acc, v| Some(acc.map_or(v, |p| p.max(v))));
 
         Usage {
+            latest: self.latest.clone(),
             cost: estimated,
             ended,
             calls: sum_i64(|u| u.calls),
@@ -883,5 +888,21 @@ impl CostBreakdown {
         content.review_summary = review_row(helpers);
         content.helpers = helper_rows(helpers);
         content
+    }
+}
+
+// A last-call drop must not be hidden by a large, warm history. Idle is
+// only a reminder about a previously cached prefix, never an expiry claim.
+impl crate::local_usage::LatestPrompt {
+    pub fn low_hit(&self) -> Option<i64> {
+        if self.input < 50_000 { return None; }
+        let rate = self.cached as f64 * 100.0 / self.input as f64;
+        (rate < 60.0).then_some(rate.floor() as i64)
+    }
+
+    pub fn idle(&self, now: f64) -> bool {
+        self.low_hit().is_none() && self.cached > 0
+            && self.ts.is_some_and(|ts| now - ts >= 30.0 * 60.0)
+            && self.rewrite_extra.is_some_and(|cost| cost >= 0.01)
     }
 }

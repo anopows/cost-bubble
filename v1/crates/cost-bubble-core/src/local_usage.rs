@@ -16,7 +16,7 @@ use crate::paths::AppPaths;
 use crate::pricing::{self, PricingCatalog};
 use crate::reviewer_records;
 
-pub const CACHE_VERSION: u32 = 2;
+pub const CACHE_VERSION: u32 = 3;
 
 const REVIEWER_ROLES: &[&str] = &[
     "guardian",
@@ -27,6 +27,35 @@ const REVIEWER_ROLES: &[&str] = &[
     "automatic-reviewer",
     "permission-reviewer",
 ];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LatestPrompt {
+    pub ts: Option<f64>,
+    pub input: i64,
+    pub cached: i64,
+    pub rewrite_extra: Option<f64>,
+    pub model: String,
+    pub window: Option<i64>,
+}
+
+impl LatestPrompt {
+    fn from_call(c: &CallRecord, catalog: &PricingCatalog) -> Self {
+        let input = c.input + c.cr + c.cw;
+        // Reprice the same prefix, preserving the tier and the recorded speed.
+        // Keep all fresh input, output and unrelated writes constant.
+        let rewrite_extra = if c.cr > 0 {
+            let price = |read, write| pricing::cost(
+                Some(&c.model), c.input, 0, read, write, c.cw1h, &c.speed, catalog,
+            );
+            price(0, c.cw + c.cr).zip(price(c.cr, c.cw))
+                .map(|(cold, warm)| cold - warm).filter(|v| *v > 0.0)
+        } else {
+            None
+        };
+        Self { ts: c.ts, input, cached: c.cr, rewrite_extra, model: c.model.clone(), window: c.window }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CallRecord {
@@ -54,6 +83,8 @@ pub struct CallRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Usage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<LatestPrompt>,
     pub cost: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<f64>,
@@ -389,6 +420,7 @@ pub fn scan_codex_file(
     let mut current_speed = "standard".to_string();
     let mut calls = Vec::new();
     let mut seen_response_ids = HashSet::new();
+    let mut account_guardian = false;
     let mut seen_modern = false;
     let mut prev_totals: Option<(i64, i64, i64, i64)> = None;
 
@@ -421,6 +453,10 @@ pub fn scan_codex_file(
         };
 
         if kind == "session_meta" {
+            account_guardian = payload.get("model_provider").and_then(Value::as_str) == Some("openai")
+                && payload.get("account_scoped").and_then(Value::as_bool) == Some(true)
+                && payload.get("creator_account_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+                && payload.get("source") == Some(&serde_json::json!({"subagent":{"other":"guardian"}}));
             if let Some(sid) = payload
                 .get("id")
                 .or_else(|| payload.get("session_id"))
@@ -568,6 +604,10 @@ pub fn scan_codex_file(
 
     if session_id.is_none() {
         session_id = infer_codex_session_id(path);
+    }
+    // Keep paid or unknown models, including other reviewers in the same file.
+    if account_guardian {
+        calls.retain(|c| c.model != "codex-auto-review");
     }
     Ok((session_id, calls))
 }
@@ -1194,6 +1234,15 @@ fn summarize_calls(
     let mut cw_sum: i64 = 0;
     let mut latest_ts: Option<f64> = None;
 
+    let mut latest: Option<&CallRecord> = None;
+    // A helper finishing later must not replace the main agent's cache signal.
+    for call in calls {
+        if !call.estimated && day_start.is_none_or(|ds| call.ts.is_some_and(|t| t >= ds))
+            && latest.is_none_or(|prev| prev.ts <= call.ts)
+        {
+            latest = Some(call);
+        }
+    }
     let mut accumulate = |items: &[CallRecord], is_sub: bool| {
         for call in items {
             if call.estimated {
@@ -1254,6 +1303,7 @@ fn summarize_calls(
     }
     let partial = priced_calls > 0 && priced_calls < total_calls;
     Some(Usage {
+        latest: latest.map(|call| LatestPrompt::from_call(call, catalog)),
         cost: if priced_calls > 0 { Some(total_cost) } else { None },
         ended: latest_ts,
         calls: Some(total_calls),

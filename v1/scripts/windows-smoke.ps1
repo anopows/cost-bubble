@@ -21,7 +21,7 @@ foreach ($title in 'Windows smoke chat','Second Windows chat') {
     $id = 'local_'+[guid]::NewGuid()
     $cliId = [guid]::NewGuid().ToString()
     if ($title -eq 'Second Windows chat') { $secondRoute = $id }
-    @{type='assistant';requestId=[guid]::NewGuid().ToString();timestamp=[DateTimeOffset]::UtcNow.ToString('o');message=@{model='claude-sonnet-4-5';usage=@{input_tokens=10000;output_tokens=0}}} |
+    @{type='assistant';requestId=[guid]::NewGuid().ToString();timestamp=[DateTimeOffset]::UtcNow.ToString('o');message=@{model='claude-opus-5-5';usage=@{input_tokens=10000;output_tokens=200;cache_read_input_tokens=80000;context_window_size=200000}}} |
         ConvertTo-Json -Depth 5 -Compress | Set-Content "$project/$cliId.jsonl" -Encoding utf8NoBOM
     @{sessionId=$id;cliSessionId=$cliId;title=$title;lastActivityAt=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()} |
         ConvertTo-Json | Set-Content "$records/$id.json" -Encoding utf8NoBOM
@@ -138,15 +138,12 @@ try {
     Wait-For 'UI Automation sidebar alignment' { $current=Bounds $pill; [Math]::Abs($current.Left-$hostBounds.Left-(190*$scale)) -le 20*$scale }
     $r=Bounds $pill
     $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+18*$scale)
-    Wait-For 'two expanded rows' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 105*$scale }
+    Wait-For 'Pocket hover' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 105*$scale }
     $r=Bounds $pill
-    $expandedHeight = $r.Bottom - $r.Top
-    $null=[Desktop]::SetCursorPos($r.Right-36*$scale,$r.Top+48*$scale)
+    $null=[Desktop]::SetCursorPos($r.Left+50*$scale,$r.Top+18*$scale)
     Start-Sleep -Milliseconds 600
-    $b=Bounds $pill
-    if ((Visible 'Cost Bubble Detail') -or (($b.Bottom-$b.Top) -ge ($expandedHeight + 30*$scale))) { throw 'Cost breakdown opened on hover instead of click' }
     Click
-    Wait-For 'inline cost breakdown on click' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge ($expandedHeight + 45*$scale) }
+    Wait-For 'Pocket overview' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 140*$scale }
     if (Visible 'Cost Bubble Detail') { throw 'Legacy detail window should stay hidden' }
     if ($env:RUNNER_TEMP) {
         Add-Type -AssemblyName System.Drawing
@@ -162,7 +159,7 @@ try {
     if ([Desktop]::GetAncestor([Desktop]::WindowFromPoint($point),2) -ne $hostWindow) { throw 'Outside click did not target the provider' }
     Start-Sleep -Milliseconds 800
     $b=Bounds $pill
-    if ((($b.Bottom-$b.Top) -lt ($expandedHeight + 45*$scale)) -or [Desktop]::GetForegroundWindow() -ne $hostWindow) { throw 'Click-open breakdown or non-activating click failed' }
+    if ((($b.Bottom-$b.Top) -lt (140*$scale)) -or [Desktop]::GetForegroundWindow() -ne $hostWindow) { throw 'Click-open breakdown or non-activating click failed' }
     Click
     Wait-For 'outside-click dismissal' { $b=Bounds $pill; ($b.Bottom-$b.Top) -lt 60*$scale }
     $r=Bounds $pill
@@ -179,7 +176,10 @@ try {
     $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+18*$scale)
     Wait-For 'restored rows' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 105*$scale }
     $r=Bounds $pill
-    $null=[Desktop]::SetCursorPos($r.Left+120*$scale,$r.Top+77*$scale)
+    $null=[Desktop]::SetCursorPos($r.Left+245*$scale,$r.Top+51*$scale)
+    Click
+    Wait-For 'recent thread picker' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 105*$scale -and ($b.Bottom-$b.Top) -lt 155*$scale }
+    $null=[Desktop]::SetCursorPos($r.Left+70*$scale,$r.Top+81*$scale)
     Click
     Wait-For 'second chat deep link' { (Test-Path $receipt) -and ([IO.File]::ReadAllText($receipt) -eq "claude://claude.ai/epitaxy/$secondRoute") }
     $null=[Desktop]::ShowWindow($hostWindow,6)

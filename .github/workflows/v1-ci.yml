@@ -1,7 +1,7 @@
-name: v1 Cross-Platform CI
+name: Cost Bubble Cross-Platform CI
 on:
   push:
-    branches: [main, v1-unified, windows-hud, release/1.0.0]
+    branches: [main, v1-unified, windows-hud, release/1.0.0, release/2.0.0]
   pull_request:
     paths: ['v1/**', '.github/workflows/v1-ci.yml']
 

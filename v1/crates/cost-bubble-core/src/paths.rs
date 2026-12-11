@@ -146,7 +146,7 @@ impl AppPaths {
     }
 
     pub fn usage_cache_path(&self) -> PathBuf {
-        self.cache_dir.join("usage-v2.json")
+        self.cache_dir.join("usage-v3.json")
     }
 
     pub fn review_index_path(&self) -> PathBuf {

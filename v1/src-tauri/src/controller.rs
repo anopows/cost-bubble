@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Local, TimeZone};
 use cost_bubble_core::presentation::{
-    self, compact_chats, formatted_compact_cost, formatted_cost, inline_tokens, merge_helpers,
+    self, formatted_cost, inline_tokens, merge_helpers,
     row_opacity, token_fill, token_tone, usage_tip, CostBreakdown, DisplayRow,
 };
 use cost_bubble_core::{
@@ -59,6 +59,8 @@ pub struct PillState {
     pub show_all: bool,
     #[serde(rename = "headerTotal")]
     pub header_total: String,
+    pub provider: Provider,
+    pub partial: bool,
     #[serde(rename = "headerSuffix")]
     pub header_suffix: String,
     pub notice: Option<String>,
@@ -188,7 +190,6 @@ pub struct HudController {
     hover_active: bool,
     collapse_deadline: Option<Instant>,
     locked_detail: Option<RowTarget>,
-    hovered_row_id: Option<String>,
     last_pill_cursor: Option<(i32, i32)>,
     last_detail_cursor: Option<(i32, i32)>,
     notice: Option<(String, Instant)>,
@@ -282,7 +283,6 @@ impl HudController {
             hover_active: false,
             collapse_deadline: None,
             locked_detail: None,
-            hovered_row_id: None,
             last_pill_cursor: None,
             last_detail_cursor: None,
             notice: None,
@@ -627,7 +627,6 @@ impl HudController {
             self.panel_visible = false;
         }
         self.panel_expanded = false;
-        self.hovered_row_id = None;
         if self.last_pill_cursor.take().is_some() {
             let _ = app.emit_to("pill", "pill-cursor", Option::<serde_json::Value>::None);
         }
@@ -1078,7 +1077,7 @@ impl HudController {
         } else {
             0.0
         };
-        let width = ((self.prefs.preferred_width().max(fit_min)) * z)
+        let width = ((self.prefs.preferred_width().max(fit_min).max(310.0)) * z)
             .min(surface.frame.width - 12.0)
             .round();
         let pad_y = (6.0 * z).round();
@@ -1184,7 +1183,6 @@ impl HudController {
         let expanded = (inside || self.hover_active || self.pinned || self.locked_detail.is_some())
             && !self.suppress_hover
             && !self.dragging
-            && !self.resizing_left
             && self.panel_visible;
 
         self.sync_hotkeys(app, self.panel_visible && inside);
@@ -1286,101 +1284,22 @@ impl HudController {
         }
 
         let z = self.prefs.zoom();
-        let pad_y = (6.0 * z).round();
-        let row_h = (27.0 * z).round();
-        let row_gap = (2.0 * z).round();
-        let header_h = (29.0 * z).round();
-        let strip_h = (25.0 * z).round();
-        let step_h = row_h + row_gap;
-        let visible = self
-            .last_surface
-            .as_ref()
-            .map(|s| s.screen_visible)
-            .unwrap_or(self.pill_frame);
-        let remaining_h = (visible.max_y() - self.pill_frame.y - 2.0 * pad_y - strip_h).max(row_h);
-        let capacity = (((remaining_h + row_gap) / step_h).floor() as usize).max(1);
-        let compact = compact_chats(&others, now, |id| self.metrics_for(provider, id));
-
-        let mut is_idle_fallback_row = false;
-        let chats: Vec<RecentChat> = if let Some(ref scope_id) = self.scope {
-            let current = self.recent_chats.iter().find(|c| &c.id == scope_id);
-            let selected = RecentChat {
-                id: scope_id.clone(),
+        let visible = self.last_surface.as_ref().map(|s| s.screen_visible).unwrap_or(self.pill_frame);
+        // The idle surface is never attributed to a different, recently active chat.
+        let mut chats = vec![if let Some(id) = &self.scope {
+            let current = self.recent_chats.iter().find(|c| &c.id == id);
+            RecentChat {
+                id: id.clone(),
                 title: self.current_title.clone(),
                 updated: current.and_then(|c| c.updated),
                 route: current.and_then(|c| c.route.clone()),
-            };
-            let mut list = vec![selected];
-            if expanded {
-                list.extend(others.iter().take((capacity - 1).min(11)).cloned());
-            } else {
-                list.extend(compact.iter().take(capacity - 1).cloned());
             }
-            list
-        } else if expanded {
-            let list: Vec<_> = others.iter().take(capacity.min(12)).cloned().collect();
-            if !list.is_empty() {
-                list
-            } else if let Some(first) = self.recent_chats.first() {
-                vec![first.clone()]
-            } else {
-                is_idle_fallback_row = true;
-                vec![RecentChat {
-                    id: "__idle__".to_string(),
-                    title: "New chat".to_string(),
-                    updated: None,
-                    route: None,
-                }]
-            }
-        } else if !compact.is_empty() {
-            compact.iter().take(capacity).cloned().collect()
         } else {
-            is_idle_fallback_row = true;
-            let top_today = candidates.iter().max_by(|a, b| {
-                let ca = self
-                    .daily_reports
-                    .get(&provider)
-                    .and_then(|d| d.get(&a.id))
-                    .and_then(|u| u.cost)
-                    .unwrap_or(-1.0);
-                let cb = self
-                    .daily_reports
-                    .get(&provider)
-                    .and_then(|d| d.get(&b.id))
-                    .and_then(|u| u.cost)
-                    .unwrap_or(-1.0);
-                ca.partial_cmp(&cb).unwrap_or(std::cmp::Ordering::Equal)
-            });
-            if let Some(tt) = top_today {
-                let cost = self
-                    .daily_reports
-                    .get(&provider)
-                    .and_then(|d| d.get(&tt.id))
-                    .and_then(|u| u.cost)
-                    .unwrap_or(0.0);
-                if cost > 0.0 {
-                    vec![tt.clone()]
-                } else if let Some(latest) = self.recent_chats.first() {
-                    vec![latest.clone()]
-                } else {
-                    vec![RecentChat {
-                        id: "__idle__".to_string(),
-                        title: "New chat".to_string(),
-                        updated: None,
-                        route: None,
-                    }]
-                }
-            } else if let Some(latest) = self.recent_chats.first() {
-                vec![latest.clone()]
-            } else {
-                vec![RecentChat {
-                    id: "__idle__".to_string(),
-                    title: "New chat".to_string(),
-                    updated: None,
-                    route: None,
-                }]
-            }
-        };
+            RecentChat { id: "__idle__".into(), title: "New chat".into(), updated: None, route: None }
+        }];
+        if expanded {
+            chats.extend(others.iter().take(24).cloned());
+        }
 
         if let Some(ref locked) = self.locked_detail {
             if !chats.iter().any(|c| c.id == locked.chat_id) {
@@ -1391,37 +1310,16 @@ impl HudController {
 
         self.refresh_token_details(provider, &chats);
 
-        // Cost breakdown sheet opens only on click (`locked_detail`), never on hover.
         let cursor_pos = self.platform.cursor_position();
-
-        let locked_idx = self
-            .locked_detail
-            .as_ref()
+        let locked_idx = self.locked_detail.as_ref()
             .and_then(|l| chats.iter().position(|c| c.id == l.chat_id));
-
-        let active_detail = if let Some(idx) = locked_idx {
-            Some((idx, RowPart::Price, true))
-        } else {
-            None
-        };
-
+        let active_detail = locked_idx.map(|i| (i, RowPart::Price, true));
         let inline_breakdown = if expanded {
-            active_detail.and_then(|(idx, _, is_pinned)| {
-                self.build_cost_breakdown(provider, chats.get(idx)?, is_pinned)
-            })
+            self.build_cost_breakdown(provider, &chats[locked_idx.unwrap_or(0)], locked_idx.is_some())
         } else {
+            self.detail_measured_height = None;
             None
         };
-        if inline_breakdown.is_none() {
-            self.detail_measured_height = None;
-        }
-        let breakdown_h = inline_breakdown
-            .as_ref()
-            .map(|b| {
-                self.detail_measured_height
-                    .unwrap_or_else(|| estimate_inline_breakdown_height(b, z))
-            })
-            .unwrap_or(0.0);
 
         let show_arrow = self.scope.is_some() && chats.len() > 1;
         let rows: Vec<DisplayRow> = chats
@@ -1429,6 +1327,7 @@ impl HudController {
             .map(|chat| {
                 if chat.id == "__idle__" {
                     return DisplayRow {
+                        latest: None, cache_idle: false, partial: false,
                         id: chat.id.clone(),
                         amount: "$0.00".to_string(),
                         title: chat.title.clone(),
@@ -1451,13 +1350,6 @@ impl HudController {
                 }
                 let daily = self.daily_reports.get(&provider);
                 let stats = daily.and_then(|d| d.get(&chat.id));
-                let amount = if let Some(st) = stats {
-                    st.display_compact_cost()
-                } else if daily.is_some() {
-                    "$0.00".to_string()
-                } else {
-                    formatted_compact_cost(None, true)
-                };
                 let full_amount = if let Some(st) = stats {
                     st.display_cost()
                 } else if daily.is_some() {
@@ -1472,7 +1364,9 @@ impl HudController {
                 let is_current = self.scope.as_deref() == Some(chat.id.as_str());
                 let helpers = self.helpers_for(provider, &chat.id);
                 let agent_count = helpers.iter().filter(|h| !h.reviewer).count();
-                let ctx_tokens = detail.and_then(|d| d.context);
+                let latest = stats.and_then(|u| u.latest.as_ref());
+                let ctx_tokens = detail.and_then(|d| d.context)
+                    .or_else(|| latest.map(|l| l.input).filter(|n| *n > 0));
                 let ctx_frac = detail.and_then(|d| d.fraction());
                 let fill = token_fill(ctx_tokens).or(ctx_frac).unwrap_or(0.0);
                 let inline = Some(inline_tokens(
@@ -1483,7 +1377,10 @@ impl HudController {
 
                 DisplayRow {
                     id: chat.id.clone(),
-                    amount,
+                    amount: full_amount.clone(),
+                    latest: latest.cloned(),
+                    partial: stats.is_some_and(|u| u.partial_cost == Some(true)),
+                    cache_idle: latest.is_some_and(|l| l.idle(now)),
                     title: chat
                         .title
                         .split_whitespace()
@@ -1497,87 +1394,31 @@ impl HudController {
                     token_tone: token_tone(ctx_tokens),
                     token_fill: fill,
                     agent_count,
-                    opacity: (row_opacity(is_current, expanded, decay, is_idle_fallback_row) * 100.0).round() / 100.0,
+                    opacity: (row_opacity(is_current, expanded, decay, false) * 100.0).round() / 100.0,
                     burn_hot: spend.is_some_and(|s| s.is_burn_hot(now)),
-                    cache_warn_percent: stats.and_then(|s| s.cache_warning_percent(ctx_tokens)),
+                    cache_warn_percent: latest.and_then(|l| l.low_hit()),
                     inline_tokens: inline,
-                    context_window: detail.and_then(|d| d.context_window),
+                    context_window: detail.and_then(|d| d.context_window).or_else(|| latest.and_then(|l| l.window)),
                     cache_hit_percent: stats.and_then(|s| s.cache_hit_percent()),
                     calls: stats.and_then(|s| s.calls),
                 }
             })
             .collect();
 
-        // Compute top-left pill window geometry with zero vertical shift for Row 0 on hover.
-        let rows_h = if rows.is_empty() {
-            0.0
-        } else {
-            rows.len() as f64 * row_h + (rows.len() - 1) as f64 * row_gap
+        // Keep the top-left anchor stable across hover, including on scaled displays.
+        let warning = rows[0].cache_idle || rows[0].cache_warn_percent.is_some();
+        let narrow = if warning { 252.0 } else { 164.0 };
+        let width = if expanded { self.pill_frame.width } else {
+            (narrow * z).round().min(self.pill_frame.width)
         };
-        let ideal_y = if expanded {
-            self.pill_frame.y - header_h
-        } else {
-            self.pill_frame.y
-        };
-        let base_h = 2.0 * pad_y + if expanded { header_h } else { 0.0 } + rows_h;
-        let base_y = ideal_y
-            .min(visible.max_y() - base_h)
-            .max(visible.y)
-            .round();
-        let hit_panel_y = if self.panel_expanded == expanded && !self.panel_frame.is_empty() {
-            self.panel_frame.y
-        } else {
-            base_y
-        };
-        let row_0_y = hit_panel_y + pad_y + if expanded { header_h } else { 0.0 };
-
-        let hovered_row_id = if self.panel_visible && !self.dragging && !self.resizing_left {
-            cursor_pos.and_then(|(mx, my)| {
-                if mx < self.pill_frame.x || mx > self.pill_frame.x + self.pill_frame.width {
-                    return None;
-                }
-                if !rows.is_empty() && my >= row_0_y && my < row_0_y + rows_h {
-                    let idx = (((my - row_0_y) / step_h).floor() as usize).min(rows.len() - 1);
-                    let row = &rows[idx];
-                    if row.id != "__idle__" {
-                        return Some(row.id.clone());
-                    }
-                    return None;
-                }
-                if breakdown_h == 0.0 {
-                    if let Some(ref prev_id) = self.hovered_row_id {
-                        let strip_top = row_0_y + rows_h;
-                        let strip_bottom = strip_top + strip_h + pad_y;
-                        if my >= strip_top
-                            && my <= strip_bottom
-                            && rows.iter().any(|r| &r.id == prev_id && r.id != "__idle__")
-                        {
-                            return Some(prev_id.clone());
-                        }
-                    }
-                }
-                None
-            })
-        } else {
-            None
-        };
-        self.hovered_row_id = hovered_row_id.clone();
-
-        let show_strip = hovered_row_id.is_some() || inline_breakdown.is_some();
-        let h = (2.0 * pad_y
-            + if expanded { header_h } else { 0.0 }
-            + rows_h
-            + breakdown_h
-            + if show_strip { strip_h } else { 0.0 })
-            .min(visible.height);
-        let clamped_y = ideal_y
-            .min(visible.max_y() - h)
-            .max(visible.y);
+        let height = if expanded {
+            self.detail_measured_height.unwrap_or((262.0 * z).ceil())
+        } else { self.pill_frame.height };
+        let height = height.min(visible.height).round();
         let frame = Rect {
             x: self.pill_frame.x,
-            y: clamped_y.round(),
-            width: self.pill_frame.width,
-            height: h.round(),
+            y: self.pill_frame.y.min(visible.max_y() - height).max(visible.y).round(),
+            width, height,
         };
 
         if self.panel_frame != frame {
@@ -1624,12 +1465,14 @@ impl HudController {
             fit_titles: self.prefs.fit_titles,
             show_all: self.prefs.show_all_chats,
             header_total: amount_text,
+            provider,
+            partial: self.raw_daily_total.get(&provider).is_some_and(|t| t.partial),
             header_suffix: suffix,
             notice: active_notice,
             rows: rows.clone(),
             active_detail_row_id: active_detail.map(|(i, _, _)| chats[i].id.clone()),
             active_detail_part: active_detail.map(|(_, p, _)| p),
-            hovered_row_id,
+            hovered_row_id: None,
             breakdown: inline_breakdown,
         };
         if self.last_pill_state.as_ref() != Some(&pill_state) {
@@ -1783,7 +1626,7 @@ impl HudController {
     // --- Frontend & Tray Actions ---
 
     pub fn on_report_detail_height(&mut self, app: &AppHandle, content_height: f64) {
-        if !content_height.is_finite() || content_height < 40.0 {
+        if !self.panel_expanded || !content_height.is_finite() || content_height < 40.0 {
             return;
         }
         let next = content_height.ceil();
@@ -1791,9 +1634,7 @@ impl HudController {
             return;
         }
         self.detail_measured_height = Some(next);
-        if self.detail_visible || self.locked_detail.is_some() {
-            self.update_hover(app);
-        }
+        self.update_hover(app);
     }
 
     pub fn on_hover_row(&mut self, app: &AppHandle, _row_id: Option<String>) {
@@ -1823,6 +1664,7 @@ impl HudController {
                 .is_some_and(|l| l.chat_id == chat.id);
             self.detail_measured_height = None;
             self.locked_detail = if same {
+                self.suppress_hover = true;
                 None
             } else {
                 self.suppress_hover = false;
@@ -2126,7 +1968,7 @@ impl HudController {
         let header_h = (29.0 * z).round();
         let strip_h = (25.0 * z).round();
         let delta = (self.resize_start_cursor_x - cursor.0) / z;
-        let base_w = (self.resize_start_width + delta).round().clamp(240.0, 520.0);
+        let base_w = (self.resize_start_width + delta).round().clamp(310.0, 520.0);
         self.prefs.fit_titles = false;
         self.prefs.pill_width = base_w;
         let pixel_w = (base_w * z).min(surface.frame.width - 12.0).round();
@@ -2162,29 +2004,4 @@ impl HudController {
             self.update_hover(app);
         }
     }
-}
-
-fn estimate_inline_breakdown_height(b: &CostBreakdown, z: f64) -> f64 {
-    // Outer top margin (6) + inner vertical padding (18) + header row (18)
-    let mut y = 6.0 + 18.0 + 18.0;
-    if let Some(ref sp) = b.cost_split {
-        if sp.uncached + sp.cached + sp.output + sp.subagents > 0.0 {
-            // Segmented bar (11) + 2x2 legend (35)
-            y += 11.0 + 35.0;
-            if b.cache_miss_overhead
-                .is_some_and(|o| o >= 0.01 && (b.cache_warning || o >= 0.50))
-            {
-                y += 18.0;
-            }
-        } else {
-            y += 20.0;
-        }
-    } else {
-        y += 20.0;
-    }
-    if !b.drivers.is_empty() {
-        // Divider + heading + driver rows
-        y += 25.0 + 17.0 * (b.drivers.len().min(3) as f64);
-    }
-    (y * z).ceil()
 }

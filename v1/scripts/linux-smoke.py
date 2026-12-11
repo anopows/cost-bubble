@@ -89,6 +89,13 @@ def seed(home):
         data = {"sessionId": f"local_{route}", "cliSessionId": str(uuid.uuid4()),
                 "title": title, "lastActivityAt": int(time.time() * 1000)}
         (sessions / f"local_{route}.json").write_text(json.dumps(data))
+        project = home / ".claude/projects/smoke"
+        project.mkdir(parents=True, exist_ok=True)
+        usage = {"input_tokens": 10000, "output_tokens": 200, "cache_read_input_tokens": 80000,
+                 "context_window_size": 200000}
+        event = {"type": "assistant", "requestId": route, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                 "message": {"model": "claude-opus-5-5", "usage": usage}}
+        (project / (data["cliSessionId"] + ".jsonl")).write_text(json.dumps(event) + "\n")
     return routes
 
 
@@ -97,7 +104,7 @@ def test(binary):
     with tempfile.TemporaryDirectory(prefix="cost-bubble-x11-") as tmp, contextlib.ExitStack() as children:
         home = Path(tmp)
         second = seed(home)[1]
-        env = {**os.environ, "HOME": tmp, "XDG_CONFIG_HOME": str(home / ".config"),
+        env = {**os.environ, "HOME": tmp, "CLAUDE_CONFIG_DIR": str(home / ".claude"), "XDG_CONFIG_HOME": str(home / ".config"),
                "XDG_CACHE_HOME": str(home / ".cache"), "XDG_DATA_HOME": str(home / ".local/share"),
                "GNOME_ACCESSIBILITY": "1", "XDG_SESSION_TYPE": "x11", "GDK_BACKEND": "x11"}
         # Register an isolated desktop handler for the same URI scheme as Claude.
@@ -137,7 +144,7 @@ def test(binary):
         def anchored():
             px, py, w, _ = geometry(pill)
             expected_y = max(y + 10*scale, 29*scale)
-            return abs(px-x-190*scale) <= 2 and abs(py-expected_y) <= 2 and w == 336*scale
+            return abs(px-x-190*scale) <= 2 and abs(py-expected_y) <= 2 and w == 164*scale
         wait_for("AT-SPI sidebar alignment", anchored)
         assert run("xdotool", "getactivewindow") == host
         from PIL import ImageGrab
@@ -164,17 +171,16 @@ def test(binary):
             px, py, _, _ = geometry(pill)
             run("xdotool", "mousemove", str(px+dx*scale), str(py+dy*scale))
         point(60, 18)
-        expanded_h = wait_for("expanded rows", lambda: h if (h := geometry(pill)[3]) >= 105*scale else None)
+        wait_for("Pocket opens", lambda: geometry(pill)[2] == 336*scale and geometry(pill)[3] >= 140*scale)
         def hidden(title):
             try:
                 return not window(title)
             except subprocess.CalledProcessError:
                 return True
-        point(300, 48)
-        # Hovering the price must NOT open the breakdown or a native tooltip.
-        time.sleep(1.2)
-        assert hidden("Cost Bubble Detail"), "cost breakdown should not open on hover"
-        assert geometry(pill)[3] < expanded_h + 30*scale, "inline breakdown opened on hover"
+        # Pin the compact spend stack while Pocket is open.
+        point(50, 18)
+        time.sleep(.6)
+        assert hidden("Cost Bubble Detail")
         for wid in re.findall(r"^\s+(0x[\da-f]+) ", run("xwininfo", "-root", "-children"), re.MULTILINE):
             if "_NET_WM_WINDOW_TYPE_TOOLTIP" in run("xprop", "-id", wid, "_NET_WM_WINDOW_TYPE"):
                 assert "IsViewable" not in run("xwininfo", "-id", wid), "native tooltip covers the HUD"
@@ -182,24 +188,21 @@ def test(binary):
         run("xdotool", "mousedown", "1")
         time.sleep(.12)
         run("xdotool", "mouseup", "1")
-        wait_for("inline cost breakdown on click", lambda: geometry(pill)[3] >= expanded_h + 45*scale)
+        time.sleep(.4)
         assert hidden("Cost Bubble Detail"), "legacy detail window should stay hidden"
         wait_for("dark expanded corners and fill", lambda: check_paint(pill, dark_bg, dark, .70, bottom_only=True))
         assert run("xdotool", "getactivewindow") == host
         point(430, 240)
         time.sleep(.7)
-        assert geometry(pill)[3] >= expanded_h + 45*scale, "breakdown closed before outside click"
+        assert geometry(pill)[3] >= 140*scale, "breakdown closed before outside click"
         run("xdotool", "click", "1")
         wait_for("outside-click dismissal", lambda: geometry(pill)[3] < 60*scale)
         point(60, 18)
         wait_for("second expansion", lambda: geometry(pill)[3] >= 105*scale)
-        point(260, 48)
-        time.sleep(.5)
-        assert hidden("Cost Bubble Detail"), "legacy detail window should not open on hover"
-        assert geometry(pill)[3] < expanded_h + 30*scale, "inline breakdown opened on bar hover"
+        point(245, 51)
         run("xdotool", "click", "1")
-        wait_for("inline breakdown on bar click", lambda: geometry(pill)[3] >= expanded_h + 45*scale)
-        point(120, 77)
+        wait_for("recent thread picker", lambda: 105*scale <= geometry(pill)[3] < 155*scale)
+        point(70, 81)
         run("xdotool", "click", "1")
         uri = home / "opened-uri"
         wait_for("second chat deep link", lambda: uri.exists() and uri.read_text() == f"claude://claude.ai/epitaxy/local_{second}")
@@ -210,7 +213,7 @@ def test(binary):
         wait_for("zoom reset", lambda: geometry(pill)[2] == 336 * scale)
         run("xdotool", "windowminimize", host)
         wait_for("HUD hiding on focus loss", lambda: hidden("Cost Bubble"))
-        print(f"PASS X11 at {scale}x: light/dark fill and corners (composited={composite}), focus, rows, click-only detail, outside click, URI handler, zoom, hide")
+        print(f"PASS X11 at {scale}x: light/dark fill and corners (composited={composite}), focus, rows, Pocket pin, outside click, URI handler, zoom, hide")
 
 
 if __name__ == "__main__":

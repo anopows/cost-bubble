@@ -1,24 +1,12 @@
 import { applyAppearance } from './appearance';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { CostBreakdown, DisplayRow, PillState, RowPart, TokenTone } from './types';
+import { CostBreakdown, DisplayRow, PillState, RowPart } from './types';
 
 const appEl = document.getElementById('app')!;
 
-type HoverTarget =
-  | { kind: 'ctrl'; cmd: string }
-  | { kind: 'row'; id: string; part: RowPart };
-
 let state: PillState | null = null;
 let wheelAccum = 0;
-let lastCursorPos: { x: number; y: number } | null = null;
-let currentHover: HoverTarget | null = null;
-let hoveredRowId: string | null = null;
-let lastSentHoverRowId: string | null = null;
-let lastHoveredEl: HTMLElement | null = null;
-let lastHoveredRowEl: HTMLElement | null = null;
-let lastMetricRowEl: HTMLElement | null = null;
-
 // Drag / resize tracking
 let pointerDown = false;
 let dragging = false;
@@ -28,11 +16,7 @@ let downY = 0;
 let pressedRow: { id: string; part: RowPart } | null = null;
 
 function esc(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 function fmtCompactTokens(n: number): string {
@@ -57,449 +41,209 @@ function fmtClock(ts: number | null): string | null {
   return `${hh}:${mm}`;
 }
 
-function stripToneColor(tone: TokenTone): string {
-  switch (tone) {
-    case 'red':
-      return 'var(--red)';
-    case 'orange':
-      return 'var(--soft-amber)';
-    case 'yellow':
-      return 'var(--metric-blue)';
-    case 'cyan':
-      return 'var(--metric-blue)';
-    default:
-      return 'var(--metric-blue)';
-  }
+let page = 'main';
+const labels = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity' };
+const money = (n: number | null) => (n === null ? '—' : esc(fmtCost(n)));
+const cost = (s: string, partial: boolean) => (partial ? '≥ ' : '') + esc(s);
+const pair = (label: string, value: string) =>
+  `<div class="kv"><span>${esc(label)}</span><b>${value}</b></div>`;
+const metric = (n: number | null) => (n === null ? '—' : fmtCompactTokens(n));
+const button = (target: string, body: string, cls = 'kv') =>
+  `<button class="${cls}" data-page="${target}">${body}</button>`;
+const back = () => button('main', '‹ Overview', 'back');
+function hit(row: DisplayRow) {
+  const last = row.latest;
+  return last && last.input > 0 ? Number(((100 * last.cached) / last.input).toFixed(1)) + '%' : '—';
 }
-
-function microBarSvg(row: DisplayRow): string {
-  const parts: string[] = [
-    '<rect x="1" y="4.5" width="20" height="3.5" rx="1.75" fill="rgba(var(--fg-rgb),0.16)" />',
-  ];
-  const hasTokens = (row.contextTokens ?? 0) > 0 || row.tokenFill > 0;
-  if (hasTokens) {
-    const fillFraction = Math.max(0.08, Math.min(1, row.tokenFill));
-    const fillW = 20 * fillFraction;
-    const toneClass =
-      row.tokenTone === 'red'
-        ? 'tone-red'
-        : row.tokenTone === 'orange'
-          ? 'tone-orange'
-          : 'tone-neutral';
-    parts.push(
-      `<rect class="micro-bar-fill ${toneClass}" x="1" y="4.5" width="${fillW.toFixed(2)}" height="3.5" rx="1.75" />`,
-    );
-  }
-
-  const dots = Math.min(4, Math.max(0, row.agentCount));
-  if (dots > 0) {
-    const step = 4.2;
-    const startX = 11.0 - ((dots - 1) * step) / 2;
-    for (let i = 0; i < dots; i++) {
-      const cx = startX + i * step;
-      parts.push(`<circle cx="${cx.toFixed(2)}" cy="12.4" r="1.35" fill="var(--sub-dot)" />`);
-    }
-  }
-
-  return `<svg viewBox="0 0 22 16" aria-hidden="true">${parts.join('')}</svg>`;
-}
-
-function bottomStripContent(row: DisplayRow): string {
-  const parts: string[] = [];
-  if (row.contextTokens !== null) {
-    const tokStr = fmtCompactTokens(row.contextTokens);
-    let label = tokStr;
-    if (row.contextWindow !== null && row.contextWindow > 0) {
-      const pct = Math.round((row.contextTokens / row.contextWindow) * 100);
-      label = `${tokStr} / ${fmtCompactTokens(row.contextWindow)} (${pct}%)`;
-    }
-    parts.push(
-      `<span class="strip-tokens digits" style="color:${stripToneColor(row.tokenTone)}">${esc(label)}</span>`,
-    );
-  }
-  if (row.agentCount > 0) {
-    const unit = row.agentCount === 1 ? 'subagent' : 'subagents';
-    parts.push(`<span class="strip-sub digits">${row.agentCount} ${unit}</span>`);
-  }
-  if (row.cacheHitPercent !== null) {
-    const warnClass = row.cacheWarnPercent !== null ? ' warn' : '';
-    parts.push(`<span class="strip-cache digits${warnClass}">${row.cacheHitPercent}% cache</span>`);
-  }
-  if (row.calls !== null && row.calls > 0) {
-    const unit = row.calls === 1 ? 'call' : 'calls';
-    parts.push(`<span class="strip-calls digits">${row.calls} ${unit}</span>`);
-  }
-  if (parts.length === 0) {
-    return `<span class="strip-text"><span class="strip-muted">${esc(row.tooltip)}</span></span>`;
-  }
-  return `<span class="strip-text">${parts.join('<span class="strip-sep"> · </span>')}</span>`;
-}
-
-function breakdownSheetHtml(b: CostBreakdown): string {
-  const split = b.costSplit;
-  const splitTotal = split ? split.uncached + split.cached + split.output + split.subagents : 0;
-  const hasSplit = split !== null && splitTotal > 0.0001;
-  const uncachedDom = hasSplit && split!.uncached / splitTotal >= 0.35;
-
-  let cachePill = '';
-  if (b.cacheHitPercent !== null) {
-    const warn = b.cacheWarning;
-    const pillText = warn
-      ? uncachedDom
-        ? `• ${b.cacheHitPercent}% cache · cold`
-        : `• ${b.cacheHitPercent}% cache`
-      : `• ${b.cacheHitPercent}% cache`;
-    cachePill = `<span class="bs-cache-pill digits${warn ? ' warn' : ' ok'}">${esc(pillText)}</span>`;
-  }
-
-  const headingText = hasSplit ? `Spend mix · ${b.total}` : `Session spend · ${b.total}`;
-
-  let mixHtml = '';
-  if (hasSplit && split) {
-    const segs = [
-      {
-        label: 'Uncached',
-        val: split.uncached,
-        color: 'var(--metric-blue)',
-        warn: b.cacheWarning && uncachedDom,
-      },
-      { label: 'Cached', val: split.cached, color: 'var(--emerald)', warn: false },
-      { label: 'Output', val: split.output, color: 'var(--purple)', warn: false },
-      { label: 'Subagents', val: split.subagents, color: 'var(--soft-amber)', warn: false },
-    ];
-    const barFills = segs
-      .filter((s) => s.val > 0.0001)
-      .map(
-        (s) =>
-          `<div class="bs-bar-seg" style="width:${((s.val / splitTotal) * 100).toFixed(2)}%;background:${s.color}"></div>`,
-      )
-      .join('');
-    const legendItems = segs
-      .map((s) => {
-        const pct = Math.round((s.val * 100) / splitTotal);
-        const hasVal = s.val > 0.004;
-        const valStr = hasVal ? `${fmtCost(s.val)} (${pct}%)` : '$0.00';
-        return `<div class="bs-legend-item">
-          <span class="bs-legend-left"><span class="bs-dot" style="background:${s.color}"></span>${s.label}</span>
-          <span class="bs-legend-val digits${s.warn ? ' warn' : ''}${hasVal ? '' : ' zero'}">${esc(valStr)}</span>
-        </div>`;
-      })
-      .join('');
-
-    const showOverhead =
-      b.cacheMissOverhead !== null &&
-      b.cacheMissOverhead >= 0.01 &&
-      (b.cacheWarning || b.cacheMissOverhead >= 0.50);
-    const overheadHtml = showOverhead
-      ? `<div class="bs-overhead">
-          <span class="bs-overhead-label">Est. cache-miss overhead</span>
-          <span class="bs-overhead-val digits">+${esc(fmtCost(b.cacheMissOverhead!))} today</span>
-        </div>`
+function twin(row: DisplayRow, s: PillState) {
+  const ratio =
+    row.contextWindow && row.contextTokens !== null ? row.contextTokens / row.contextWindow : 0;
+  const warning = row.cacheIdle
+    ? 'Cache idle'
+    : row.cacheWarnPercent !== null
+      ? 'Cache ' + hit(row)
       : '';
-
-    mixHtml = `<div class="bs-bar">${barFills}</div>
-      <div class="bs-legend">${legendItems}</div>
-      ${overheadHtml}`;
-  } else {
-    const fallbackMeta =
-      b.total === '…'
-        ? 'Loading session usage…'
-        : b.total === '—'
-          ? 'Pricing unavailable for this model'
-          : b.lifetime && b.lifetime !== b.total && b.lifetime !== '$0.00'
-            ? `No spend recorded today · ${b.lifetime} lifetime`
-            : 'No spend recorded today';
-    mixHtml = `<div class="bs-empty digits">${esc(fallbackMeta)}</div>`;
-  }
-
-  let driversHtml = '';
-  const drivers = b.drivers.filter((d) => d.cost > 0.5).slice(0, 3);
-  if (drivers.length > 0) {
-    const dotFor = (kind: string) => {
-      if (kind === 'cached') return 'var(--emerald)';
-      if (kind === 'output') return 'var(--purple)';
-      if (kind === 'subagent') return 'var(--soft-amber)';
-      return 'var(--metric-blue)';
-    };
-    const rows = drivers
-      .map((d) => {
-        const clk = fmtClock(d.ts);
-        return `<div class="bs-driver-row">
-          <span class="bs-dot" style="background:${dotFor(d.kind)}"></span>
-          ${clk ? `<span class="bs-driver-clock digits">${clk}</span>` : ''}
-          <span class="bs-driver-label">${esc(d.label)}</span>
-          <span class="bs-driver-cost digits">${esc(fmtCost(d.cost))}</span>
-        </div>`;
-      })
-      .join('');
-    driversHtml = `<div class="bs-divider"></div>
-      <div class="bs-drivers-heading">Top cost drivers (&gt;$0.50)</div>
-      <div class="bs-drivers-list">${rows}</div>`;
-  }
-
-  return `<div class="breakdown-sheet-wrap" id="breakdown-sheet-wrap">
-    <div class="breakdown-sheet">
-      <div class="bs-header">
-        <span class="bs-title digits">${esc(headingText)}</span>
-        <div class="bs-header-right">
-          ${cachePill}
-          <button class="ctrl-btn bs-close${isHoveredCtrl('dismiss_detail') ? ' is-hovered' : ''}" data-cmd="dismiss_detail" aria-label="Close breakdown">×</button>
-        </div>
-      </div>
-      ${mixHtml}
-      ${driversHtml}
-    </div>
-  </div>`;
+  const active = row.id !== '__idle__';
+  const attrs = active ? `data-row-id="${esc(row.id)}" data-part="price"` : 'data-page="threads"';
+  const today = cost(s.headerTotal, s.partial);
+  return `<button class="twin" ${attrs} aria-label="${labels[s.provider]} · ${active ? cost(row.amount, row.partial) : 'New chat'} of ${today} today · ${metric(row.contextTokens)} of ${metric(row.contextWindow)} tokens · ${warning}">
+ <span class="price-stack"><b>${active ? cost(row.amount, row.partial) : 'New chat'}</b><small>of ${today} today</small></span>
+ <span class="meter"><i style="height:${100 * Math.max(0, Math.min(1, ratio))}%;background:var(--${row.tokenTone === 'mint' ? 'emerald' : row.tokenTone})"></i></span>
+ <span class="token-stack"><b>${metric(row.contextTokens)}</b><small>${metric(row.contextWindow)}</small></span>
+ ${warning ? `<span class="alert">${warning}</span>` : ''}</button>`;
 }
-
-function reportBreakdownHeight(): void {
-  const wrap = document.getElementById('breakdown-sheet-wrap');
-  if (!wrap) return;
-  const style = window.getComputedStyle(wrap);
-  const mt = parseFloat(style.marginTop) || 0;
-  const mb = parseFloat(style.marginBottom) || 0;
-  const h = Math.ceil(wrap.getBoundingClientRect().height + mt + mb);
-  if (h >= 40) {
-    void invoke('hud_command', { cmd: 'detail_height', value: h });
-  }
-}
-
-function hoverEquals(a: HoverTarget | null, b: HoverTarget | null): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.kind !== b.kind) return false;
-  if (a.kind === 'ctrl' && b.kind === 'ctrl') return a.cmd === b.cmd;
-  if (a.kind === 'row' && b.kind === 'row') return a.id === b.id && a.part === b.part;
-  return false;
-}
-
-function findValidRow(id: string | null | undefined): DisplayRow | null {
-  if (!state || !id || id === '__idle__') return null;
-  return state.rows.find((r) => r.id === id && r.id !== '__idle__') ?? null;
-}
-
-function resolveStripRow(): DisplayRow | null {
+function threads(s: PillState) {
+  const rows = s.rows.filter((r) => !r.current && r.id !== '__idle__');
   return (
-    findValidRow(hoveredRowId) ??
-    findValidRow(state?.hoveredRowId) ??
-    findValidRow(state?.activeDetailRowId)
+    `<div class="thread-nav">${back()}<button data-cmd="toggle_order">Sort · ${esc(s.order)}</button></div>` +
+    (rows
+      .map(
+        (r) => `<div class="thread-entry" data-row-id="${esc(r.id)}">
+ <button data-part="title" aria-label="Open ${esc(r.title)}">${esc(r.title)}</button>
+ <small>${r.cacheHitPercent === null ? '—' : r.cacheHitPercent + '%'}</small>
+ <button data-part="price">${cost(r.amount, r.partial)}</button></div>`,
+      )
+      .join('') || '<p>No other recent threads</p>') +
+    `<p>${labels[s.provider]} · Cache hits and spend today</p>`
   );
 }
-
-function updateBottomStripDom(): void {
-  const stripEl = document.getElementById('bottom-strip');
-  if (!stripEl || !state) return;
-  const targetRow = resolveStripRow();
-  stripEl.innerHTML = targetRow ? bottomStripContent(targetRow) : '';
-}
-
-function applyHoverAt(pos: { x: number; y: number } | null, notifyBackend: boolean): void {
-  lastCursorPos = pos;
-  let nextEl: HTMLElement | null = null;
-  let nextRowEl: HTMLElement | null = null;
-  let nextMetricRowEl: HTMLElement | null = null;
-  let nextHover: HoverTarget | null = null;
-  let nextRowId: string | null = null;
-
-  if (pos && !dragging && !resizing) {
-    const raw = document.elementFromPoint(pos.x, pos.y) as HTMLElement | null;
-    if (raw) {
-      const ctrl = raw.closest<HTMLElement>('.ctrl-btn');
-      if (ctrl && ctrl.dataset.cmd) {
-        nextEl = ctrl;
-        nextHover = { kind: 'ctrl', cmd: ctrl.dataset.cmd };
-      } else {
-        const rowEl = raw.closest<HTMLElement>('[data-row-id]');
-        if (rowEl && rowEl.dataset.rowId && rowEl.dataset.rowId !== '__idle__') {
-          nextRowEl = rowEl;
-          nextRowId = rowEl.dataset.rowId;
-          const metricEl = raw.closest<HTMLElement>(
-            '.row-price, .row-tokens, .row-inline-tokens, .row-cache-badge',
-          );
-          if (metricEl && metricEl.dataset.part) {
-            nextEl = metricEl;
-            nextMetricRowEl = rowEl;
-            nextHover = {
-              kind: 'row',
-              id: nextRowId,
-              part: 'price',
-            };
-          } else {
-            const titleEl = raw.closest<HTMLElement>('.row-title.switchable');
-            if (titleEl) {
-              nextEl = titleEl;
-              nextHover = { kind: 'row', id: nextRowId, part: 'title' };
-            }
-          }
-        } else if (raw.closest<HTMLElement>('.bottom-strip')) {
-          nextRowId =
-            findValidRow(hoveredRowId)?.id ?? findValidRow(state?.hoveredRowId)?.id ?? null;
-        }
-      }
-    }
-  }
-
-  if (nextEl !== lastHoveredEl) {
-    lastHoveredEl?.classList.remove('is-hovered');
-    nextEl?.classList.add('is-hovered');
-    lastHoveredEl = nextEl;
-  }
-  if (nextRowEl !== lastHoveredRowEl) {
-    lastHoveredRowEl?.classList.remove('is-row-hovered');
-    nextRowEl?.classList.add('is-row-hovered');
-    lastHoveredRowEl = nextRowEl;
-  }
-  if (nextMetricRowEl !== lastMetricRowEl) {
-    lastMetricRowEl?.classList.remove('is-metric-hovered');
-    nextMetricRowEl?.classList.add('is-metric-hovered');
-    lastMetricRowEl = nextMetricRowEl;
-  }
-
-  const rowChanged = nextRowId !== hoveredRowId;
-  hoveredRowId = nextRowId;
-  if (!hoverEquals(currentHover, nextHover)) {
-    currentHover = nextHover;
-  }
-  if (rowChanged) {
-    updateBottomStripDom();
-  }
-  if (notifyBackend && hoveredRowId !== lastSentHoverRowId) {
-    lastSentHoverRowId = hoveredRowId;
-    void invoke('hover_row', { rowId: hoveredRowId });
-  }
-}
-
-function isHoveredCtrl(cmd: string): boolean {
-  return currentHover?.kind === 'ctrl' && currentHover.cmd === cmd;
-}
-
-function isHoveredRow(id: string, part: RowPart): boolean {
-  return currentHover?.kind === 'row' && currentHover.id === id && currentHover.part === part;
-}
-
-function isMetricHoveredRow(id: string): boolean {
+function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
+  if (page === 'threads') return threads(s);
+  const header = button(
+    'threads',
+    `<span>${row.current ? 'This thread today' : esc(row.title)}</span><b>${cost(row.amount, row.partial)} <small>of ${cost(s.headerTotal, s.partial)} ›</small></b>`,
+    'kv summary',
+  );
+  if (!b) return header + '<p>Open a thread to see spend and context.</p>';
+  const latest = row.latest;
+  const hitToday = b.cacheHitPercent === null ? '—' : b.cacheHitPercent + '%';
+  const details = button(
+    'history',
+    `<span>${esc(b.model || latest?.model || labels[s.provider])} · ${esc(b.calls || '—')}</span><span>Thread details ›</span>`,
+    'kv foot',
+  );
+  const overhead = pair(
+    'Est. cache-miss overhead',
+    b.cacheMissOverhead === null ? '—' : money(b.cacheMissOverhead) + ' included',
+  );
+  const miss = latest?.rewriteExtra ?? null;
+  const drivers = b.drivers.filter(
+    (d) => d.ts !== null && new Date(d.ts * 1000).toDateString() === new Date().toDateString(),
+  );
+  const split = b.costSplit;
+  const segments = split
+    ? ([
+        ['Uncached', split.uncached, '#86b7ff'],
+        ['Cached', split.cached, '#57cbbb'],
+        ['Output', split.output, '#bc9afa'],
+        ['Agents', split.subagents, '#f392b9'],
+      ] as const)
+    : [];
+  if (page === 'cache')
+    return (
+      back() +
+      pair('Cache hits today', hitToday) +
+      pair('Latest main call', hit(row)) +
+      pair('Cached input', metric(latest?.cached ?? null)) +
+      overhead +
+      '<p>Overhead compares uncached input, including new text, with cache reads. It is already included in spend.</p>' +
+      (miss !== null
+        ? pair('Full rewrite · estimated extra', money(miss)) +
+          '<p>Repricing the last cached prefix at the same model and speed. Excludes new text and output. Idle time does not confirm expiry.</p>'
+        : '')
+    );
+  if (page === 'history')
+    return (
+      back() +
+      pair('Today', cost(b.total, row.partial)) +
+      pair('Thread lifetime', esc(b.lifetime || '—')) +
+      pair('Context', metric(row.contextTokens) + ' / ' + metric(row.contextWindow)) +
+      b.tokens.map((x) => pair(x.label, esc(x.value))).join('') +
+      (b.turns.length
+        ? `<p>${esc(b.unit || 'Recent costs')} · latest first</p>` +
+          b.turns
+            .slice(-6)
+            .reverse()
+            .map((n, i) => pair(i ? 'Earlier' : 'Latest', money(n)))
+            .join('')
+        : '') +
+      (b.subagents.length || b.reviewSummary ? button('agents', 'Subagents ›') : '')
+    );
+  if (page === 'drivers')
+    return (
+      back() + drivers.map((d) => pair((fmtClock(d.ts) || '') + ' · ' + d.label, money(d.cost))).join('')
+    );
+  if (page === 'agents')
+    return (
+      back() +
+      pair('Agent spend today', money(split?.subagents ?? null)) +
+      b.subagents
+        .map(
+          (a) =>
+            `<button class="kv" ${a.clickable ? 'data-helper="' + esc(a.id) + '"' : 'disabled'}><span>${esc(a.role)} ${esc(a.model || '')}</span><span>${esc(a.detail)}</span></button>`,
+        )
+        .join('') +
+      (b.extraSubagents ? pair(b.extraSubagents.label, esc(b.extraSubagents.value)) : '') +
+      (b.reviewSummary ? pair(b.reviewSummary.label, esc(b.reviewSummary.value)) : '')
+    );
+  if (page === 'mix')
+    return (
+      back() +
+      segments.map(([label, v]) => pair(label, money(v))).join('') +
+      '<p>Uncached includes fresh input and cache writes. Cached counts reads. Agent spend is separate.</p>'
+    );
+  const mix = split
+    ? `<div class="spendbar">${segments
+        .filter(([, v]) => v > 0)
+        .map(([, v, color]) => `<i style="flex:${v};background:${color}"></i>`)
+        .join('')}</div>
+ <div class="mixlabels">${segments
+   .filter(([label, v]) => label !== 'Agents' || v > 0 || row.agentCount > 0)
+   .map(([label, v, color]) =>
+     button(
+       label === 'Agents' ? 'agents' : 'mix',
+       `<small><i style="background:${color}"></i>${label}</small><b>${money(v)}</b>`,
+       'category',
+     ),
+   )
+   .join('')}</div>`
+    : `<p>${b.total === '…' ? 'Loading usage…' : b.total === '—' ? 'Pricing unavailable' : 'No priced usage today'}</p>`;
+  const warning = row.cacheIdle || row.cacheWarnPercent !== null;
+  const cache = button(
+    'cache',
+    `<div class="kv"><span>${row.cacheIdle ? 'Cache idle' : warning ? 'Low cache reuse' : 'Cache hits'}</span><b>${hitToday} today <small> · ${hit(row)} latest</small></b></div>
+ ${row.cacheIdle ? pair('Full rewrite · estimated extra', money(miss)) : ''}${overhead}`,
+    warning ? 'cache-info warning' : 'cache-info',
+  );
+  const top = drivers[0];
   return (
-    currentHover?.kind === 'row' &&
-    currentHover.id === id &&
-    (currentHover.part === 'price' || currentHover.part === 'tokens')
+    header +
+    mix +
+    cache +
+    (top
+      ? button(
+          'drivers',
+          `<span>Top driver</span><small>${esc(top.label)}</small><b>${money(top.cost)}</b>`,
+          'kv driver',
+        )
+      : '') +
+    details
   );
 }
-
-function render(): void {
-  if (!state) return;
-  applyAppearance(state.appearance);
-  const z = state.zoom;
-  const rootStyle = document.documentElement.style;
-  rootStyle.setProperty('--z', String(z));
-  rootStyle.setProperty('--pad-y', `${Math.round(6 * z)}px`);
-  rootStyle.setProperty('--row-h', `${Math.round(27 * z)}px`);
-  rootStyle.setProperty('--row-gap', `${Math.round(2 * z)}px`);
-  rootStyle.setProperty('--header-h', `${Math.round(29 * z)}px`);
-  rootStyle.setProperty('--header-gap', `${Math.round(5 * z)}px`);
-  rootStyle.setProperty('--strip-h', `${Math.round(25 * z)}px`);
-  rootStyle.setProperty('--strip-gap', `${Math.round(4 * z)}px`);
-
-  if (hoveredRowId && !findValidRow(hoveredRowId)) {
-    hoveredRowId = null;
-    if (lastSentHoverRowId && !findValidRow(lastSentHoverRowId)) {
-      lastSentHoverRowId = null;
-    }
-  }
-  if (currentHover?.kind === 'row' && !findValidRow(currentHover.id)) {
-    currentHover = null;
-  }
-
-  const validStateHoverId = findValidRow(state.hoveredRowId)?.id ?? null;
-  const effectiveHoveredRowId = hoveredRowId ?? validStateHoverId;
-
-  const headerHtml = state.expanded
-    ? `<div class="pill-header">
-        <div class="header-text" aria-description="Today’s total spend across all sessions in this app.">
-          ${
-            state.notice
-              ? `<span class="header-notice">${esc(state.notice)}</span>`
-              : `<span class="header-label">Today</span><span class="header-amount digits">${esc(state.headerTotal)}</span>${state.headerSuffix ? `<span class="header-suffix digits">${esc(state.headerSuffix)}</span>` : ''}`
-          }
-        </div>
-        <div class="header-controls">
-          <button class="ctrl-btn order-btn${isHoveredCtrl('toggle_order') ? ' is-hovered' : ''}" data-cmd="toggle_order" aria-label="Change session order (currently ${esc(state.order)})">⇅ ${esc(state.order)}</button>
-          <button class="ctrl-btn icon-btn${isHoveredCtrl('zoom_out') ? ' is-hovered' : ''}" data-cmd="zoom_out" aria-label="Zoom out">−</button>
-          <button class="ctrl-btn icon-btn${isHoveredCtrl('zoom_in') ? ' is-hovered' : ''}" data-cmd="zoom_in" aria-label="Zoom in">+</button>
-          <button class="ctrl-btn menu-btn${isHoveredCtrl('menu') ? ' is-hovered' : ''}" data-cmd="menu" aria-label="List options">≡</button>
-          <button class="ctrl-btn icon-btn${isHoveredCtrl('close_list') ? ' is-hovered' : ''}" data-cmd="close_list" aria-label="Collapse list">×</button>
-        </div>
-      </div>`
-    : '';
-
-  const rowsHtml = state.rows
-    .map((row) => {
-      const isIdle = row.id === '__idle__';
-      const isLocked = state!.activeDetailRowId === row.id;
-      const isRowHovered = !isIdle && effectiveHoveredRowId === row.id;
-      const isMetricHovered = !isIdle && isMetricHoveredRow(row.id);
-      const switchable = !isIdle && !row.current;
-      const dotColor = row.current
-        ? 'var(--emerald)'
-        : row.burnHot
-          ? 'var(--soft-amber)'
-          : 'rgba(var(--fg-rgb), 0.16)';
-      const rowClass = `chat-row${row.current ? ' is-current' : ''}${isLocked ? ' is-locked' : ''}${isRowHovered ? ' is-row-hovered' : ''}${isMetricHovered ? ' is-metric-hovered' : ''}${isIdle ? ' is-idle' : ''}`;
-      const titleClass = `row-title${row.current ? ' current' : ''}${switchable ? ' switchable' : ''}${switchable && isHoveredRow(row.id, 'title') ? ' is-hovered' : ''}`;
-      const tokensClass = 'row-tokens';
-      const priceClass = `row-price digits ${row.current ? 'current' : 'other'}${row.burnHot ? ' hot' : ''}${isHoveredRow(row.id, 'price') ? ' is-hovered' : ''}`;
-      const compactTok = row.contextTokens !== null ? fmtCompactTokens(row.contextTokens) : null;
-      return `<div class="${rowClass}" data-row-id="${esc(row.id)}">
-        <span class="row-status-dot" style="background:${dotColor}" aria-hidden="true"></span>
-        <span class="${titleClass}" data-part="title"><span class="row-title-label">${esc(row.title)}</span>${switchable ? `<span class="row-title-arrow" aria-hidden="true">↗</span>` : ''}</span>
-        ${
-          row.cacheWarnPercent !== null
-            ? `<span class="row-cache-badge digits" data-part="price" aria-description="Low cache hit rate (${row.cacheWarnPercent}%)">cache ${row.cacheWarnPercent}%</span>`
-            : ''
-        }
-        ${
-          compactTok !== null
-            ? `<span class="row-inline-tokens digits" data-part="price">${esc(compactTok)}</span>`
-            : ''
-        }
-        <span class="${tokensClass}" data-part="price">
-          <span class="row-bars">${microBarSvg(row)}</span>
-        </span>
-        <span class="${priceClass}" data-part="price" aria-description="${esc(row.tooltip)}">${esc(row.amount)}</span>
-      </div>`;
-    })
-    .join('');
-
-  const breakdownHtml = state.expanded && state.breakdown ? breakdownSheetHtml(state.breakdown) : '';
-  const showStrip = state.hoveredRowId !== null || (state.expanded && state.breakdown !== null);
-  const stripRow = showStrip ? resolveStripRow() : null;
-  const stripHtml = showStrip
-    ? `<div class="bottom-strip" id="bottom-strip">${stripRow ? bottomStripContent(stripRow) : ''}</div>`
-    : '';
-
-  const prevScrollTop = appEl.querySelector<HTMLElement>('.rows-wrap')?.scrollTop ?? 0;
-  appEl.innerHTML = `<div class="pill-shell${state.expanded ? ' expanded' : ''}" id="pill-shell">
-    <div class="resize-edge" id="resize-edge"></div>
-    ${headerHtml}
-    <div class="rows-wrap">${rowsHtml}</div>
-    ${breakdownHtml}
-    ${stripHtml}
-  </div>`;
-  if (prevScrollTop > 0) {
-    const nextRowsWrap = appEl.querySelector<HTMLElement>('.rows-wrap');
-    if (nextRowsWrap) nextRowsWrap.scrollTop = prevScrollTop;
-  }
-
-  // Sync live element pointer without dropping or re-animating the hovered state.
-  lastHoveredEl = appEl.querySelector<HTMLElement>('.is-hovered');
-  lastHoveredRowEl = appEl.querySelector<HTMLElement>('.chat-row.is-row-hovered');
-  lastMetricRowEl = appEl.querySelector<HTMLElement>('.chat-row.is-metric-hovered');
-  if (lastCursorPos) {
-    applyHoverAt(lastCursorPos, false);
-  }
-  if (state.expanded && state.breakdown) {
-    requestAnimationFrame(reportBreakdownHeight);
-  }
+function navigate(target: string) {
+  page = target;
+  render();
 }
-
+function controls(s: PillState) {
+  return `<div class="tools">${[
+    ['zoom_out', '−', 'Zoom out'],
+    ['zoom_in', '+', 'Zoom in'],
+    ['menu', '≡', 'Options'],
+    ['close_list', '×', 'Collapse'],
+  ]
+    .map(([cmd, text, name]) => `<button data-cmd="${cmd}" aria-label="${name}">${text}</button>`)
+    .join('')}</div>`;
+}
+function reportBreakdownHeight() {
+  const content = document.getElementById('natural');
+  if (!content || !state?.expanded) return;
+  const h = Math.ceil(content.getBoundingClientRect().height) + 2;
+  void invoke('hud_command', { cmd: 'detail_height', value: h });
+}
+function render() {
+  if (!state || !state.rows.length) return;
+  const s = state;
+  applyAppearance(s.appearance);
+  const current = s.rows[0];
+  const row = s.rows.find((r) => r.id === s.activeDetailRowId) ?? current;
+  const prev = appEl.querySelector('.pill-shell')?.scrollTop ?? 0;
+  document.documentElement.style.setProperty('--z', String(s.zoom));
+  appEl.innerHTML = `<div class="pill-shell digits${s.expanded ? ' expanded' : ''}">
+ <div id="natural"><div class="twin-line">${twin(current, s)}${s.expanded ? controls(s) : ''}</div>
+ ${s.expanded ? `<div class="pocket">${s.notice ? '<p>' + esc(s.notice) + '</p>' : ''}${panel(s, row, s.breakdown)}</div>` : ''}</div></div>`;
+  if (prev) appEl.querySelector('.pill-shell')!.scrollTop = prev;
+  if (s.expanded) requestAnimationFrame(reportBreakdownHeight);
+}
 function findRowTarget(target: EventTarget | null): { id: string; part: RowPart } | null {
   if (!(target instanceof Element)) return null;
   const rowEl = target.closest<HTMLElement>('[data-row-id]');
@@ -528,17 +272,18 @@ window.addEventListener('pointermove', (e) => {
       return;
     }
   }
-  applyHoverAt({ x: e.clientX, y: e.clientY }, true);
-});
-
-document.documentElement.addEventListener('mouseleave', () => {
-  if (!dragging && !resizing) applyHoverAt(null, true);
 });
 
 appEl.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   const el = e.target as HTMLElement | null;
 
+  const action = el?.closest<HTMLElement>('[data-page],[data-helper]');
+  if (action) {
+    if (action.dataset.helper) void invoke('click_subagent', { subId: action.dataset.helper });
+    else if (action.dataset.page) navigate(action.dataset.page);
+    return;
+  }
   // Handle header control buttons
   const ctrlBtn = el?.closest<HTMLElement>('[data-cmd]');
   if (ctrlBtn) {
@@ -561,7 +306,7 @@ appEl.addEventListener('pointerdown', (e) => {
     return;
   }
 
-  if (e.clientX <= 7) {
+  if (state?.expanded && e.clientX <= 7) {
     resizing = true;
     appEl.setPointerCapture(e.pointerId);
     void invoke('hud_command', { cmd: 'start_resize' });
@@ -615,7 +360,8 @@ appEl.addEventListener(
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    void invoke('hud_command', { cmd: 'escape' });
+    if (page !== 'main') navigate('main');
+    else void invoke('hud_command', { cmd: 'close_list' });
   } else if (e.metaKey || e.ctrlKey) {
     if (e.key === '+' || e.key === '=') {
       e.preventDefault();
@@ -633,11 +379,21 @@ window.addEventListener('keydown', (e) => {
 async function init() {
   document.fonts.addEventListener('loadingdone', reportBreakdownHeight);
   await listen<PillState>('pill-state', (event) => {
-    state = event.payload;
+    const next = event.payload;
+    if (
+      !next.expanded ||
+      next.provider !== state?.provider ||
+      next.rows[0]?.id !== state?.rows[0]?.id ||
+      next.activeDetailRowId !== state?.activeDetailRowId
+    )
+      page = 'main';
+    state = next;
     render();
   });
   await listen<{ x: number; y: number } | null>('pill-cursor', (event) => {
-    applyHoverAt(event.payload, false);
+    appEl.querySelector('.pointed')?.classList.remove('pointed');
+    const pos = event.payload;
+    if (pos) document.elementFromPoint(pos.x, pos.y)?.closest('button')?.classList.add('pointed');
   });
   await invoke('frontend_ready', { label: 'pill' });
 }

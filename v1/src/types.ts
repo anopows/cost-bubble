@@ -4,6 +4,16 @@ export type TokenTone = 'mint' | 'cyan' | 'yellow' | 'orange' | 'red';
 export type RowPart = 'title' | 'tokens' | 'price';
 
 export interface DisplayRow {
+  latest: {
+    ts: number | null;
+    input: number;
+    cached: number;
+    rewriteExtra: number | null;
+    model: string;
+    window: number | null;
+  } | null;
+  partial: boolean;
+  cacheIdle: boolean;
   id: string;
   amount: string;
   title: string;
@@ -25,6 +35,8 @@ export interface DisplayRow {
 }
 
 export interface PillState {
+  provider: 'codex' | 'claude' | 'antigravity';
+  partial: boolean;
   appearance: HudAppearance;
   visible: boolean;
   expanded: boolean;
