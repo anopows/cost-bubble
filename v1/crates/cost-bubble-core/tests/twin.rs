@@ -64,6 +64,15 @@ fn claude_day_and_latest_ignore_older_turns_and_helper_recency() {
     assert!(!prompt.idle(now));
     assert!(prompt.idle(now + 1800.0));
     assert_eq!(prompt.low_hit(), None);
+
+    let tomorrow = now + 86_400.0;
+    let next_day =
+        local_usage::session_report("claude", &paths, "today", Some(tomorrow), &prices, None);
+    assert!(!next_day.contains_key("chat"));
+    let lifetime = report("lifetime");
+    let retained = cost_bubble_core::Usage::latest_prompt(next_day.get("chat"), lifetime.get("chat"));
+    assert_eq!(retained, Some(prompt));
+    assert!(retained.unwrap().idle(tomorrow));
 }
 
 fn varint(mut n: u64) -> Vec<u8> {

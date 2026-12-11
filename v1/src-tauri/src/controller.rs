@@ -1372,7 +1372,10 @@ impl HudController {
                 let is_current = self.scope.as_deref() == Some(chat.id.as_str());
                 let helpers = self.helpers_for(provider, &chat.id);
                 let agent_count = helpers.iter().filter(|h| !h.reviewer).count();
-                let latest = stats.and_then(|u| u.latest.as_ref());
+                let latest = Usage::latest_prompt(
+                    stats,
+                    self.reports.get(&provider).and_then(|m| m.get(&chat.id)),
+                );
                 let ctx_tokens = detail.and_then(|d| d.context)
                     .or_else(|| latest.map(|l| l.input).filter(|n| *n > 0));
                 let ctx_frac = detail.and_then(|d| d.fraction());

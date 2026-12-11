@@ -1,6 +1,6 @@
 # Cost Bubble 2.0 · Twin stacks
 
-The bubble now answers two questions at a glance. How much has this thread cost today, and how much context is it using? The second line shows the daily total for the same provider and the reported context limit. The day changes at local midnight.
+The bubble now answers two questions at a glance. How much has this thread cost today, and how much context is it using? The second line shows the daily total for the same provider and the reported context limit. At local midnight spend resets and the latest main call stays available for cache warnings.
 
 ## A closer look
 

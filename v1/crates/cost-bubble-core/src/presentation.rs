@@ -234,6 +234,16 @@ impl DailyTotal {
 }
 
 impl Usage {
+    // A local day boundary resets spend, but the next send still uses the
+    // same thread. Never borrow yesterday's cost, rates or driver list.
+    pub fn latest_prompt<'a>(
+        today: Option<&'a Self>,
+        lifetime: Option<&'a Self>,
+    ) -> Option<&'a crate::local_usage::LatestPrompt> {
+        today.and_then(|u| u.latest.as_ref())
+            .or_else(|| lifetime.and_then(|u| u.latest.as_ref()))
+    }
+
     pub fn display_cost(&self) -> String {
         formatted_cost(self.cost, false)
     }
