@@ -1,17 +1,21 @@
 # Cost Bubble
 
-Cost Bubble shows the estimated cost of your chat and how much of the model’s context window you’ve used. It floats beside the sidebar in **Codex**, **Claude Code** and **Antigravity**, updating as you switch chats.
+See what your chat would cost at API rates and how full the model’s context window is. Cost Bubble follows you between chats in **Codex**, **Claude Code** and **Antigravity**.
 
-![Cost Bubble beside the sidebar in a sample Codex window. The active chat is “Speed up checkout”.](docs/codex.png)
+![Cost Bubble in a sample Codex chat. The user asks why a div is off-center. Codex trims the logo’s padding and says “Flexbox would like an apology.”](docs/codex.png)
 
-In this staged example, the checkout chat accounts for **$10.67** of the **$72.77** total across all Codex chats today. It uses **166k** of the **258k** tokens the model can hold at once.
+In this example, we spent **$10.67** on a div that was already centered. That’s part of the **$72.77** total across today’s Codex chats. The meter on the right shows **166k of 258k** tokens in use.
 
 <details>
-<summary>What you’ll see when you hover over the bubble</summary>
+<summary>Where did the $10.67 go?</summary>
 
-![Expanded Cost Bubble in the same sample chat, showing the cost of new input, cached input, output and agents.](docs/codex-breakdown.png)
+Hover over the bubble in the app to see what you spent on new input, cached input, output and other agents.
 
-The colored bar shows how much went to new input, reused input, output and other agents. In this chat, the model reused **96%** of today’s input tokens. The **$2.39** estimate for cache misses is already included in the chat total.
+<p align="center">
+  <img src="docs/codex-breakdown.png" width="472" alt="The $10.67 breaks down into $2.52 for new input, $4.53 for cached input, $3.22 for output and $0.40 for agents.">
+</p>
+
+The model reused **96%** of this chat’s input tokens today. The **$2.39** estimate for cache misses is already part of the chat total. Select **Top driver** to see the most expensive requests.
 
 </details>
 
@@ -46,7 +50,7 @@ irm https://raw.githubusercontent.com/anopows/cost-bubble/main/scripts/install.p
 
 ## Using the bubble
 
-Open a chat in a supported desktop app. The bubble appears next to the sidebar. Drag it to move it, or hover and use **−** and **+** to change its size.
+Open a chat in a supported desktop app. Look for the bubble near the top of the window. Drag it to move it, or hover and use **−** and **+** to change its size.
 
 - **Keep the breakdown open.** Click the bubble to pin it. Click outside or select **×** to close it.
 - **Find expensive requests.** Select **Top driver** to see which requests cost the most today. Select **Agents** to see work delegated to other agents.
