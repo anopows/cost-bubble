@@ -26,6 +26,27 @@ fn bundled_snapshot_loads_and_prices_core_models() {
 }
 
 #[test]
+fn bundled_astra_63_prices_standard_and_fast_across_context_boundary() {
+    // https://developers.openai.com/api/docs/models/gpt-6.3-astra
+    let cat = pricing::load_bundled_snapshot();
+    let model = Some("gpt-6.3-astra");
+    for (speed, factor) in [("standard", 1.0), ("fast", 2.0)] {
+        // Cached input and cache writes both count toward the 272k threshold.
+        for (input, fresh, cached, output) in [
+            (100_000, 0.8 + 0.02, 0.068, 0.04),
+            (100_001, 1.600016 + 0.04, 0.136, 0.06),
+        ] {
+            let (_, unc, cr, out) =
+                pricing::cost_split(model, input, 1_000, 170_000, 2_000, 0, speed, &cat).unwrap();
+            assert!((unc - factor * fresh).abs() < 1e-9);
+            assert!((cr - factor * cached).abs() < 1e-9);
+            assert!((out - factor * output).abs() < 1e-9);
+        }
+    }
+    assert!(pricing::cost(model, 1, 1, 0, 0, 0, "ultrafast", &cat).is_none());
+}
+
+#[test]
 fn litellm_parsing_tiers_and_cache_rates() {
     let raw = json!({
         "sample_spec": {"input_cost_per_token": 1.0},
