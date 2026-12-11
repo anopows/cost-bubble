@@ -1,87 +1,91 @@
 # Cost Bubble
 
-Track the estimated cost and context usage of your active **Codex**, **Claude Code** or **Antigravity** conversation on macOS, Windows and Linux.
+Cost Bubble shows the estimated cost of your chat and how much of the model’s context window you’ve used. It floats beside the sidebar in **Codex**, **Claude Code** and **Antigravity**, updating as you switch chats.
 
-<p align="center">
-  <img src="docs/twin-stacks.png" alt="Twin stacks showing $10.67 of $72.77 today and 166k of 258k tokens" width="164" />
-</p>
+![Cost Bubble beside the sidebar in a sample Codex window. The active chat is “Speed up checkout”.](docs/codex.png)
 
-**Twin stacks** puts the current thread’s spend today above the provider’s daily total. The other stack shows tokens used and the context limit. When the app can’t read the limit, it shows a dash and uses absolute token bands for the meter.
+In this staged example, the checkout chat accounts for **$10.67** of the **$72.77** total across all Codex chats today. It uses **166k** of the **258k** tokens the model can hold at once.
 
-<p align="center">
-  <img src="docs/pocket.png" alt="Pocket showing spend mix, cache hits, included overhead and the top cost driver for a synthetic thread" width="336" />
-</p>
+<details>
+<summary>What you’ll see when you hover over the bubble</summary>
 
-Hover to open **Pocket**. Compare uncached input, cache reads, output and agents. Check today’s cache rate alongside the latest main call, or open the most expensive calls for the day. [What changed in 2.0](docs/release-2.0.md)
+![Expanded Cost Bubble in the same sample chat, showing the cost of new input, cached input, output and agents.](docs/codex-breakdown.png)
 
----
+The colored bar shows how much went to new input, reused input, output and other agents. In this chat, the model reused **96%** of today’s input tokens. The **$2.39** estimate for cache misses is already included in the chat total.
+
+</details>
 
 ## Install
 
-These commands install the latest published release. For the 2.0 candidate, use the [source build instructions](v1/README.md).
+The screenshots show the [2.0 preview](docs/release-2.0.md). The downloads below install the latest stable version. To try the preview, [build it from this branch](v1/README.md).
 
-### macOS
+| Platform | Download | First steps |
+| --- | --- | --- |
+| macOS 14 or later | [Mac app](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-macOS.zip) · Intel and Apple silicon | Unzip and open Cost Bubble. Allow access in **System Settings → Privacy & Security → Accessibility** so it can follow the active window. |
+| Windows 10 or 11 | [x64](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Windows-x64-setup.exe) · [ARM64](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Windows-arm64-setup.exe) | Run the installer, then open Cost Bubble from Start. |
+| Linux | [x86_64 AppImage](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Linux-x86_64.AppImage) · [ARM64 AppImage](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Linux-aarch64.AppImage) · [Debian packages](https://github.com/anopows/cost-bubble/releases/latest) | Make the AppImage executable and launch it, or install the `.deb`. X11 supports the floating bubble. On Wayland, check the system tray for totals. |
+
+<details>
+<summary>Install from the command line</summary>
+
+**macOS or Linux**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/anopows/cost-bubble/main/scripts/install.sh | bash
 ```
 
-Or `npx cost-bubble@latest install`, or download **[Cost-Bubble-macOS.zip](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-macOS.zip)**.
+On macOS you can also run `npx cost-bubble@latest install`.
 
-> **First run:** Enable **Cost Bubble** in **System Settings → Privacy & Security → Accessibility** (or click the menu bar gauge icon → *Open Accessibility Settings…*).
-
-### Windows
+**Windows PowerShell**
 
 ```powershell
 irm https://raw.githubusercontent.com/anopows/cost-bubble/main/scripts/install.ps1 | iex
 ```
 
-Or download the installer: **[x64](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Windows-x64-setup.exe)** · **[ARM64](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Windows-arm64-setup.exe)**.
+</details>
 
-### Linux
+## Using the bubble
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/anopows/cost-bubble/main/scripts/install.sh | bash
-```
+Open a chat in a supported desktop app. The bubble appears next to the sidebar. Drag it to move it, or hover and use **−** and **+** to change its size.
 
-Or download **[AppImage (x86_64)](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Linux-x86_64.AppImage)** · **[AppImage (ARM64)](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Linux-aarch64.AppImage)** · **[.deb packages](https://github.com/anopows/cost-bubble/releases/latest)**. *(Floating pill uses X11; Wayland shows spend in the tray.)*
+- **Keep the breakdown open.** Click the bubble to pin it. Click outside or select **×** to close it.
+- **Find expensive requests.** Select **Top driver** to see which requests cost the most today. Select **Agents** to see work delegated to other agents.
+- **Compare chats.** Click the daily total in the breakdown. Select a chat’s cost to inspect it or its title to switch to it.
+- **Look back further.** Open **Thread details** for recent costs and the total since the chat began. Daily totals reset at local midnight.
 
----
+## How costs are estimated
 
-## Controls
-
-| Action | Result |
-| --- | --- |
-| **Hover the bubble** | Open Pocket |
-| **Click the stacks** | Pin or release the breakdown |
-| **Click the daily total in Pocket** | Compare other threads by activity or spend. Choose a title to switch or an amount to inspect |
-| **Click a spend category, cache row or top driver** | Inspect that part of today’s estimate |
-| **Thread details** | See lifetime spend, context, token counts and recent costs where available |
-| **Click outside or use ×** | Collapse Pocket |
-| **Drag, left edge, − / +, ≡** | Move, resize, zoom or change appearance and options |
-
----
-
-## How Estimates Work
-
-Cost Bubble reads your local session logs directly and prices token usage against [LiteLLM](https://github.com/BerriAI/litellm)’s public pricing catalog. Everything stays on your machine; estimates may differ from API or subscription bills.
+Cost Bubble estimates what your usage would cost at published API rates. Your subscription or invoice may differ. It reads local usage records and downloads model prices from [LiteLLM](https://github.com/BerriAI/litellm). Cost Bubble keeps your chat data on your device.
 
 <details>
-<summary>Pricing, update & uninstall details</summary>
+<summary>What do the cache warnings mean?</summary>
 
-- **Fast & priority tiers:** Codex and Claude fast/priority/ultrafast requests use their recorded speed tier when priced; unrecognized premium tiers display as unpriced (`—`).
-- **Subagents & reviewers:** Agent spend is included once. The known account-scoped Codex guardian auto-reviewer is excluded. Other reviewers remain eligible for pricing.
-- **Custom config paths:** `CODEX_HOME` and `CLAUDE_CONFIG_DIR` are respected automatically.
-- **Update:** Re-run your platform’s install command above.
-- **Uninstall:**
-  - **Windows:** Remove **Cost Bubble** from **Settings → Apps → Installed Apps**.
-  - **Linux:** `sudo apt remove cost-bubble` (for `.deb`), or delete `~/.local/bin/cost-bubble` and `~/.local/share/applications/cost-bubble.desktop`.
-  - **macOS:** Run `launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"` and delete `~/Applications/Cost Bubble.app`, `~/Library/LaunchAgents/io.github.anopows.cost-bubble.plist`, and optionally `~/Library/Caches/io.github.anopows.cost-bubble/`.
+Models can reuse earlier parts of a conversation at a lower price. **Low cache reuse** means the latest large request reused less than 60% of its input. This can happen when you add a lot of new text.
+
+**Cache idle** appears after a pause of at least 30 minutes. Open the breakdown to see how much extra it could cost to process the previously cached text again. Local logs can’t tell you exactly when the cache expires.
 
 </details>
 
----
+<details>
+<summary>Why do I see a dash or a ≥ sign?</summary>
+
+A **—** means the app is missing a value, such as the model’s context limit or the price for a particular speed setting. **≥** means some requests could be priced and others couldn’t. The amount shown is the known subtotal.
+
+Paid agents count toward the chat total. Cost Bubble excludes the known free Codex automatic reviewer. [More about pricing and cache estimates](docs/release-2.0.md)
+
+</details>
+
+<details>
+<summary>Custom folders, updates and removal</summary>
+
+Cost Bubble respects `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. To update, download the latest version or repeat the install command.
+
+- **Windows** — Remove Cost Bubble in **Settings → Apps → Installed apps**.
+- **Linux** — Run `sudo apt remove cost-bubble` for a Debian package. For a standalone AppImage, remove the downloaded file. The command-line installer uses `~/.local/bin/cost-bubble` and `~/.local/share/applications/cost-bubble.desktop`.
+- **macOS** — Quit Cost Bubble and remove the app. If you used the installer, first run `launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"` and remove `~/Library/LaunchAgents/io.github.anopows.cost-bubble.plist`. The installer puts the app in `~/Applications`. Its optional cache lives in `~/Library/Caches/io.github.anopows.cost-bubble/`.
+
+</details>
 
 ## Development
 
-See [v1/README.md](v1/README.md) to build and test from source, or [docs/signed-releases.md](docs/signed-releases.md) for macOS signing. Released under the [MIT License](LICENSE).
+[Build and test](v1/README.md) · [Sign a macOS release](docs/signed-releases.md) · [MIT license](LICENSE)

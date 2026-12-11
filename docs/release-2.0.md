@@ -1,10 +1,12 @@
-# Cost Bubble 2.0 · Twin stacks
+# What’s new in Cost Bubble 2.0
 
-The bubble now answers two questions at a glance. How much has this thread cost today, and how much context is it using? The second line shows the daily total for the same provider and the reported context limit. At local midnight spend resets and the latest main call stays available for cache warnings.
+The bubble now shows today’s estimate for your active chat above the daily total for the same app. Beside it you’ll see how many tokens the conversation uses and how many the model can hold. When the day changes at local midnight, spending resets and cache warnings still use the last request.
 
-## A closer look
+## Explore a conversation
 
-Hover for Pocket. The spend bar separates fresh input and cache writes, cache reads, output and agent spend. Select **Agents** to inspect helpers or **Top driver** to see today’s highest-cost calls. The daily total opens other threads. Lifetime totals and recent costs live in **Thread details**.
+Hover over the bubble to see the cost of new input, cached input, model output and work done by other agents. Select **Agents** for individual contributions or **Top driver** for today’s most expensive requests.
+
+Click the daily total to compare chats. Open **Thread details** for recent costs and the total since the conversation began.
 
 ## Cache signals
 

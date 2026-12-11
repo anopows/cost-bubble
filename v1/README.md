@@ -47,7 +47,7 @@ NODE_PATH=/path/to/node_modules CHROMIUM_PATH=/path/to/chromium node v1/scripts/
 
 ### Linux
 
-On Ubuntu 24.04, install the Debian package for your processor with `sudo apt install ./cost-bubble_2.0.0_amd64.deb` (or the `arm64` package). Launch **Cost Bubble** from the applications menu. The floating pill follows supported chat windows on X11. Hover to open Pocket. Click the stacks to pin the breakdown and use × or click outside to close it. On Wayland, the tray menu shows spend on desktops with StatusNotifier/AppIndicator support.
+On Ubuntu 24.04, install the Debian package for your processor with `sudo apt install ./cost-bubble_2.0.0_amd64.deb` (or the `arm64` package). Launch **Cost Bubble** from the applications menu. The floating pill follows supported chat windows on X11. Hover over the bubble to see the cost breakdown. Click the bubble to keep it open. Click outside or select × to close it. On Wayland, the tray menu shows spend on desktops with StatusNotifier/AppIndicator support.
 
 The pill and detail popups share an appearance. Choose **≡ → Appearance → Automatic, Light or Dark**. Automatic follows the system on macOS. On X11 it checks three pixels along the active provider’s top edge and uses the system preference when the result is ambiguous. A running X11 compositor supplies translucent surfaces. Without one, the HUD uses a solid fill with rounded corners.
 
