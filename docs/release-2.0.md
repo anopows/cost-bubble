@@ -12,7 +12,7 @@ Click the daily total to compare chats. Open **Thread details** for recent costs
 
 - **Low cache reuse** appears when the latest main call has at least 50,000 input tokens and fewer than 60% were cache reads. A new prompt can legitimately have low reuse.
 - **Cache idle** appears after 30 minutes without a newer main call when the last cached prefix would cost at least one extra cent to rewrite. The low reuse warning takes priority. Local logs cannot confirm the server’s expiry time.
-- **Est. cache-miss overhead** is already included in spend. It compares uncached input, including new text, with cache reads. **Full rewrite** estimates the extra cost of losing the last cached prefix at the observed model and speed. It excludes new text and output.
+- **Cache-miss cost** is already included in spend. It compares uncached input, including new text, with cache reads. **Full miss estimate** shows the extra cost of losing the last cached prefix at the observed model and speed. It excludes new text and output.
 
 ## Coverage
 

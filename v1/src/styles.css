@@ -135,7 +135,7 @@ body {
   border-radius: 6px;
   cursor: pointer;
 }
-.pill-shell button:not(:disabled):is(:hover, .pointed) {
+.pill-shell button:not(.twin):not(:disabled):is(:hover, .pointed) {
   background: rgba(var(--fg-rgb), 0.075);
 }
 .pill-shell b {
@@ -162,8 +162,25 @@ body {
   min-width: 0;
 }
 .expanded .twin {
-  flex: 0 1 auto;
-  justify-content: flex-start;
+  flex: 0 1 calc(var(--compact) - 2px);
+}
+.pill-shell:not(.expanded) .tools,
+.pill-shell:not(.expanded) .pocket {
+  display: none;
+}
+/* While the native window is still compact, keep its rounded frame and
+   measure the expanded contents at their final width without scrollbars. */
+@media (max-height: 68px) {
+  .pill-shell.expanded {
+    overflow: hidden;
+    background: rgba(var(--surface-rgb), var(--pill-alpha));
+  }
+  .pill-shell.expanded .twin {
+    flex-shrink: 0;
+  }
+  .pill-shell.expanded #natural {
+    width: calc(var(--panel-width) - 2px);
+  }
 }
 .price-stack,
 .token-stack {

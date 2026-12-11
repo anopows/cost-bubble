@@ -1,12 +1,14 @@
 // Optional offline test of compiled web assets. No desktop profile or remote requests.
-const { chromium } = require('playwright-core');
+const { chromium, webkit } = require('playwright-core');
 const path = require('node:path');
 const assert = require('node:assert');
 (async () => {
-  const browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_PATH,
-    args: ['--disable-background-networking'],
-  });
+  const browser = process.env.WEBKIT_PATH
+    ? await webkit.launch({ executablePath: process.env.WEBKIT_PATH })
+    : await chromium.launch({
+        executablePath: process.env.CHROMIUM_PATH,
+        args: ['--disable-background-networking'],
+      });
   try {
     const errors = [],
       repo = path.resolve(__dirname, '../dist');
@@ -78,9 +80,19 @@ const assert = require('node:assert');
       breakdown: b,
     };
     const emit = async (w, h) => {
-      await p.setViewportSize({ width: w, height: h });
+      // On hover the webview must measure at full width before native resize.
+      state.width = w;
+      if (!state.expanded) {
+        state.compactWidth = w;
+        await p.setViewportSize({ width: w, height: h });
+      }
+      const before = state.expanded && p.viewportSize().height <= 68 ? await p.screenshot() : null;
       const height = await p.evaluate(async (payload) => {
         window.reported = 0;
+        const existing = document.querySelector('.twin');
+        window.priorHeader = existing;
+        window.priorX = existing?.querySelector('.price-stack').getBoundingClientRect().x;
+        window.tokenX = existing?.querySelector('.token-stack').getBoundingClientRect().x;
         window.handlers['pill-state']({ payload });
         await document.fonts.ready;
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -88,7 +100,23 @@ const assert = require('node:assert');
       }, state);
       if (state.expanded) {
         assert(height > 90);
+        if (before) {
+          const prepared = await p.screenshot();
+          assert(
+            before.equals(prepared),
+            'compact frame changed during measurement at ' + state.provider + ' ' + state.zoom,
+          );
+          assert.equal(await p.locator('#natural').evaluate((e) => e.offsetWidth), w - 2);
+          assert.equal(
+            await p.locator('.pill-shell').evaluate((e) => e.offsetWidth),
+            state.compactWidth,
+          );
+        }
         await p.setViewportSize({ width: w, height });
+        assert.equal(
+          await p.locator('#natural').evaluate((e) => Math.ceil(e.getBoundingClientRect().height) + 2),
+          height,
+        );
       }
     };
     const check = async (label) => {
@@ -123,8 +151,22 @@ const assert = require('node:assert');
         state.expanded = true;
         await emit(Math.round((i ? 310 : 336) * zoom), 320);
         await check([provider, zoom, 'panel']);
+        assert(await p.evaluate(() => window.priorHeader === document.querySelector('.twin')));
+        const delta = await p.evaluate(
+          () => document.querySelector('.price-stack').getBoundingClientRect().x - window.priorX,
+        );
+        assert(Math.abs(delta) < 1, 'cost moved on hover: ' + delta);
+        const tokenDelta = await p.evaluate(
+          () => document.querySelector('.token-stack').getBoundingClientRect().x - window.tokenX,
+        );
+        assert(Math.abs(tokenDelta) < 1, 'token count moved on hover: ' + tokenDelta);
+        assert.equal(await p.locator('.cache-info .kv:last-child b').innerText(), '$2.39');
+        assert(!(await p.locator('.cache-info').innerText()).includes('included'));
 
         if (i === 0 && zoom === 1) {
+          await p.locator('.cache-info').click();
+          assert((await p.locator('.pocket').innerText()).includes('Already in today’s total'));
+          await p.locator('.back').click();
           await p.mouse.click(245, 51);
           assert(await p.locator('.thread-entry').isVisible());
           await p.mouse.click(70, 81);
@@ -150,6 +192,17 @@ const assert = require('node:assert');
         }
       }
     }
+    // A collapse before the scheduled frame must cancel the stale measurement.
+    assert.equal(
+      await p.evaluate(async (payload) => {
+        window.reported = 0;
+        window.handlers['pill-state']({ payload });
+        window.handlers['pill-state']({ payload: { ...payload, expanded: false } });
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return window.reported;
+      }, state),
+      0,
+    );
     state.partial = true;
     state.headerTotal = '$1234.56';
     row.partial = true;

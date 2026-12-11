@@ -51,6 +51,8 @@ pub struct PillState {
     pub expanded: bool,
     pub zoom: f64,
     pub width: f64,
+    #[serde(rename = "compactWidth")]
+    pub compact_width: f64,
     pub order: String,
     pub pinned: bool,
     #[serde(rename = "fitTitles")]
@@ -671,6 +673,7 @@ impl HudController {
             self.panel_visible = false;
         }
         self.panel_expanded = false;
+        self.last_pill_state = None;
         if self.last_pill_cursor.take().is_some() {
             let _ = app.emit_to("pill", "pill-cursor", Option::<serde_json::Value>::None);
         }
@@ -1458,14 +1461,15 @@ impl HudController {
         // Keep the top-left anchor stable across hover, including on scaled displays.
         let warning = rows[0].cache_idle || rows[0].cache_warn_percent.is_some();
         let total = self.raw_daily_total.get(&provider);
-        let narrow = twin_width(warning, total);
+        let compact_width = (twin_width(warning, total) * z).round()
+            .min(self.pill_frame.width).min(visible.width);
         #[cfg(target_os = "macos")]
         if !self.dragging && !self.resizing_left {
             if let Some(surface) = self.last_surface.as_ref() {
                 if let Some((x, y)) = codex_origin(
                     surface,
                     self.prefs.drag_offsets.get(&surface.app_id),
-                    (narrow * z).round().min(self.pill_frame.width),
+                    compact_width,
                     self.pill_frame.height,
                     self.pill_frame.width,
                 ) {
@@ -1474,27 +1478,26 @@ impl HudController {
                 }
             }
         }
-        let width = if expanded { self.pill_frame.width } else {
-            (narrow * z).round().min(self.pill_frame.width)
-        }.min(visible.width);
-        let height = if expanded {
-            self.detail_measured_height.unwrap_or((262.0 * z).ceil())
-        } else { self.pill_frame.height };
-        let height = height.min(visible.height).round();
-        let right = visible.max_x();
-        #[cfg(target_os = "macos")]
-        let right = self.last_surface.as_ref().filter(|s| s.provider == Provider::Codex)
-            .map_or(right, |s| right.min(s.frame.max_x()));
-        let frame = Rect {
-            x: self.pill_frame.x.min(right - width).max(visible.x).round(),
-            y: self.pill_frame.y.min(visible.max_y() - height).max(visible.y).round(),
-            width, height,
-        };
-
-        if self.panel_frame != frame {
-            self.panel_frame = frame;
-            if let Some(w) = app.get_webview_window("pill") {
-                self.platform.set_hud_window_frame(&w, frame);
+        // The webview lays out at the requested width before we resize its
+        // window. Hold the existing frame until the first measured height.
+        let width = if expanded { self.pill_frame.width.min(visible.width) } else { compact_width };
+        let height = if expanded { self.detail_measured_height } else { Some(self.pill_frame.height) };
+        if let Some(height) = height {
+            let height = height.min(visible.height).round();
+            let right = visible.max_x();
+            #[cfg(target_os = "macos")]
+            let right = self.last_surface.as_ref().filter(|s| s.provider == Provider::Codex)
+                .map_or(right, |s| right.min(s.frame.max_x()));
+            let frame = Rect {
+                x: self.pill_frame.x.min(right - width).max(visible.x).round(),
+                y: self.pill_frame.y.min(visible.max_y() - height).max(visible.y).round(),
+                width, height,
+            };
+            if self.panel_frame != frame {
+                self.panel_frame = frame;
+                if let Some(w) = app.get_webview_window("pill") {
+                    self.platform.set_hud_window_frame(&w, frame);
+                }
             }
         }
         self.panel_expanded = expanded;
@@ -1529,7 +1532,8 @@ impl HudController {
             visible: self.panel_visible,
             expanded,
             zoom: z,
-            width: frame.width,
+            width,
+            compact_width,
             order: self.prefs.session_order.as_str().to_string(),
             pinned: self.pinned,
             fit_titles: self.prefs.fit_titles,

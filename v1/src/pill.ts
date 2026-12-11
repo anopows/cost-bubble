@@ -93,7 +93,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
   if (page === 'threads') return threads(s);
   const header = button(
     'threads',
-    `<span>${row.current ? 'This thread today' : esc(row.title)}</span><b>${cost(row.amount, row.partial)} <small>of ${cost(s.headerTotal, s.partial)} ›</small></b>`,
+    `<span>${row.current ? 'This thread' : esc(row.title)}</span><b>${cost(row.amount, row.partial)} <small>of ${cost(s.headerTotal, s.partial)} ›</small></b>`,
     'kv summary',
   );
   if (!b) return header + '<p>Open a thread to see spend and context.</p>';
@@ -104,10 +104,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
     `<span>${esc(b.model || latest?.model || labels[s.provider])} · ${esc(b.calls || '—')}</span><span>Thread details ›</span>`,
     'kv foot',
   );
-  const overhead = pair(
-    'Est. cache-miss overhead',
-    b.cacheMissOverhead === null ? '—' : money(b.cacheMissOverhead) + ' included',
-  );
+  const overhead = pair('Cache-miss cost', money(b.cacheMissOverhead));
   const miss = latest?.rewriteExtra ?? null;
   const drivers = b.drivers;
   const split = b.costSplit;
@@ -126,17 +123,17 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
       pair('Latest main call', hit(row)) +
       pair('Cached input', metric(latest?.cached ?? null)) +
       overhead +
-      '<p>Overhead compares uncached input, including new text, with cache reads. It is already included in spend.</p>' +
+      '<p>Already in today’s total. This estimates the extra cost of new input and cache writes over cache reads.</p>' +
       (miss !== null
-        ? pair('Full rewrite · estimated extra', money(miss)) +
-          '<p>Repricing the last cached prefix at the same model and speed. Excludes new text and output. Idle time does not confirm expiry.</p>'
+        ? pair('Full miss estimate', money(miss)) +
+          '<p>Extra cost to reprocess cached input. Excludes new text and output. Idle time doesn’t confirm expiry.</p>'
         : '')
     );
   if (page === 'history')
     return (
       back() +
       pair('Today', cost(b.total, row.partial)) +
-      pair('Thread lifetime', esc(b.lifetime || '—')) +
+      pair('All time', esc(b.lifetime || '—')) +
       pair(
         'Context',
         metric(row.contextTokens) +
@@ -163,7 +160,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
   if (page === 'agents')
     return (
       back() +
-      pair('Agent spend today', money(split?.subagents ?? null)) +
+      pair('Agents today', money(split?.subagents ?? null)) +
       b.subagents
         .map(
           (a) =>
@@ -177,7 +174,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
     return (
       back() +
       segments.map(([label, v]) => pair(label, money(v))).join('') +
-      '<p>Uncached includes fresh input and cache writes. Cached counts reads. Agent spend is separate.</p>'
+      '<p>Uncached covers new input and cache writes. Cached covers reads. Agents are counted separately.</p>'
     );
   const mix = split
     ? `<div class="spendbar">${segments
@@ -194,12 +191,12 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
      ),
    )
    .join('')}</div>`
-    : `<p>${b.total === '…' ? 'Loading usage…' : b.total === '—' ? 'Pricing unavailable' : 'No priced usage today'}</p>`;
+    : `<p>${b.total === '…' ? 'Loading usage…' : b.total === '—' ? 'Pricing unavailable' : 'No priced calls today'}</p>`;
   const warning = row.cacheIdle || row.cacheWarnPercent !== null;
   const cache = button(
     'cache',
     `<span class="kv"><span>${row.cacheIdle ? 'Cache idle' : warning ? 'Low cache reuse' : 'Cache hits'}</span><b>${hitToday} today <small> · ${hit(row)} latest</small></b></span>
- ${row.cacheIdle && miss !== null ? pair('Full rewrite · estimated extra', money(miss)) : ''}${overhead}`,
+ ${row.cacheIdle && miss !== null ? pair('Full miss estimate', money(miss)) : ''}${overhead}`,
     warning ? 'cache-info warning' : 'cache-info',
   );
   const top = drivers[0];
@@ -232,12 +229,27 @@ function controls() {
     .map(([cmd, text, name]) => `<button data-cmd="${cmd}" aria-label="${name}">${text}</button>`)
     .join('')}</div>`;
 }
+// Keep the header mounted while the panel opens and while usage updates.
+appEl.innerHTML = `<div class="pill-shell digits"><div id="natural">
+  <div class="twin-line">${controls()}</div><div class="pocket"></div>
+</div></div>`;
+const shell = appEl.querySelector<HTMLElement>('.pill-shell')!;
+const content = document.getElementById('natural')!;
+const line = content.querySelector<HTMLElement>('.twin-line')!;
+const pocket = content.querySelector<HTMLElement>('.pocket')!;
+let lastHeader = '';
+let lastBody = '';
+let pendingFrame = 0;
+
 function reportBreakdownHeight() {
-  const content = document.getElementById('natural');
-  if (!content || !state?.expanded) return;
-  // CSS layout already includes --z. Native frame units are logical pixels.
-  const h = Math.ceil(content.getBoundingClientRect().height) + 2;
-  void invoke('hud_command', { cmd: 'detail_height', value: h });
+  if (!state?.expanded || pendingFrame) return;
+  pendingFrame = requestAnimationFrame(() => {
+    pendingFrame = 0;
+    if (!state?.expanded) return;
+    // Measure the final layout while the native window is still compact.
+    const h = Math.ceil(content.getBoundingClientRect().height) + 2;
+    void invoke('hud_command', { cmd: 'detail_height', value: h });
+  });
 }
 function render() {
   if (!state || !state.rows.length) return;
@@ -245,13 +257,25 @@ function render() {
   applyAppearance(s.appearance);
   const current = s.rows[0];
   const row = s.rows.find((r) => r.id === s.activeDetailRowId) ?? current;
-  const prev = appEl.querySelector('.pill-shell')?.scrollTop ?? 0;
   document.documentElement.style.setProperty('--z', String(s.zoom));
-  appEl.innerHTML = `<div class="pill-shell digits${s.expanded ? ' expanded' : ''}">
- <div id="natural"><div class="twin-line">${twin(current, s)}${s.expanded ? controls() : ''}</div>
- ${s.expanded ? `<div class="pocket">${s.notice ? '<p>' + esc(s.notice) + '</p>' : ''}${panel(s, row, s.breakdown)}</div>` : ''}</div></div>`;
-  if (prev) appEl.querySelector('.pill-shell')!.scrollTop = prev;
-  if (s.expanded) requestAnimationFrame(reportBreakdownHeight);
+  shell.style.setProperty('--panel-width', s.width + 'px');
+  line.style.setProperty('--compact', s.compactWidth + 'px');
+  shell.classList.toggle('expanded', s.expanded);
+  const header = twin(current, s);
+  if (header !== lastHeader) {
+    line.querySelector('.twin')?.remove();
+    line.insertAdjacentHTML('afterbegin', header);
+    lastHeader = header;
+  }
+  const body = s.expanded
+    ? (s.notice ? '<p>' + esc(s.notice) + '</p>' : '') + panel(s, row, s.breakdown)
+    : '';
+  if (body !== lastBody) {
+    pocket.innerHTML = body;
+    lastBody = body;
+  }
+  if (!s.expanded) shell.scrollTop = 0;
+  reportBreakdownHeight();
 }
 function findRowTarget(target: EventTarget | null): { id: string; part: RowPart } | null {
   if (!(target instanceof Element)) return null;

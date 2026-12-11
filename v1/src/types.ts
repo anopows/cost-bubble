@@ -42,6 +42,7 @@ export interface PillState {
   expanded: boolean;
   zoom: number;
   width: number;
+  compactWidth: number;
   order: 'Decay' | 'Cost' | 'Recent';
   pinned: boolean;
   fitTitles: boolean;

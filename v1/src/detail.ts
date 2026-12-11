@@ -84,8 +84,8 @@ function renderCostPopup(b: CostBreakdown): string {
       (b.cacheWarning || b.cacheMissOverhead >= 0.50);
     const overheadHtml = showOverhead
       ? `<div class="bs-overhead">
-          <span class="bs-overhead-label">Est. cache-miss overhead</span>
-          <span class="bs-overhead-val digits">+${esc(fmtCost(b.cacheMissOverhead!))} today</span>
+          <span class="bs-overhead-label">Cache-miss cost</span>
+          <span class="bs-overhead-val digits">${esc(fmtCost(b.cacheMissOverhead!))}</span>
         </div>`
       : '';
 

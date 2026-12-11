@@ -45,6 +45,8 @@ After the frontend build, run the following from the repository root with a Chro
 NODE_PATH=/path/to/node_modules CHROMIUM_PATH=/path/to/chromium node v1/scripts/pocket-smoke.cjs
 ```
 
+For WebKit, replace `CHROMIUM_PATH` with `WEBKIT_PATH` pointing to the matching Playwright WebKit launcher. Use the `playwright-core` version paired with that browser build.
+
 ### Linux
 
 On Ubuntu 24.04, install the Debian package for your processor with `sudo apt install ./cost-bubble_2.0.0_amd64.deb` (or the `arm64` package). Launch **Cost Bubble** from the applications menu. The floating pill follows supported chat windows on X11. Hover over the bubble to see the cost breakdown. Click the bubble to keep it open. Click outside or select × to close it. On Wayland, the tray menu shows spend on desktops with StatusNotifier/AppIndicator support.
