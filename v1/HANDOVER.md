@@ -1,5 +1,13 @@
 # Cost Bubble 2.0.0
 
+## Mac breakdowns on main, 13 December 2026
+
+The owner selected the return bar (B). The composer panel now keeps **Back to overview** beside the strip, including in clipped views. A second press on the active statistic or Escape returns to the current chat. Escape on Overview collapses the panel. Native Escape while hovering is routed to the webview so it can also exit locally opened pages. Other chats’ details keep the current strip available for switching, including Today to reopen the list. Context separates remaining capacity, latest input and cumulative usage. Cost shows shares, Cache compares the latest call and today, and Today labels its session columns. Non-composer views retain their old navigation.
+
+The signed Apple silicon app in `~/Applications/Cost Bubble.app` was updated locally. The previous app and preferences are in `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261213-223340-before-return-bar/`. Preferences matched after restart. The public release is unchanged. All 38 Rust tests passed, along with the release build, signature verification and installed reader check. The offline WebKit and Chromium pocket tests cover both opening directions, the four toggles, native Escape event handling, returning from a different chat, a clipped 37-session list, near-full and unknown context, and narrow strips. The compact frame stayed pixel-identical during measurement.
+
+The installed strip expanded from 420 × 36 to 420 × 322 without moving its bottom edge. The bubble left the visible window list during a native click test. The login agent stayed running. Next verify both return paths and the physical Escape key in a stationary live provider window. Refresh the older README screenshots before publishing.
+
 ## README review on main, 13 December 2026
 
 The [root README](../README.md) is a local draft for owner review. GitHub still serves 2.0.0 with the two-line layout. Revisit the preview note when the new macOS strip ships. The release installers and npm package are unchanged. The npm file list still names the older 2.0 screenshots. Check it before the next package is published.

@@ -13,6 +13,7 @@ let dragging = false;
 let resizing = false;
 let downX = 0;
 let downY = 0;
+let pressedStrip = false;
 let pressedRow: { id: string; part: RowPart } | null = null;
 
 function esc(text: string): string {
@@ -54,7 +55,7 @@ const pair = (label: string, value: string) =>
 const metric = (n: number | null) => (n === null ? '—' : fmtCompactTokens(n));
 const button = (target: string, body: string, cls = 'kv') =>
   `<button class="${cls}" data-page="${target}">${body}</button>`;
-const back = () => button('main', '‹ Overview', 'back');
+const back = () => state?.composer ? '' : button('main', '‹ Overview', 'back');
 function hit(row: DisplayRow) {
   const last = row.latest;
   return last && last.input > 0 ? Number(((100 * last.cached) / last.input).toFixed(1)) + '%' : '—';
@@ -117,6 +118,59 @@ function twin(row: DisplayRow, s: PillState) {
     </button>
     ${warning ? `<button data-part="cache" class="alert">${warning}</button>` : ''}</div>`;
 }
+const panelNames: Record<string, string> = {
+  mix: 'Chat cost', threads: 'Today', tokens: 'Context', cache: 'Cache',
+  drivers: 'Top requests', history: 'Thread details', agents: 'Agents',
+};
+function panelTitle(s: PillState, row: DisplayRow) {
+  if (page === 'main') return '<b>Cost Bubble</b>';
+  const paths: Record<string, string> = {
+    tokens: 'M12 3v9h9a9 9 0 1 1-9-9Zm4 1a9 9 0 0 1 4 4h-4Z',
+    cache: 'm3 7 9-4.5L21 7l-9 4.5zM3 12l9 4.5 9-4.5M3 17l9 4.5 9-4.5',
+    mix: 'M12 2v20m5-16H9.5a3.5 3.5 0 0 0 0 7h5a3 3 0 0 1 0 6H6',
+    threads: 'M4 5h16v16H4zM4 10h16M8 3v4m8-4v4',
+  };
+  const icon = paths[page] ? `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[page]}"/></svg>` : '';
+  const scope = page === 'threads' ? labels[s.provider] : row.current ? 'This chat' : row.title;
+  return `<div class="panel-title">${icon}<b>${panelNames[page]}</b><span>· ${esc(scope)}</span></div>`;
+}
+function contextLink(row: DisplayRow) {
+  const used = row.contextTokens;
+  if (used == null) return '';
+  const limit = row.contextWindow;
+  const label = limit && limit > 0
+    ? `<small>${Math.round(100 * used / limit)}% used</small> <b>${exact(Math.max(0, limit - used))} left ›</b>`
+    : `<b>${exact(used)} used ›</b>`;
+  return button('tokens', `<span>Context</span><span>${label}</span>`, 'kv context-link');
+}
+function contextPanel(row: DisplayRow, b: CostBreakdown | null) {
+  const { contextTokens: used, contextWindow: limit, latest } = row;
+  let meter = '';
+  if (used != null && limit != null && limit > 0) {
+    const percent = Math.max(0, 100 * used / limit);
+    const ticks = Array.from({ length: 50 }, (_, i) => i < Math.round(percent / 2)
+      ? '<i class="filled"></i>' : '<i></i>').join('');
+    meter = `<div class="capacity${percent >= 90 ? ' high' : ''}">
+      <div class="kv"><span class="hero-amount">${exact(Math.max(0, limit - used))} <small>tokens left</small></span>
+        <b>${Math.round(percent)}% used</b></div>
+      <div class="ticks" aria-hidden="true">${ticks}</div>
+      <div class="kv limits"><span>${exact(used)} used</span><span>${exact(limit)} limit</span></div></div>`;
+  } else {
+    meter = pair('Tokens used', exact(used)) + pair('Context limit', limit && limit > 0 ? exact(limit) : 'Unknown');
+  }
+  const input = latest ? '<div><b>Latest input</b>' + pair('Cached', exact(latest.cached)) +
+    pair('New', exact(Math.max(0, latest.input - latest.cached))) + '</div>' : '';
+  const today = b?.tokens.length ? '<div><b>Chat today</b>' +
+    b.tokens.map((x) => pair(x.label, esc(x.value))).join('') + '</div>' : '';
+  return meter + (input || today ? `<div class="stat-columns usage">${input}${today}</div>` : '');
+}
+function rate(value: string, scope: string) {
+  const percent = parseFloat(value);
+  const meter = Number.isFinite(percent)
+    ? `<div class="rate"><i style="width:${Math.max(0, Math.min(100, percent))}%"></i></div>` : '';
+  return `<div><span class="hero-amount">${value} <small>${scope}</small></span>${meter}</div>`;
+}
+
 function threads(s: PillState) {
   const rows = s.rows.filter((r) => r.daily && r.id !== '__idle__');
   const recent = s.rows.filter((r) => s.showAll && !r.daily && r.id !== '__idle__');
@@ -126,13 +180,19 @@ function threads(s: PillState) {
     <button class="thread-hit" data-part="cache" aria-label="Cache hits for ${esc(r.title)}">${r.cacheHitPercent == null ? '—' : r.cacheHitPercent + '%'}</button>
     <button data-part="price" aria-label="Cost for ${esc(r.title)}">${cost(r.amount, r.partial)}</button>
   </div>`;
+  const sort = `<button data-cmd="toggle_order">Sort · ${esc(s.order)}</button>`;
+  const count = `${rows.length} session${rows.length === 1 ? '' : 's'}`;
+  const total = cost(s.headerTotal, s.partial);
+  const heading = s.composer
+    ? `<div class="thread-nav daily"><span class="hero-amount">${total} <small>today</small></span>${sort}</div>
+      <div class="session-head"><span>${count}</span><span>Cache</span><span>Cost</span></div>`
+    : `<div class="thread-nav">${back()}${sort}</div>` + pair(`${labels[s.provider]} today · ${count}`, total);
   return (
-    `<div class="thread-nav">${back()}<button data-cmd="toggle_order">Sort · ${esc(s.order)}</button></div>` +
-    pair(`${labels[s.provider]} today · ${rows.length} session${rows.length === 1 ? '' : 's'}`, cost(s.headerTotal, s.partial)) +
+    heading +
     '<div class="thread-list">' +
     (rows.map(entry).join('') || `<p>${s.headerTotal === '…' ? 'Loading sessions…' : 'No recorded usage today'}</p>`) +
     (recent.length ? '<p>Other recent sessions</p>' + recent.map(entry).join('') : '') +
-    '</div><p>Select a cache hit rate or cost for details.</p>'
+    '</div>' + (s.composer ? '' : '<p>Select a cache hit rate or cost for details.</p>')
   );
 }
 function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
@@ -143,9 +203,10 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
     return `<button class="kv summary" ${current} data-part="today"><span>Today’s chats</span><b>${total} ›</b></button>`;
   }
   const header = `<div class="kv summary">
-    <button data-row-id="${esc(row.id)}" data-part="price"><span>${row.current ? 'This thread' : esc(row.title)}</span><b>${cost(row.amount, row.partial)}</b></button>
+    <button data-row-id="${esc(row.id)}" data-part="price"><span>${row.current ? (s.composer ? 'This chat' : 'This thread') : esc(row.title)}</span><b>${cost(row.amount, row.partial)}</b></button>
     <button ${current} data-part="today"><small>of ${total} today ›</small></button>
   </div>`;
+  if (s.composer && page === 'tokens') return contextPanel(row, b);
   if (!b) return header + '<p>Open a thread to see spend and context.</p>';
   const latest = row.latest;
   const hitToday = b.cacheHitPercent === null ? '—' : b.cacheHitPercent + '%';
@@ -167,7 +228,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
       ] as const)
     : [];
   const nav = `<div class="thread-nav">${back()}<button ${current} data-part="today">All sessions ›</button></div>`;
-  const heading = (label: string) => nav + `<div class="detail-heading">${esc(label)} · ${esc(row.title)}</div>`;
+  const heading = (label: string) => s.composer ? '' : nav + `<div class="detail-heading">${esc(label)} · ${esc(row.title)}</div>`;
   if (page === 'tokens') {
     const used = row.contextTokens;
     const limit = row.contextWindow;
@@ -186,10 +247,11 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
   if (page === 'cache')
     return (
       heading('Cache') +
-      pair('Cache hits today', hitToday) +
-      pair('Latest main call', hit(row)) +
-      pair('Cached input', exact(latest?.cached ?? null)) +
-      (latest ? pair('New input', exact(Math.max(0, latest.input - latest.cached))) : '') +
+      (s.composer
+        ? `<div class="stat-columns rates">${rate(hit(row), 'latest')}${rate(hitToday, 'today')}</div>`
+        : pair('Cache hits today', hitToday) + pair('Latest main call', hit(row))) +
+      pair(s.composer ? 'Cached · latest' : 'Cached input', exact(latest?.cached ?? null)) +
+      (latest ? pair(s.composer ? 'New · latest' : 'New input', exact(Math.max(0, latest.input - latest.cached))) : '') +
       b.cache.map((x) => pair(x.label + ' today', esc(x.value))).join('') +
       overhead +
       '<p>Already in today’s total. This estimates the extra cost of new input and cache writes over cache reads.</p>' +
@@ -239,6 +301,23 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
       (b.extraSubagents ? pair(b.extraSubagents.label, esc(b.extraSubagents.value)) : '') +
       (b.reviewSummary ? pair(b.reviewSummary.label, esc(b.reviewSummary.value)) : '')
     );
+  const sum = segments.reduce((total, [, v]) => total + v, 0);
+  const bar = sum > 0 ? `<div class="spendbar">${segments
+    .filter(([, v]) => v > 0)
+    .map(([, v, color]) => `<i style="flex:${v / sum};background:${color}"></i>`)
+    .join('')}</div>` : '';
+  if (s.composer && page === 'mix') {
+    const rows = segments.map(([label, amount, color]) => {
+      const link = label === 'Agents' && b.subagents.length;
+      const share = sum > 0 ? Math.round(100 * amount / sum) + '%' : '—';
+      const body = `<span><i style="background:${color}"></i>${label}${link ? ' ›' : ''}</span>
+        <small>${share}</small><b>${money(amount)}</b>`;
+      return link ? button('agents', body, 'kv cost-share') : `<div class="kv cost-share">${body}</div>`;
+    }).join('');
+    return `<div class="kv cost-total"><span class="hero-amount">${cost(row.amount, row.partial)} <small>today</small></span>
+      <small>${esc(b.lifetime || '—')} all time</small></div>` + bar +
+      (rows || '<p>No cost split available</p>') + details;
+  }
   if (page === 'mix')
     return (
       heading('Session cost') +
@@ -250,13 +329,8 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
       details +
       '<p>Uncached covers new input and cache writes. Cached covers reads. Agents are counted separately.</p>'
     );
-  const sum = segments.reduce((total, [, v]) => total + v, 0);
   const mix = split && sum > 0
-    ? `<div class="spendbar">${segments
-        .filter(([, v]) => v > 0)
-        .map(([, v, color]) => `<i style="flex:${v / sum};background:${color}"></i>`)
-        .join('')}</div>
- <div class="mixlabels">${segments
+    ? bar + `<div class="mixlabels">${segments
    .filter(([label, v]) => label !== 'Agents' || v > 0 || row.agentCount > 0)
    .map(([label, v, color]) =>
      button(
@@ -278,6 +352,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
   return (
     header +
     mix +
+    (s.composer ? contextLink(row) : '') +
     cache +
     (top
       ? button(
@@ -289,7 +364,17 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
     details
   );
 }
+function escapePanel() {
+  if (page !== 'main') navigate('main');
+  else void invoke('hud_command', { cmd: 'close_list' });
+}
 function navigate(target: string) {
+  // The native selection also owns the breakdown data. Wait for its
+  // replacement before showing the active chat's overview.
+  if (target === 'main' && state?.composer && state.activeDetailPart) {
+    void invoke('dismiss_detail');
+    return;
+  }
   appEl.querySelector('.pill-shell')?.scrollTo(0, 0);
   page = target;
   render();
@@ -306,11 +391,14 @@ function controls() {
 }
 // Keep the header mounted while the panel opens and while usage updates.
 appEl.innerHTML = `<div class="pill-shell digits"><div id="natural">
-  <div class="twin-line">${controls()}</div><div class="pocket"></div>
+  <div class="twin-line">${controls()}</div>
+  <div class="return-slot" hidden></div>
+  <div class="pocket"></div>
 </div></div>`;
 const shell = appEl.querySelector<HTMLElement>('.pill-shell')!;
 const content = document.getElementById('natural')!;
 const line = content.querySelector<HTMLElement>('.twin-line')!;
+const returnSlot = content.querySelector<HTMLElement>('.return-slot')!;
 const pocket = content.querySelector<HTMLElement>('.pocket')!;
 let lastHeader = '';
 let lastBody = '';
@@ -343,11 +431,26 @@ function render() {
   shell.classList.toggle('minimized', s.minimized);
   line.style.setProperty('--offset', s.stripOffset == null ? 'auto' : s.stripOffset + 'px');
   line.style.height = s.composer ? Math.round((draft ? 26 : s.minimized ? 30 : 36) * s.zoom) - 2 + 'px' : '';
+  const detail = s.composer && s.expanded && page !== 'main';
+  returnSlot.hidden = !detail;
+  if (detail && !returnSlot.firstChild) {
+    returnSlot.innerHTML = button('main', '← &nbsp; Back to overview <kbd>Esc</kbd>', 'back');
+  } else if (!s.composer) {
+    returnSlot.replaceChildren();
+  }
+  content.style.setProperty('--edge-height', line.style.height);
   const header = twin(current, s);
   if (header !== lastHeader) {
     line.querySelector('.twin')?.remove();
     line.insertAdjacentHTML('afterbegin', header);
     lastHeader = header;
+  }
+  if (s.composer) {
+    // The strip always describes the current chat, even inside another chat’s details.
+    const selectedPage = detail && row.id === current.id ? page : '';
+    for (const el of line.querySelectorAll<HTMLElement>('[data-part]')) {
+      el.setAttribute('aria-pressed', String(pages[el.dataset.part as RowPart] === selectedPage));
+    }
   }
   if (s.composer && !draft) {
     // Wide totals or a narrow window can need a tighter fit. Keep the
@@ -362,7 +465,7 @@ function render() {
       strip.style.fontSize = (available - 5) / strip.scrollWidth + 'em';
     }
   }
-  const toolbar = s.composer ? `<div class="strip-tools"><b>Cost Bubble</b>${controls()}</div>` : '';
+  const toolbar = s.composer ? `<div class="strip-tools">${panelTitle(s, row)}${controls()}</div>` : '';
   const body = s.expanded
     ? toolbar + (s.notice ? '<p>' + esc(s.notice) + '</p>' : '') + panel(s, row, s.breakdown)
     : '';
@@ -445,6 +548,7 @@ appEl.addEventListener('pointerdown', (e) => {
   dragging = false;
   downX = e.screenX;
   downY = e.screenY;
+  pressedStrip = line.contains(el);
   pressedRow = findRowTarget(e.target);
   appEl.setPointerCapture(e.pointerId);
 });
@@ -467,7 +571,10 @@ window.addEventListener('pointerup', (e) => {
   const hitEl = document.elementFromPoint(e.clientX, e.clientY);
   const released = findRowTarget(hitEl ?? e.target);
   if (pressedRow && released && pressedRow.id === released.id && pressedRow.part === released.part) {
-    if (pressedRow.id === state?.activeDetailRowId && pressedRow.part === state.activeDetailPart)
+    if (state?.composer && pressedStrip && line.contains(hitEl) &&
+        hitEl?.closest('[aria-pressed="true"]'))
+      navigate('main');
+    else if (pressedRow.id === state?.activeDetailRowId && pressedRow.part === state.activeDetailPart)
       navigate(pages[pressedRow.part]);
     else void invoke('click_row', { rowId: pressedRow.id, part: pressedRow.part });
   }
@@ -490,8 +597,7 @@ appEl.addEventListener(
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    if (page !== 'main') navigate('main');
-    else void invoke('hud_command', { cmd: 'close_list' });
+    if (!e.repeat) escapePanel();
   } else if (e.metaKey || e.ctrlKey) {
     if (e.key === '+' || e.key === '=') {
       e.preventDefault();
@@ -508,6 +614,7 @@ window.addEventListener('keydown', (e) => {
 
 async function init() {
   document.fonts.addEventListener('loadingdone', reportBreakdownHeight);
+  await listen('pill-escape', escapePanel);
   await listen<PillState>('pill-state', (event) => {
     const next = event.payload;
     if (

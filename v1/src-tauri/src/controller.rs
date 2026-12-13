@@ -2288,6 +2288,12 @@ impl HudController {
     }
 
     pub fn handle_escape(&mut self, app: &AppHandle) {
+        // The webview also knows about local pages such as agents and history.
+        if self.last_pill_state.as_ref().is_some_and(|s| s.composer && s.expanded)
+            && app.emit_to("pill", "pill-escape", ()).is_ok()
+        {
+            return;
+        }
         self.close_list(app);
     }
 

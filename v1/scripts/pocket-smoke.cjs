@@ -317,10 +317,89 @@ const assert = require('node:assert');
     await select('.strip-cache', 'a', 'cache');
     assert((await p.locator('.pocket').innerText()).includes('75%'));
     await select('.strip-price [data-part="price"]', 'a', 'price');
-    assert((await p.locator('.pocket').innerText()).includes('Session cost'));
-    await p.locator('.back').click();
+    assert((await p.locator('.pocket').innerText()).includes('Chat cost'));
+    const overview = async (action) => {
+      await p.evaluate(() => { window.commands.length = 0; });
+      await action();
+      assert(await p.evaluate(() => commands.some(([c]) => c === 'dismiss_detail')));
+      state.activeDetailRowId = state.activeDetailPart = null;
+      await emit(state.width, 300);
+      assert.equal(await p.locator('.return-slot:visible,.twin [aria-pressed=true]').count(), 0);
+    };
+    await overview(() => p.locator('.back').click());
     assert(await p.locator('.spendbar').evaluate(e =>
       Math.abs(e.lastElementChild.getBoundingClientRect().right - e.getBoundingClientRect().right) < 1));
+    // The back bar and strip are neighbors in either expansion direction.
+    const checkBar = async () => {
+      const strip = await p.locator('.twin-line').boundingBox();
+      const bar = await p.locator('.return-slot').boundingBox();
+      const edge = state.opensUp ? p.viewportSize().height - strip.y - strip.height : strip.y;
+      assert(Math.abs(edge - 1) < 1, 'strip moved away from the editor');
+      assert(Math.abs(state.opensUp ? bar.y + bar.height - strip.y : strip.y + strip.height - bar.y) < 1,
+        'return bar moved away from the strip');
+    };
+    row.partial = state.partial = false;
+    row.cacheWarnPercent = null;
+    row.amount = '$8.00';
+    state.headerTotal = '$32.77';
+    row.contextTokens = 150000;
+    row.latest = { input: 150000, cached: 144000, model: 'test', rewriteExtra: 1.58 };
+    b.tokens = [{label: 'Input', value: '2,650,000'}, {label: 'Output', value: '38,400'}];
+    b.costSplit = { uncached: 3.20, cached: 2.40, output: 2, subagents: 0.40 };
+    b.cacheHitPercent = 94;
+    b.cacheMissOverhead = 3.04;
+    b.cache = [{ label: 'Cache read', value: '2,491,000' }];
+    b.lifetime = '$41.87';
+    b.model = 'gpt-6.3-astra';
+    b.total = '$8.00';
+    b.calls = '42 calls';
+    await emit(420, 300);
+    for (const part of ['tokens', 'cache', 'price', 'today']) {
+      const target = '.twin [data-part="' + part + '"]';
+      await select(target, 'a', part);
+      await checkBar();
+      await check(['return bar', part]);
+      assert.equal(await p.locator(target).getAttribute('aria-pressed'), 'true');
+      if (part === 'tokens') {
+        assert((await p.locator('.capacity').innerText()).includes((108400).toLocaleString()));
+        assert.equal(await p.locator('.ticks .filled').count(), 29);
+        assert((await p.locator('.usage').innerText()).includes('2,650,000'));
+        row.contextTokens = 238000;
+        await emit(420, 300);
+        assert.equal(await p.locator('.high .ticks .filled').count(), 46);
+        row.contextWindow = null;
+        await emit(420, 300);
+        assert.equal(await p.locator('.ticks').count(), 0);
+        assert((await p.locator('.pocket').innerText()).includes('Unknown'));
+        row.contextWindow = 258400;
+        row.contextTokens = 150000;
+      }
+      if (part === 'today') {
+        await p.setViewportSize({width: 420, height: 214});
+        await checkBar();
+        await p.locator('.pill-shell').evaluate(e => e.scrollTo(0, e.scrollHeight));
+        await checkBar();
+      }
+      await overview(() => p.locator(target).click());
+    }
+    await select('.strip-price [data-part="today"]', 'a', 'today');
+    await select('[data-row-id="extra-34"] [data-part="price"]', 'extra-34', 'price');
+    assert((await p.locator('.panel-title').innerText()).includes(other.title));
+    await select('.strip-price [data-part="today"]', 'a', 'today');
+    await select('[data-row-id="extra-34"] [data-part="cache"]', 'extra-34', 'cache');
+    await overview(() => p.evaluate(() => window.handlers['pill-escape']({})));
+    assert((await p.locator('.summary').innerText()).includes('This chat'));
+    await p.locator('.context-link').click();
+    assert(await p.locator('.capacity').isVisible());
+    await p.keyboard.press('Escape');
+    assert(await p.locator('.summary').isVisible());
+    await p.evaluate(() => window.handlers['pill-escape']({}));
+    assert(await p.evaluate(() => commands.some(([c, o]) => c === 'hud_command' && o.cmd === 'close_list')));
+    state.opensUp = false;
+    await select('.strip-tokens', 'a', 'tokens');
+    await checkBar();
+    await overview(() => p.locator('.back').click());
+    state.opensUp = true;
     // Mirror the 288 point composer and tighter or zoomed layouts. The panel
     // can extend to either side while the compact targets stay in place.
     state.minimized = true;
