@@ -125,6 +125,14 @@ fn target_x(s: &Surface, width: f64) -> f64 {
         .round()
 }
 
+fn position_anchor_x(s: &Surface, width: f64) -> f64 {
+    #[cfg(target_os = "macos")]
+    if s.provider == Provider::Codex {
+        return s.frame.x;
+    }
+    target_x(s, width)
+}
+
 fn target_y(s: &Surface, header_h: f64) -> f64 {
     (s.frame.y + 10.0)
         .max(s.screen_visible.y + header_h)
@@ -212,6 +220,75 @@ pub enum WorkerResult {
     },
 }
 
+// A temporary drag belongs to this layout only. Store the position relative
+// to the window so moving a window between screens does not change the offset.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CodexLayout {
+    width: f64,
+    height: f64,
+    sidebar: f64,
+    composer: Option<Rect>,
+}
+
+#[cfg(target_os = "macos")]
+impl From<&Surface> for CodexLayout {
+    fn from(s: &Surface) -> Self {
+        Self {
+            width: s.frame.width,
+            height: s.frame.height,
+            sidebar: s.sidebar_edge - s.frame.x,
+            composer: s.codex_composer.map(|r| Rect {
+                x: r.x - s.frame.x,
+                y: r.y - s.frame.y,
+                ..r
+            }),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct CodexPlacement {
+    temporary: Option<(CodexLayout, DragOffset)>,
+}
+
+#[cfg(target_os = "macos")]
+impl CodexPlacement {
+    fn update(&mut self, surface: &Surface) {
+        if surface.provider == Provider::Codex
+            && self.temporary.is_some_and(|(layout, _)| layout != surface.into())
+        {
+            self.temporary = None;
+        }
+    }
+
+    fn offset(&self, prefs: &Prefs, s: &Surface) -> Option<DragOffset> {
+        if s.provider == Provider::Codex && !prefs.remember_codex_position {
+            return self.temporary.map(|(_, offset)| offset);
+        }
+        prefs.drag_offsets.get(&s.app_id).copied()
+    }
+
+    fn store(&mut self, prefs: &mut Prefs, s: &Surface, offset: DragOffset) {
+        if s.provider == Provider::Codex && !prefs.remember_codex_position {
+            self.temporary = Some((s.into(), offset));
+        } else {
+            prefs.drag_offsets.insert(s.app_id.clone(), offset);
+        }
+    }
+
+    fn toggle(&mut self, prefs: &mut Prefs, s: &Surface) {
+        prefs.remember_codex_position = !prefs.remember_codex_position;
+        prefs.drag_offsets.remove(&s.app_id);
+        if let Some((_, offset)) = self.temporary.take() {
+            if prefs.remember_codex_position {
+                prefs.drag_offsets.insert(s.app_id.clone(), offset);
+            }
+        }
+    }
+}
+
 struct PendingPickerNav {
     ticket: u64,
     revision: u64,
@@ -232,6 +309,12 @@ pub struct HudController {
     active_provider: Option<Provider>,
     active_app_id: Option<String>,
     last_surface: Option<Surface>,
+    #[cfg(target_os = "macos")]
+    placement: CodexPlacement,
+    #[cfg(target_os = "macos")]
+    last_poll: Instant,
+    #[cfg(target_os = "macos")]
+    last_valid_surface: Instant,
     scope: Option<String>,
     idle_surface: bool,
     current_title: String,
@@ -329,6 +412,12 @@ impl HudController {
             active_provider: None,
             active_app_id: None,
             last_surface: None,
+            #[cfg(target_os = "macos")]
+            placement: CodexPlacement::default(),
+            #[cfg(target_os = "macos")]
+            last_poll: past,
+            #[cfg(target_os = "macos")]
+            last_valid_surface: past,
             scope: None,
             idle_surface: false,
             current_title: String::new(),
@@ -1091,6 +1180,40 @@ impl HudController {
         }
     }
 
+    pub fn poll(&mut self, app: &AppHandle) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let tracking = self.panel_visible && self.last_surface.as_ref().is_some_and(uses_composer);
+            if tracking && self.last_poll.elapsed() < Duration::from_millis(120) {
+                let card = self.last_surface.as_ref().and_then(|s| s.codex_composer);
+                if card == self.platform.composer_bounds() {
+                    return true;
+                }
+            }
+            self.last_poll = Instant::now();
+        }
+        self.tick(app);
+        self.panel_visible && self.last_surface.as_ref().is_some_and(uses_composer)
+    }
+
+    fn offset_for(&self, surface: &Surface) -> Option<DragOffset> {
+        #[cfg(target_os = "macos")]
+        return self.placement.offset(&self.prefs, surface);
+        #[cfg(not(target_os = "macos"))]
+        self.prefs.drag_offsets.get(&surface.app_id).copied()
+    }
+
+    fn store_position(&mut self, surface: &Surface) {
+        let offset = DragOffset {
+            x: self.pill_frame.x - position_anchor_x(surface, self.pill_frame.width),
+            y: self.pill_frame.y - target_y(surface, (29.0 * self.prefs.zoom()).round()),
+        };
+        #[cfg(target_os = "macos")]
+        self.placement.store(&mut self.prefs, surface, offset);
+        #[cfg(not(target_os = "macos"))]
+        self.prefs.drag_offsets.insert(surface.app_id.clone(), offset);
+    }
+
     pub fn tick(&mut self, app: &AppHandle) {
         self.refresh_daily_summary();
         let link_error = self.platform.take_deep_link_error();
@@ -1102,6 +1225,15 @@ impl HudController {
         }
 
         let Some(surface) = self.platform.frontmost_surface() else {
+            // Codex can briefly detach its web area during a pane transition.
+            // Never bridge across an application switch or a closed window.
+            #[cfg(target_os = "macos")]
+            if self.active_provider == Some(Provider::Codex)
+                && self.last_valid_surface.elapsed() < Duration::from_millis(350)
+                && self.platform.codex_still_front()
+            {
+                return;
+            }
             self.drain_inbox(app);
             self.set_active(app, None, None, None);
             return;
@@ -1118,6 +1250,13 @@ impl HudController {
             return;
         };
 
+        #[cfg(target_os = "macos")]
+        {
+            self.last_valid_surface = Instant::now();
+            if !self.dragging && !self.resizing_left {
+                self.placement.update(&surface);
+            }
+        }
         let provider = surface.provider;
         let app_id = surface.app_id.clone();
         let key = format!("{}/{}", provider.as_str(), route);
@@ -1153,13 +1292,11 @@ impl HudController {
         let header_h = (29.0 * z).round();
         let strip_h = (25.0 * z).round();
         let height = if uses_composer(&surface) { (36.0 * z).round() } else { (row_h + 2.0 * pad_y).round() };
-        let anchor_x = target_x(&surface, width);
+        let anchor_x = position_anchor_x(&surface, width);
         let anchor_y = target_y(&surface, header_h);
 
         let (ox, oy) = self
-            .prefs
-            .drag_offsets
-            .get(&app_id)
+            .offset_for(&surface)
             .map(|d| (d.x, d.y))
             .unwrap_or((0.0, 0.0));
         let (x, y) = if self.dragging || self.resizing_left {
@@ -1491,7 +1628,7 @@ impl HudController {
             if let Some(surface) = self.last_surface.as_ref() {
                 if let Some((x, y)) = codex_origin(
                     surface,
-                    self.prefs.drag_offsets.get(&surface.app_id),
+                    self.offset_for(surface).as_ref(),
                     compact_width,
                     self.pill_frame.height,
                     self.pill_frame.width,
@@ -1928,6 +2065,8 @@ impl HudController {
             self.pinned,
             self.prefs.fit_titles,
             self.prefs.theme,
+            #[cfg(target_os = "macos")]
+            (self.active_provider == Some(Provider::Codex)).then_some(self.prefs.remember_codex_position),
         );
     }
 
@@ -1955,7 +2094,21 @@ impl HudController {
         self.tick(app);
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn toggle_remember_codex(&mut self, app: &AppHandle) {
+        let Some(surface) = self.last_surface.as_ref().filter(|s| s.provider == Provider::Codex) else {
+            return;
+        };
+        self.placement.toggle(&mut self.prefs, surface);
+        self.prefs.save();
+        self.tick(app);
+    }
+
     pub fn reset_position(&mut self, app: &AppHandle) {
+        #[cfg(target_os = "macos")]
+        if self.active_provider == Some(Provider::Codex) {
+            self.placement.temporary = None;
+        }
         self.prefs.pill_width = 336.0;
         if let Some(ref id) = self.active_app_id {
             self.prefs.drag_offsets.remove(id);
@@ -2009,7 +2162,7 @@ impl HudController {
         if !self.dragging {
             return;
         }
-        let (Some(cursor), Some(surface), Some(app_id)) = (
+        let (Some(cursor), Some(surface), Some(_)) = (
             self.platform.cursor_position(),
             self.last_surface.clone(),
             self.active_app_id.clone(),
@@ -2037,15 +2190,7 @@ impl HudController {
         if let Some(w) = app.get_webview_window("pill") {
             self.platform.set_hud_window_frame(&w, self.panel_frame);
         }
-        let anchor_x = target_x(&surface, self.pill_frame.width);
-        let anchor_y = target_y(&surface, header_h);
-        self.prefs.drag_offsets.insert(
-            app_id,
-            DragOffset {
-                x: self.pill_frame.x - anchor_x,
-                y: self.pill_frame.y - anchor_y,
-            },
-        );
+        self.store_position(&surface);
     }
 
     pub fn end_drag(&mut self, app: &AppHandle) {
@@ -2070,7 +2215,7 @@ impl HudController {
         if !self.resizing_left {
             return;
         }
-        let (Some(cursor), Some(surface), Some(app_id)) = (
+        let (Some(cursor), Some(surface), Some(_)) = (
             self.platform.cursor_position(),
             self.last_surface.clone(),
             self.active_app_id.clone(),
@@ -2099,15 +2244,7 @@ impl HudController {
         self.pill_frame.x = bx.round();
         self.pill_frame.y = by.round();
         self.pill_frame.width = pixel_w;
-        let new_anchor_x = target_x(&surface, pixel_w);
-        let anchor_y = target_y(&surface, header_h);
-        self.prefs.drag_offsets.insert(
-            app_id,
-            DragOffset {
-                x: self.pill_frame.x - new_anchor_x,
-                y: self.pill_frame.y - anchor_y,
-            },
-        );
+        self.store_position(&surface);
         self.update_hover(app);
     }
 
@@ -2148,6 +2285,54 @@ mod placement_tests {
                 height: 48.0,
             }),
         }
+    }
+
+    #[test]
+    fn temporary_drag_resets_on_layout_changes_only() {
+        let mut s = codex();
+        s.codex_composer = Some(Rect { x: 350., y: 740., width: 600., height: 96. });
+        let mut prefs = Prefs::default();
+        let mut placement = CodexPlacement::default();
+        let offset = DragOffset { x: 380., y: 420. };
+        for change in 0..5 {
+            placement.store(&mut prefs, &s, offset);
+            assert!(prefs.drag_offsets.is_empty());
+            placement.update(&s);
+            assert_eq!(placement.offset(&prefs, &s), Some(offset));
+            let mut next = s.clone();
+            match change {
+                0 => next.frame.width -= 100.,
+                1 => next.frame.height -= 20.,
+                2 => next.sidebar_edge -= 100.,
+                3 => next.codex_composer.as_mut().unwrap().x -= 50.,
+                _ => next.codex_composer.as_mut().unwrap().width -= 50.,
+            }
+            placement.update(&next);
+            assert_eq!(placement.offset(&prefs, &next), None);
+            placement.update(&s);
+            assert_eq!(placement.offset(&prefs, &s), None);
+        }
+    }
+
+    #[test]
+    fn opting_in_preserves_the_window_relative_position() {
+        let mut s = codex();
+        let mut prefs = Prefs::default();
+        let mut placement = CodexPlacement::default();
+        let offset = DragOffset { x: 424., y: 345. };
+        placement.store(&mut prefs, &s, offset);
+        placement.toggle(&mut prefs, &s);
+        let saved = serde_json::to_string(&prefs).unwrap();
+        let mut prefs: Prefs = serde_json::from_str(&saved).unwrap();
+        let mut placement = CodexPlacement::default();
+        s.sidebar_edge += 50.;
+        s.frame.width -= 100.;
+        placement.update(&s);
+        assert_eq!(placement.offset(&prefs, &s), Some(offset));
+        assert_eq!(position_anchor_x(&s, 420.), s.frame.x);
+        placement.toggle(&mut prefs, &s);
+        assert_eq!(placement.offset(&prefs, &s), None);
+        assert!(prefs.drag_offsets.is_empty());
     }
 
     #[test]

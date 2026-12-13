@@ -2,9 +2,13 @@
 
 ## Local macOS test on main, 13 December 2026
 
-D1 is installed locally in `~/Applications/Cost Bubble.app` as a Developer ID signed Apple silicon build. The public release is unchanged. For Codex, the macOS adapter finds the composer by Accessibility roles and bounds. The single row shows chat and daily spend, context usage and limit, percentage when known, and cache status. The breakdown opens upward near the bottom. Missing composer geometry falls back to the original header layout. Manual drag still overrides automatic placement until **Reset position & width**. Other providers and platforms keep the existing layout.
+The local Apple silicon build in `~/Applications/Cost Bubble.app` is signed with Developer ID. The public release is unchanged. D1 shows chat and daily spend, context usage and limit, percentage when known, and cache status. Near the bottom of the window the breakdown opens upward. Other providers and platforms retain their existing placement.
 
-The old app and preferences are under `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261213-193958-before-D1/`. Only the saved Codex drag offset was cleared. All 19 Rust tests, frontend build, Chromium and WebKit smoke tests, signature and bundled reader checks passed. Live split pane check on a secondary display measured a 420 × 36 strip 10 points above the composer. Hover expanded it to 285 points high with a fixed bottom and it returned to the original frame. Next, evaluate placement during normal typing, chat changes and pane resizing before release.
+In Codex a drag lasts until the window size, sidebar or composer layout changes. The offset stays in memory by default. **≡ → Remember custom position in Codex** opts into saving a window-relative offset. Turning it off restores automatic placement. **Reset position & width** clears a custom offset. The installed preference is off. The macOS adapter tracks the cached composer bounds every 30 ms while visible, with full checks at about 120 ms or on movement. It allows 350 ms for a detached editor to return before reverting to header placement.
+
+The previous D1 build and preferences are under `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261213-194827-before-D1-follow/`. The released build is in the sibling `20261213-193958-before-D1/` folder. Both contain `Cost Bubble.app.previous` and `prefs.json`.
+
+All 21 Rust tests, the frontend and release builds, signature verification and bundled reader check passed. The unchanged D1 frontend previously passed Chromium and WebKit smoke tests. Live checks on the secondary display verified temporary drag reset with each side panel, sidebar expansion with the right panel open, and resizing and restoring the window. The strip returned 10 points above the composer and 8 points from its right edge. Measured delay after the composer moved ranged from 15 to 146 ms across sampled panel changes and 21 to 133 ms on resize. The original complete disappearance was not reproduced. The opt-in persistence round trip was tested in Rust. Check the native menu toggle across an app restart before release.
 
 ## Published release
 

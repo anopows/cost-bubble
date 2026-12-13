@@ -63,6 +63,8 @@ pub struct Prefs {
     pub list_zoom_steps: i32,
     pub accessibility_available: bool,
     pub did_request_accessibility: bool,
+    #[cfg(target_os = "macos")]
+    pub remember_codex_position: bool,
     pub drag_offsets: HashMap<String, DragOffset>,
 }
 
@@ -78,6 +80,8 @@ impl Default for Prefs {
             list_zoom_steps: 0,
             accessibility_available: false,
             did_request_accessibility: false,
+            #[cfg(target_os = "macos")]
+            remember_codex_position: false,
             drag_offsets: HashMap::new(),
         }
     }

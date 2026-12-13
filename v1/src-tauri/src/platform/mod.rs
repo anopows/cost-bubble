@@ -110,6 +110,10 @@ pub trait DesktopPlatform: Send {
     fn prompt_accessibility(&self);
     fn open_accessibility_settings(&self);
     fn frontmost_surface(&mut self) -> Option<Surface>;
+    #[cfg(target_os = "macos")]
+    fn composer_bounds(&self) -> Option<Rect>;
+    #[cfg(target_os = "macos")]
+    fn codex_still_front(&self) -> bool;
     fn cursor_position(&self) -> Option<(f64, f64)>;
     fn open_deep_link(&self, provider: Provider, url: &str) -> Result<(), String>;
     fn take_deep_link_error(&mut self) -> Option<(Provider, String)> {

@@ -366,7 +366,10 @@ fn ax_app(pid: i32) -> Option<CfOwned> {
 // Follow the enclosing input card, not the text inside it. Split panes can
 // put the editor well left of the window center. Prune the sidebar, message
 // history and embedded browser trees before looking for a native text area.
-fn codex_composer(web: &CfOwned, frame: Rect, sidebar: f64) -> Option<CfOwned> {
+fn codex_composer(web: &CfOwned, frame: Rect) -> Option<CfOwned> {
+    // During the sidebar animation AX can report the entire chat pane as
+    // the sidebar. The editor and its card are a stronger signal.
+    let sidebar = frame.x;
     let mut stack = vec![(web.clone(), None)];
     for _ in 0..120 {
         let (node, parent) = stack.pop()?;
@@ -753,6 +756,7 @@ pub struct MacPlatform {
     last_sidebar: Option<CfOwned>,
     header_gap: Option<Rect>,
     composer: Option<CfOwned>,
+    recent_card: Option<(Rect, Instant)>,
     header_key: Option<(f64, String)>,
     last_frame: Rect,
     last_scan: Instant,
@@ -774,6 +778,7 @@ impl MacPlatform {
             last_sidebar: None,
             header_gap: None,
             composer: None,
+            recent_card: None,
             header_key: None,
             last_frame: Rect {
                 x: 0.0,
@@ -872,6 +877,18 @@ impl DesktopPlatform for MacPlatform {
             .spawn();
     }
 
+    fn composer_bounds(&self) -> Option<Rect> {
+        self.composer.as_ref().and_then(ax_bounds).filter(|r| !r.is_empty())
+    }
+
+    fn codex_still_front(&self) -> bool {
+        self.frontmost_app().is_some_and(|(id, pid)| {
+            id == BUNDLE_CODEX && Some(pid) == self.last_pid
+                && ax_app(pid).and_then(|a| ax_attr(&a, "AXFocusedWindow")).as_ref()
+                    == self.last_window.as_ref()
+        })
+    }
+
     fn frontmost_surface(&mut self) -> Option<Surface> {
         let (bundle_id, pid) = self.frontmost_app()?;
         let provider = match bundle_id.as_str() {
@@ -900,8 +917,15 @@ impl DesktopPlatform for MacPlatform {
             return None;
         }
         let window_changed = self.last_window.as_ref().is_none_or(|prev| prev != &win);
+        if window_changed {
+            self.composer = None;
+            self.recent_card = None;
+        }
+        // Live resizing changes the frame every sample. Reuse valid AX
+        // handles during the resize instead of walking the tree each time.
         if window_changed
-            || self.last_frame != frame
+            || self.last_web.is_none()
+            || (self.last_frame != frame && self.composer.is_none())
             || self.last_scan.elapsed() >= Duration::from_secs(1)
         {
             self.header_key = None;
@@ -1019,11 +1043,28 @@ impl DesktopPlatform for MacPlatform {
             }
         }
 
+        let mut card = None;
         if provider == Provider::Codex {
             let key = (sidebar_edge, raw_url);
-            if self.header_key.as_ref() != Some(&key) {
-                self.composer = codex_composer(web, frame, sidebar_edge);
-                self.header_gap = if self.composer.is_none() {
+            let refresh = self.header_key.as_ref() != Some(&key);
+            card = self.composer_bounds();
+            if card.is_none() && (refresh || self.recent_card.is_some()) {
+                self.composer = codex_composer(web, frame);
+                card = self.composer_bounds();
+            }
+            if let Some(bounds) = card {
+                self.recent_card = Some((bounds, Instant::now()));
+            } else if let Some((last, seen)) = self.recent_card {
+                // The card can be detached and recreated between frames.
+                if seen.elapsed() < Duration::from_millis(350) {
+                    card = Some(last);
+                } else {
+                    self.recent_card = None;
+                    self.header_key = None;
+                }
+            }
+            if refresh || self.header_key.is_none() {
+                self.header_gap = if card.is_none() {
                     codex_header_gap(&ax, frame, sidebar_edge)
                 } else {
                     None
@@ -1034,12 +1075,7 @@ impl DesktopPlatform for MacPlatform {
 
         Some(Surface {
             codex_header_gap: self.header_gap,
-            codex_composer: if provider == Provider::Codex {
-                self.composer.as_ref().and_then(ax_bounds).filter(|r| {
-                    !r.is_empty() && r.max_y() >= frame.max_y() - 100.0
-                        && r.max_y() <= frame.max_y() + 2.0 && r.x >= sidebar_edge - 2.0
-                })
-            } else { None },
+            codex_composer: card,
             provider,
             app_id: bundle_id,
             frame,

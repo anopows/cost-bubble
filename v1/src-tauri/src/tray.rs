@@ -139,6 +139,7 @@ pub fn popup_options_menu(
     pinned: bool,
     fit_titles: bool,
     theme: Theme,
+    #[cfg(target_os = "macos")] remember_codex: Option<bool>,
 ) {
     let Some(window) = app.get_webview_window("pill") else {
         return;
@@ -155,6 +156,15 @@ pub fn popup_options_menu(
             }
         }
         let _ = menu.append(&appearance);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(checked) = remember_codex {
+        if let Ok(item) = CheckMenuItem::with_id(
+            app, "opt_remember_codex", "Remember custom position in Codex",
+            true, checked, None::<&str>,
+        ) {
+            let _ = menu.append(&item);
+        }
     }
     let next_order = match order {
         SessionOrder::Decay => "Sort by today’s cost",
@@ -213,6 +223,8 @@ pub fn handle_tray_menu_event(app: &AppHandle, id: &str) {
         "opt_order" => crate::dispatch_action(app, crate::HudAction::ToggleOrder),
         "opt_pin" => crate::dispatch_action(app, crate::HudAction::TogglePin),
         "opt_fit" => crate::dispatch_action(app, crate::HudAction::ToggleFit),
+        #[cfg(target_os = "macos")]
+        "opt_remember_codex" => crate::dispatch_action(app, crate::HudAction::ToggleRememberCodex),
         "opt_reset_pos" => crate::dispatch_action(app, crate::HudAction::ResetPosition),
         "quit" => app.exit(0),
         _ => {}

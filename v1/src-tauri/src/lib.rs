@@ -29,6 +29,8 @@ pub enum HudAction {
     ToggleFit,
     ZoomStep(i32),
     ZoomReset,
+    #[cfg(target_os = "macos")]
+    ToggleRememberCodex,
     ResetPosition,
     ToggleHudVisible,
     OpenOptionsMenu,
@@ -68,6 +70,8 @@ pub fn dispatch_action(app: &AppHandle, action: HudAction) {
             HudAction::ToggleFit => ctrl.toggle_fit(&handle),
             HudAction::ZoomStep(delta) => ctrl.change_zoom(&handle, delta),
             HudAction::ZoomReset => ctrl.zoom_reset(&handle),
+            #[cfg(target_os = "macos")]
+            HudAction::ToggleRememberCodex => ctrl.toggle_remember_codex(&handle),
             HudAction::ResetPosition => ctrl.reset_position(&handle),
             HudAction::ToggleHudVisible => ctrl.toggle_hud_visible(&handle),
             HudAction::OpenOptionsMenu => ctrl.open_options_menu(&handle),
@@ -169,9 +173,11 @@ pub fn run() {
             let shared = Arc::new(Mutex::new(ctrl));
             app.manage(SharedController(Arc::clone(&shared)));
 
-            // 200ms main-thread tick loop with single-flight coalescing so slow AX calls never build a backlog.
+            // Keep full reads at 120 ms. While tracking a Codex composer,
+            // sample its cached AX frame in between, with no queued backlog.
             let handle = app.handle().clone();
             let tick_pending = Arc::new(AtomicBool::new(false));
+            let following = Arc::new(AtomicBool::new(false));
             thread::spawn(move || loop {
                 if tick_pending
                     .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -179,10 +185,11 @@ pub fn run() {
                 {
                     let h = handle.clone();
                     let flag = Arc::clone(&tick_pending);
+                    let tracking = Arc::clone(&following);
                     let res = handle.run_on_main_thread(move || {
                         if let Some(state) = h.try_state::<SharedController>() {
                             if let Ok(mut ctrl) = state.0.lock() {
-                                ctrl.tick(&h);
+                                tracking.store(ctrl.poll(&h), Ordering::Relaxed);
                             }
                         }
                         flag.store(false, Ordering::SeqCst);
@@ -191,7 +198,8 @@ pub fn run() {
                         tick_pending.store(false, Ordering::SeqCst);
                     }
                 }
-                thread::sleep(Duration::from_millis(120));
+                let interval = if following.load(Ordering::Relaxed) { 30 } else { 120 };
+                thread::sleep(Duration::from_millis(interval));
             });
 
             Ok(())
