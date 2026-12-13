@@ -311,7 +311,7 @@ pub fn chats(
         filters.push("id=?1".to_string());
     }
 
-    let sql_limit: i64 = if !extra_ids.is_empty() { -1 } else { limit as i64 };
+    let sql_limit = limit as i64;
     let query = format!(
         "SELECT id,{explicit_title},{agent_path_col},{agent_nick_col},{updated} FROM threads WHERE {} ORDER BY {updated} DESC,id LIMIT {}",
         filters.join(" AND "),
@@ -329,7 +329,7 @@ pub fn chats(
         ))
     };
 
-    let rows_vec: Vec<_> = if let Some(sid) = session {
+    let mut rows_vec: Vec<_> = if let Some(sid) = session {
         stmt.query_map(rusqlite::params![sid, sql_limit], mapped)?
             .filter_map(Result::ok)
             .collect()
@@ -339,17 +339,32 @@ pub fn chats(
             .collect()
     };
 
-    let mut out = Vec::new();
-    for (i, (key, explicit, apath, nick, stamp)) in rows_vec.into_iter().enumerate() {
-        if i < limit || extra_ids.contains(&key) {
-            out.push(RecentChat {
-                id: key,
-                title: resolve_label(explicit.as_deref(), apath.as_deref(), nick.as_deref()),
-                updated: stamp,
-                route: None,
-            });
+    // Daily usage can include archived chats. Look up just those requested IDs
+    // outside the recent list, without scanning all historical titles.
+    if session.is_none() && !extra_ids.is_empty() {
+        let mut missing = extra_ids.clone();
+        for (id, ..) in &rows_vec {
+            missing.remove(id);
+        }
+        filters[0] = "id=?1".to_string();
+        let mut lookup = conn.prepare(&format!(
+            "SELECT id,{explicit_title},{agent_path_col},{agent_nick_col},{updated} FROM threads WHERE {}",
+            filters.join(" AND ")
+        ))?;
+        for id in missing {
+            match lookup.query_row([id], mapped) {
+                Ok(row) => rows_vec.push(row),
+                Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                Err(err) => return Err(err),
+            }
         }
     }
+    let out = rows_vec.into_iter().map(|(key, explicit, apath, nick, stamp)| RecentChat {
+        id: key,
+        title: resolve_label(explicit.as_deref(), apath.as_deref(), nick.as_deref()),
+        updated: stamp,
+        route: None,
+    }).collect();
     Ok(out)
 }
 

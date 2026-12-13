@@ -153,6 +153,9 @@ body {
   justify-content: space-between;
 }
 .pill-shell .twin {
+  display: flex;
+  align-items: center;
+  letter-spacing: -0.01em;
   height: 100%;
   padding: 0 0.8em;
   gap: 0.68em;
@@ -219,7 +222,7 @@ body {
 @media (max-height: 68px) {
   .composer.draft.expanded #natural { position: absolute; right: 0; }
 }
-.strip-price, .strip-tokens, .strip-cache {
+.strip-price, .pill-shell .strip-tokens, .pill-shell .strip-cache {
   display: flex;
   align-items: center;
   flex: none;
@@ -228,7 +231,10 @@ body {
 }
 .strip-price b { font-size: 1.17em; color: var(--ink-bright); }
 .strip-price small { font-size: 1em; }
-.strip-tokens {
+.composer .twin button { min-height: 2em; }
+.pill-shell .token-target { gap: 0.68em; }
+.pill-shell .strip-tokens {
+  border-radius: 0;
   border-inline: 1px solid rgba(var(--fg-rgb), 0.16);
   padding: 0 1em;
   line-height: 1.16;
@@ -245,7 +251,7 @@ body {
   mask: radial-gradient(circle, transparent 46%, #000 51%);
 }
 .strip-cache { gap: 0.38em; }
-.strip-cache.warning { color: var(--soft-amber-bright); }
+.pill-shell .strip-cache.warning { color: var(--soft-amber-bright); }
 .strip-cache svg { width: 1.16em; height: 1.16em; fill: none; stroke: currentColor; stroke-width: 1.6; }
 .strip-tools {
   display: flex;
@@ -339,12 +345,20 @@ body {
 }
 .pocket .summary span,
 .pocket .kv small,
-.thread-entry button:first-child,
+.thread-title span,
 .foot span:first-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.pocket .summary button:first-child {
+  flex: 1;
+  min-width: 0;
+  gap: 0.5em;
+  justify-content: space-between;
+}
+.pocket .summary button:last-child { flex: none; white-space: nowrap; }
+.pocket .summary button { min-height: 2.4em; }
 .pocket .summary b {
   font-size: 1.15em;
 }
@@ -424,8 +438,21 @@ body {
 .thread-entry button {
   min-height: 2.65em;
 }
-.thread-entry small {
-  margin-left: auto;
+.thread-list {
+  max-height: 24em;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.thread-entry .current { color: var(--emerald); }
+.thread-title { min-width: 0; flex: 1; text-align: left; }
+.thread-entry .thread-hit { color: var(--quiet); justify-content: end; min-width: 3.4em; }
+.detail-heading {
+  padding: 0.45em 0;
+  border-block: 1px solid rgba(var(--fg-rgb), 0.13);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
 }
 .thread-entry button:last-child {
   justify-content: end;

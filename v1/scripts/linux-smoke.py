@@ -178,7 +178,7 @@ def test(binary):
             except subprocess.CalledProcessError:
                 return True
         # Pin the compact spend stack while Pocket is open.
-        point(50, 18)
+        point(40, 12)
         time.sleep(.6)
         assert hidden("Cost Bubble Detail")
         for wid in re.findall(r"^\s+(0x[\da-f]+) ", run("xwininfo", "-root", "-children"), re.MULTILINE):
@@ -199,10 +199,10 @@ def test(binary):
         wait_for("outside-click dismissal", lambda: geometry(pill)[3] < 60*scale)
         point(60, 18)
         wait_for("second expansion", lambda: geometry(pill)[3] >= 105*scale)
-        point(245, 51)
+        point(50, 27)
         run("xdotool", "click", "1")
-        wait_for("recent thread picker", lambda: 105*scale <= geometry(pill)[3] < 155*scale)
-        point(70, 81)
+        wait_for("recent thread picker", lambda: 165*scale <= geometry(pill)[3] < 230*scale)
+        point(70, 143)
         run("xdotool", "click", "1")
         uri = home / "opened-uri"
         wait_for("second chat deep link", lambda: uri.exists() and uri.read_text() == f"claude://claude.ai/epitaxy/local_{second}")

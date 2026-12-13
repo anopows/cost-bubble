@@ -4,6 +4,23 @@ use std::fs;
 use tempfile::TempDir;
 
 #[test]
+fn daily_titles_include_requested_archived_sessions_beyond_recent_limit() {
+    let temp = TempDir::new().unwrap();
+    let db = rusqlite::Connection::open(temp.path().join("state_5.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE threads(id TEXT PRIMARY KEY, title TEXT, updated_at REAL, archived INTEGER);
+         INSERT INTO threads VALUES ('a','Recent',4,0), ('b','Older',3,0),
+             ('c','Archived today',2,1), ('d','Unrelated',1,1);",
+    ).unwrap();
+    let ids = ["a", "b", "c", "missing"].into_iter().map(String::from).collect();
+    let chats = cost_bubble_core::codex_sessions::chats(temp.path(), None, 1, &ids).unwrap();
+    assert_eq!(chats.len(), 3);
+    assert_eq!(chats[0].id, "a");
+    assert!(chats.iter().any(|c| c.title == "Archived today"));
+    assert!(chats.iter().any(|c| c.title == "Older"));
+}
+
+#[test]
 fn only_known_account_scoped_guardian_calls_are_free() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("review.jsonl");

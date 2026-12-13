@@ -1,7 +1,7 @@
 import type { HudAppearance } from './appearance';
 
 export type TokenTone = 'mint' | 'cyan' | 'yellow' | 'orange' | 'red';
-export type RowPart = 'title' | 'tokens' | 'price';
+export type RowPart = 'title' | 'tokens' | 'price' | 'today' | 'cache';
 
 export interface DisplayRow {
   latest: {
@@ -19,6 +19,7 @@ export interface DisplayRow {
   title: string;
   tooltip: string;
   current: boolean;
+  daily: boolean;
   showArrow: boolean;
   contextFraction: number | null;
   contextTokens: number | null;

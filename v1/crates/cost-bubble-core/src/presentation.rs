@@ -143,6 +143,7 @@ pub struct DisplayRow {
     pub title: String,
     pub tooltip: String,
     pub current: bool,
+    pub daily: bool,
     #[serde(rename = "showArrow")]
     pub show_arrow: bool,
     #[serde(rename = "contextFraction")]

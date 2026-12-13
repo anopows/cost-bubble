@@ -42,6 +42,10 @@ function fmtClock(ts: number | null): string | null {
 }
 
 let page = 'main';
+const pages: Record<RowPart, string> = {
+  title: 'main', price: 'mix', today: 'threads', tokens: 'tokens', cache: 'cache',
+};
+const exact = (n: number | null) => n == null ? '—' : n.toLocaleString();
 const labels = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity' };
 const money = (n: number | null) => (n === null ? '—' : esc(fmtCost(n)));
 const cost = (s: string, partial: boolean) => (partial ? '≥ ' : '') + esc(s);
@@ -66,10 +70,11 @@ function twin(row: DisplayRow, s: PillState) {
       ? 'Cache ' + (row.latest ? hit(row) : row.cacheWarnPercent + '%')
       : '';
   const active = row.id !== '__idle__';
-  const attrs = active ? `data-row-id="${esc(row.id)}" data-part="price"` : 'data-page="threads"';
+  const attrs = `data-row-id="${esc(row.id)}"`;
+  const spend = active ? 'price' : 'today';
   const today = cost(s.headerTotal, s.partial);
   if (s.composer && !active) {
-    return `<button class="twin" data-row-id="__idle__" data-part="price" aria-label="Codex · ${today} today · View chats">
+    return `<button class="twin" data-row-id="__idle__" data-part="today" aria-label="Codex · ${today} today · View chats">
       <span class="strip-price"><b>${today}</b><small>today</small></span>
     </button>`;
   }
@@ -84,47 +89,59 @@ function twin(row: DisplayRow, s: PillState) {
       ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 14A9 9 0 0 1 10 3.4 9 9 0 1 0 20.6 14Z"/></svg>'
       : '';
     const amount = cost(row.amount, row.partial);
-    return `<button class="twin" ${attrs} aria-label="${amount} of ${today} today · ${metric(used)} of ${metric(limit)} tokens ${percent} · ${cache}">
-      <span class="strip-price"><b>${amount}</b><small>${today} today</small></span>
-      <span class="strip-tokens${fill >= 90 ? ' high' : ''}">
+    return `<div class="twin" ${attrs}>
+      <span class="strip-price">
+        <button data-part="price" aria-label="Session cost ${amount}"><b>${amount}</b></button>
+        <button data-part="today" aria-label="All sessions today ${today}"><small>${today} today</small></button>
+      </span>
+      <button data-part="tokens" class="strip-tokens${fill >= 90 ? ' high' : ''}" aria-label="Context ${metric(used)} of ${metric(limit)} tokens ${percent}">
         ${fraction === null ? '' : `<i style="--fill:${fill}%"></i>`}
         <span><b>${metric(used)}</b> / ${metric(limit)}</span>
         ${percent ? `<strong>${percent}</strong>` : ''}
-      </span>
-      <span class="strip-cache${warning ? ' warning' : ''}">${moon}${cache}</span>
-    </button>`;
+      </button>
+      <button data-part="cache" class="strip-cache${warning ? ' warning' : ''}">${moon}${cache}</button>
+    </div>`;
   }
-  return `<button class="twin${warning ? ' warned' : ''}" ${attrs} aria-label="${labels[s.provider]} · ${active ? cost(row.amount, row.partial) : 'New chat'} of ${today} today · ${metric(row.contextTokens)} of ${metric(row.contextWindow)} tokens · ${warning}">
- <span class="price-stack"><b>${active ? cost(row.amount, row.partial) : 'New chat'}</b><small>of ${today} today</small></span>
- <span class="meter" aria-label="${row.contextWindow ? 'Context used' : 'Token band · context limit unknown'}"><i style="height:${100 * Math.max(0, Math.min(1, ratio))}%;background:var(--${row.tokenTone === 'mint' ? 'emerald' : row.tokenTone})"></i></span>
- <span class="token-stack"><b>${metric(row.contextTokens)}</b><small>${metric(row.contextWindow)}</small></span>
- ${warning ? `<span class="alert">${warning}</span>` : ''}</button>`;
+  return `<div class="twin${warning ? ' warned' : ''}" ${attrs}>
+    <span class="price-stack">
+      <button data-part="${spend}"><b>${active ? cost(row.amount, row.partial) : 'New chat'}</b></button>
+      <button data-part="today"><small>of ${today} today</small></button>
+    </span>
+    <button class="token-target" data-part="${active ? 'tokens' : 'today'}" aria-label="Context ${metric(row.contextTokens)} of ${metric(row.contextWindow)} tokens">
+      <span class="meter"><i style="height:${100 * Math.max(0, Math.min(1, ratio))}%;background:var(--${row.tokenTone === 'mint' ? 'emerald' : row.tokenTone})"></i></span>
+      <span class="token-stack"><b>${metric(row.contextTokens)}</b><small>${metric(row.contextWindow)}</small></span>
+    </button>
+    ${warning ? `<button data-part="cache" class="alert">${warning}</button>` : ''}</div>`;
 }
 function threads(s: PillState) {
-  const rows = s.rows.filter((r) => !r.current && r.id !== '__idle__');
+  const rows = s.rows.filter((r) => r.daily && r.id !== '__idle__');
+  const recent = s.rows.filter((r) => s.showAll && !r.daily && r.id !== '__idle__');
+  const entry = (r: DisplayRow) => `<div class="thread-entry" data-row-id="${esc(r.id)}">
+    ${r.current ? '<small class="current">Current</small>' : ''}
+    <button class="thread-title" data-part="${r.current ? 'price' : 'title'}" title="${esc(r.title)}"><span>${esc(r.title)}</span></button>
+    <button class="thread-hit" data-part="cache" aria-label="Cache hits for ${esc(r.title)}">${r.cacheHitPercent == null ? '—' : r.cacheHitPercent + '%'}</button>
+    <button data-part="price" aria-label="Cost for ${esc(r.title)}">${cost(r.amount, r.partial)}</button>
+  </div>`;
   return (
     `<div class="thread-nav">${back()}<button data-cmd="toggle_order">Sort · ${esc(s.order)}</button></div>` +
-    (rows
-      .map(
-        (r) => `<div class="thread-entry" data-row-id="${esc(r.id)}">
- <button data-part="title" aria-label="Open ${esc(r.title)}">${esc(r.title)}</button>
- <small>${r.cacheHitPercent === null ? '—' : r.cacheHitPercent + '%'}</small>
- <button data-part="price">${cost(r.amount, r.partial)}</button></div>`,
-      )
-      .join('') || '<p>No other recent threads</p>') +
-    `<p>${labels[s.provider]} · Cache hits and spend today</p>`
+    pair(`${labels[s.provider]} today · ${rows.length} session${rows.length === 1 ? '' : 's'}`, cost(s.headerTotal, s.partial)) +
+    '<div class="thread-list">' +
+    (rows.map(entry).join('') || `<p>${s.headerTotal === '…' ? 'Loading sessions…' : 'No recorded usage today'}</p>`) +
+    (recent.length ? '<p>Other recent sessions</p>' + recent.map(entry).join('') : '') +
+    '</div><p>Select a cache hit rate or cost for details.</p>'
   );
 }
 function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
   if (page === 'threads') return threads(s);
-  if (s.composer && row.id === '__idle__') {
-    return button('threads', '<span>Today’s chats</span><b>' + cost(s.headerTotal, s.partial) + ' ›</b>', 'kv summary');
+  const total = cost(s.headerTotal, s.partial);
+  const current = `data-row-id="${esc(s.rows[0].id)}"`;
+  if (row.id === '__idle__') {
+    return `<button class="kv summary" ${current} data-part="today"><span>Today’s chats</span><b>${total} ›</b></button>`;
   }
-  const header = button(
-    'threads',
-    `<span>${row.current ? 'This thread' : esc(row.title)}</span><b>${cost(row.amount, row.partial)} <small>of ${cost(s.headerTotal, s.partial)} ›</small></b>`,
-    'kv summary',
-  );
+  const header = `<div class="kv summary">
+    <button data-row-id="${esc(row.id)}" data-part="price"><span>${row.current ? 'This thread' : esc(row.title)}</span><b>${cost(row.amount, row.partial)}</b></button>
+    <button ${current} data-part="today"><small>of ${total} today ›</small></button>
+  </div>`;
   if (!b) return header + '<p>Open a thread to see spend and context.</p>';
   const latest = row.latest;
   const hitToday = b.cacheHitPercent === null ? '—' : b.cacheHitPercent + '%';
@@ -145,12 +162,31 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
         ['Agents', split.subagents, '#f392b9'],
       ] as const)
     : [];
+  const nav = `<div class="thread-nav">${back()}<button ${current} data-part="today">All sessions ›</button></div>`;
+  const heading = (label: string) => nav + `<div class="detail-heading">${esc(label)} · ${esc(row.title)}</div>`;
+  if (page === 'tokens') {
+    const used = row.contextTokens;
+    const limit = row.contextWindow;
+    const known = used != null && limit != null && limit > 0;
+    return (
+      heading('Context') +
+      pair('Tokens used', exact(used)) +
+      pair('Context limit', limit ? exact(limit) : 'Unknown') +
+      (known ? pair('Remaining', exact(Math.max(0, limit - used))) +
+        pair('Used', Math.round((used / limit) * 100) + '%') : '') +
+      (latest ? '<p>Latest main call</p>' + pair('Cached input', exact(latest.cached)) +
+        pair('New input', exact(Math.max(0, latest.input - latest.cached))) : '') +
+      (b.tokens.length ? '<p>Session tokens today</p>' + b.tokens.map((x) => pair(x.label, esc(x.value))).join('') : '')
+    );
+  }
   if (page === 'cache')
     return (
-      back() +
+      heading('Cache') +
       pair('Cache hits today', hitToday) +
       pair('Latest main call', hit(row)) +
-      pair('Cached input', metric(latest?.cached ?? null)) +
+      pair('Cached input', exact(latest?.cached ?? null)) +
+      (latest ? pair('New input', exact(Math.max(0, latest.input - latest.cached))) : '') +
+      b.cache.map((x) => pair(x.label + ' today', esc(x.value))).join('') +
       overhead +
       '<p>Already in today’s total. This estimates the extra cost of new input and cache writes over cache reads.</p>' +
       (miss !== null
@@ -201,14 +237,20 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
     );
   if (page === 'mix')
     return (
-      back() +
-      segments.map(([label, v]) => pair(label, money(v))).join('') +
+      heading('Session cost') +
+      pair('Today', cost(row.amount, row.partial)) +
+      (segments.map(([label, v]) => label === 'Agents' && b.subagents.length
+        ? button('agents', `<span>Agents ›</span><b>${money(v)}</b>`)
+        : pair(label, money(v))).join('') || '<p>No cost split available</p>') +
+      pair('All time', esc(b.lifetime || '—')) +
+      details +
       '<p>Uncached covers new input and cache writes. Cached covers reads. Agents are counted separately.</p>'
     );
-  const mix = split
+  const sum = segments.reduce((total, [, v]) => total + v, 0);
+  const mix = split && sum > 0
     ? `<div class="spendbar">${segments
         .filter(([, v]) => v > 0)
-        .map(([, v, color]) => `<i style="flex:${v};background:${color}"></i>`)
+        .map(([, v, color]) => `<i style="flex:${v / sum};background:${color}"></i>`)
         .join('')}</div>
  <div class="mixlabels">${segments
    .filter(([label, v]) => label !== 'Agents' || v > 0 || row.agentCount > 0)
@@ -316,7 +358,9 @@ function render() {
     ? toolbar + (s.notice ? '<p>' + esc(s.notice) + '</p>' : '') + panel(s, row, s.breakdown)
     : '';
   if (body !== lastBody) {
+    const scroll = pocket.querySelector('.thread-list')?.scrollTop;
     pocket.innerHTML = body;
+    if (scroll) pocket.querySelector('.thread-list')?.scrollTo(0, scroll);
     lastBody = body;
   }
   if (!s.expanded) shell.scrollTop = 0;
@@ -329,7 +373,8 @@ function findRowTarget(target: EventTarget | null): { id: string; part: RowPart 
   const id = rowEl.dataset.rowId;
   if (!id) return null;
   const partEl = target.closest<HTMLElement>('[data-part]');
-  const part = (partEl?.dataset.part as RowPart | undefined) ?? 'title';
+  const part = partEl?.dataset.part as RowPart | undefined;
+  if (!part) return null;
   return { id, part };
 }
 
@@ -413,7 +458,8 @@ window.addEventListener('pointerup', (e) => {
   const hitEl = document.elementFromPoint(e.clientX, e.clientY);
   const released = findRowTarget(hitEl ?? e.target);
   if (pressedRow && released && pressedRow.id === released.id && pressedRow.part === released.part) {
-    if (pressedRow.id === '__idle__') navigate('threads');
+    if (pressedRow.id === state?.activeDetailRowId && pressedRow.part === state.activeDetailPart)
+      navigate(pages[pressedRow.part]);
     else void invoke('click_row', { rowId: pressedRow.id, part: pressedRow.part });
   }
   pressedRow = null;
@@ -459,9 +505,12 @@ async function init() {
       !next.expanded ||
       next.provider !== state?.provider ||
       next.rows[0]?.id !== state?.rows[0]?.id ||
-      next.activeDetailRowId !== state?.activeDetailRowId
-    )
-      page = 'main';
+      next.activeDetailRowId !== state?.activeDetailRowId ||
+      next.activeDetailPart !== state?.activeDetailPart
+    ) {
+      page = next.expanded && next.activeDetailPart ? pages[next.activeDetailPart] : 'main';
+      shell.scrollTop = 0;
+    }
     state = next;
     render();
   });

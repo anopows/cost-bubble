@@ -143,7 +143,7 @@ try {
     $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+18*$scale)
     Wait-For 'Pocket hover' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 105*$scale }
     $r=Bounds $pill
-    $null=[Desktop]::SetCursorPos($r.Left+50*$scale,$r.Top+18*$scale)
+    $null=[Desktop]::SetCursorPos($r.Left+40*$scale,$r.Top+12*$scale)
     Start-Sleep -Milliseconds 600
     Click
     Wait-For 'Pocket overview' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 140*$scale }
@@ -179,10 +179,10 @@ try {
     $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+18*$scale)
     Wait-For 'restored rows' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 105*$scale }
     $r=Bounds $pill
-    $null=[Desktop]::SetCursorPos($r.Left+245*$scale,$r.Top+51*$scale)
+    $null=[Desktop]::SetCursorPos($r.Left+50*$scale,$r.Top+27*$scale)
     Click
-    Wait-For 'recent thread picker' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 105*$scale -and ($b.Bottom-$b.Top) -lt 155*$scale }
-    $null=[Desktop]::SetCursorPos($r.Left+70*$scale,$r.Top+81*$scale)
+    Wait-For 'recent thread picker' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 165*$scale -and ($b.Bottom-$b.Top) -lt 230*$scale }
+    $null=[Desktop]::SetCursorPos($r.Left+70*$scale,$r.Top+143*$scale)
     Click
     Wait-For 'second chat deep link' { (Test-Path $receipt) -and ([IO.File]::ReadAllText($receipt) -eq "claude://claude.ai/epitaxy/$secondRoute") }
     $null=[Desktop]::ShowWindow($hostWindow,6)

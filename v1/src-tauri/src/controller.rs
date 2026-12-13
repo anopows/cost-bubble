@@ -26,6 +26,8 @@ use crate::tray;
 pub enum RowPart {
     Title,
     Tokens,
+    Cache,
+    Today,
     Price,
 }
 
@@ -86,6 +88,40 @@ pub struct DetailState {
     pub zoom: f64,
     pub width: f64,
     pub breakdown: Option<CostBreakdown>,
+}
+
+// The report owns membership. Recent chats supply titles and navigation routes,
+// but can omit archived sessions or lag behind a newly billed call.
+fn session_candidates(
+    recent: &[RecentChat],
+    scope: Option<&str>,
+    ids: &HashSet<String>,
+    daily: &HashMap<String, Usage>,
+    show_recent: bool,
+) -> Vec<RecentChat> {
+    let mut seen = HashSet::new();
+    let mut chats = Vec::new();
+    for chat in recent {
+        if Some(chat.id.as_str()) != scope
+            && (ids.contains(&chat.id) || (show_recent && !daily.contains_key(&chat.id)))
+            && seen.insert(chat.id.as_str())
+        {
+            chats.push(chat.clone());
+        }
+    }
+    for id in ids {
+        if Some(id.as_str()) != scope && !seen.contains(id.as_str()) {
+            chats.push(RecentChat {
+                id: id.clone(),
+                title: format!("Session {}", id.chars().take(8).collect::<String>()),
+                updated: daily.get(id).and_then(|u| u.ended),
+                route: None,
+            });
+        }
+    }
+    chats.sort_by(|a, b| b.updated.partial_cmp(&a.updated).unwrap_or(std::cmp::Ordering::Equal)
+        .then_with(|| a.id.cmp(&b.id)));
+    chats
 }
 
 fn now_unix() -> f64 {
@@ -378,7 +414,7 @@ pub struct HudController {
     reports: HashMap<Provider, HashMap<String, Usage>>,
     daily_reports: HashMap<Provider, HashMap<String, Usage>>,
     raw_daily_total: HashMap<Provider, DailyTotal>,
-    raw_daily_count: HashMap<Provider, usize>,
+    daily_ids: HashMap<Provider, HashSet<String>>,
     activity: HashMap<Provider, HashMap<String, SpendDetail>>,
     spending: HashMap<String, (Instant, SpendDetail)>,
     token_details: HashMap<String, (Instant, Option<TokenDetail>)>,
@@ -473,7 +509,7 @@ impl HudController {
             reports: HashMap::new(),
             daily_reports: HashMap::new(),
             raw_daily_total: HashMap::new(),
-            raw_daily_count: HashMap::new(),
+            daily_ids: HashMap::new(),
             activity: HashMap::new(),
             spending: HashMap::new(),
             token_details: HashMap::new(),
@@ -735,16 +771,16 @@ impl HudController {
         } else {
             HashSet::new()
         };
-        let top_count = folded_today
-            .iter()
-            .filter(|(k, v)| {
-                !child_ids.contains(*k)
-                    && (v.cost.unwrap_or(0.0) > 0.0 || v.calls.unwrap_or(0) > 0)
-            })
-            .count();
-
+        // Descendant costs are already folded into their top-level session.
+        let ids: HashSet<_> = folded_today.keys()
+            .filter(|id| !child_ids.contains(*id))
+            .cloned()
+            .collect();
+        if self.daily_ids.get(&provider) != Some(&ids) {
+            self.next_list = Instant::now();
+        }
         self.raw_daily_total.insert(provider, total_summary.clone());
-        self.raw_daily_count.insert(provider, top_count);
+        self.daily_ids.insert(provider, ids);
         self.daily_reports.insert(provider, folded_today);
 
         if let Some(ref mut summary) = self.daily_summary {
@@ -1005,28 +1041,7 @@ impl HudController {
         else {
             return;
         };
-        let now = now_unix();
-        let extra_ids: HashSet<String> = if provider == Provider::Claude {
-            self.reports
-                .get(&provider)
-                .map(|m| {
-                    m.iter()
-                        .filter(|(_, u)| u.ended.unwrap_or(0.0) >= now - 3600.0)
-                        .map(|(k, _)| k.clone())
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            self.activity
-                .get(&provider)
-                .map(|m| {
-                    m.iter()
-                        .filter(|(_, s)| s.decay_score(now, 150.0) >= presentation::BURN_CUTOFF)
-                        .map(|(k, _)| k.clone())
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
+        let extra_ids = self.daily_ids.get(&provider).cloned().unwrap_or_default();
         self.pending_list = Some(gen);
         let engine = Arc::clone(&self.engine);
         let inbox = Arc::clone(&self.inbox);
@@ -1406,7 +1421,9 @@ impl HudController {
         }
 
         if let Some(ref locked) = self.locked_detail {
-            let valid = self.scope.as_deref() == Some(locked.chat_id.as_str())
+            let valid = (self.idle_surface && locked.chat_id == "__idle__")
+                || self.scope.as_deref() == Some(locked.chat_id.as_str())
+                || self.daily_ids.get(&provider).is_some_and(|ids| ids.contains(&locked.chat_id))
                 || self.recent_chats.iter().any(|c| c.id == locked.chat_id);
             if !valid {
                 self.locked_detail = None;
@@ -1427,31 +1444,12 @@ impl HudController {
         }
 
         let now = now_unix();
-        let candidates: Vec<RecentChat> = if let Some(ref scope_id) = self.scope {
-            self.recent_chats
-                .iter()
-                .filter(|c| &c.id != scope_id)
-                .cloned()
-                .collect()
-        } else {
-            self.recent_chats.clone()
-        };
-
-        let mut others = if expanded && !self.prefs.show_all_chats {
-            let daily = self.daily_reports.get(&provider);
-            candidates
-                .iter()
-                .filter(|chat| {
-                    daily.is_some_and(|d| d.contains_key(&chat.id))
-                        || self
-                            .metrics_for(provider, &chat.id)
-                            .is_some_and(|m| m.decay_score(now, 150.0) >= presentation::BURN_CUTOFF)
-                        || chat.updated.is_some_and(is_today)
-                })
-                .cloned()
-                .collect()
-        } else {
-            candidates.clone()
+        let daily_ids = self.daily_ids.get(&provider);
+        let mut others = match (expanded, daily_ids, self.daily_reports.get(&provider)) {
+            (true, Some(ids), Some(daily)) => session_candidates(
+                &self.recent_chats, self.scope.as_deref(), ids, daily, self.prefs.show_all_chats,
+            ),
+            _ => Vec::new(),
         };
 
         match self.prefs.session_order {
@@ -1533,7 +1531,7 @@ impl HudController {
             RecentChat { id: "__idle__".into(), title: "New chat".into(), updated: None, route: None }
         }];
         if expanded {
-            chats.extend(others.iter().take(24).cloned());
+            chats.extend(others.iter().cloned());
         }
 
         if let Some(ref locked) = self.locked_detail {
@@ -1543,12 +1541,14 @@ impl HudController {
             }
         }
 
-        self.refresh_token_details(provider, &chats);
-
         let cursor_pos = self.platform.cursor_position();
         let locked_idx = self.locked_detail.as_ref()
             .and_then(|l| chats.iter().position(|c| c.id == l.chat_id));
-        let active_detail = locked_idx.map(|i| (i, RowPart::Price, true));
+        // Reading a full rollout for every row would make a busy day expensive.
+        self.refresh_token_details(provider, &chats[..1]);
+        if let Some(i) = locked_idx.filter(|i| *i != 0) {
+            self.refresh_token_details(provider, &chats[i..=i]);
+        }
         let inline_breakdown = if expanded {
             self.build_cost_breakdown(provider, &chats[locked_idx.unwrap_or(0)], locked_idx.is_some())
         } else {
@@ -1568,6 +1568,7 @@ impl HudController {
                         title: chat.title.clone(),
                         tooltip: "Hover to view today’s sessions".to_string(),
                         current: false,
+                        daily: false,
                         show_arrow: false,
                         context_fraction: None,
                         context_tokens: None,
@@ -1626,6 +1627,7 @@ impl HudController {
                         .join(" "),
                     tooltip: usage_tip(stats, &full_amount),
                     current: is_current,
+                    daily: self.daily_ids.get(&provider).is_some_and(|ids| ids.contains(&chat.id)),
                     show_arrow,
                     context_fraction: ctx_frac,
                     context_tokens: ctx_tokens,
@@ -1720,7 +1722,7 @@ impl HudController {
         } else {
             "…".to_string()
         };
-        let count = self.raw_daily_count.get(&provider).copied().unwrap_or(0);
+        let count = self.daily_ids.get(&provider).map_or(0, HashSet::len);
         let suffix = if count > 0 {
             format!(" · {}", count)
         } else {
@@ -1750,9 +1752,9 @@ impl HudController {
             partial: self.raw_daily_total.get(&provider).is_some_and(|t| t.partial),
             header_suffix: suffix,
             notice: active_notice,
-            rows: rows.clone(),
-            active_detail_row_id: active_detail.map(|(i, _, _)| chats[i].id.clone()),
-            active_detail_part: active_detail.map(|(_, p, _)| p),
+            rows,
+            active_detail_row_id: locked_idx.map(|i| chats[i].id.clone()),
+            active_detail_part: self.locked_detail.as_ref().map(|l| l.part),
             hovered_row_id: None,
             breakdown: inline_breakdown,
         };
@@ -1940,31 +1942,21 @@ impl HudController {
         let Some(chat) = self.row_chats.iter().find(|c| c.id == row_id).cloned() else {
             return;
         };
-        if chat.id == "__idle__" {
+        if chat.id == "__idle__" && part != RowPart::Today {
             return;
         }
         self.navigation_ticket += 1;
         let ticket = self.navigation_ticket;
 
         if part != RowPart::Title {
-            let same = self
-                .locked_detail
-                .as_ref()
-                .is_some_and(|l| l.chat_id == chat.id);
-            self.detail_measured_height = None;
-            self.locked_detail = if same {
-                self.suppress_hover = true;
-                None
-            } else {
-                self.suppress_hover = false;
-                Some(RowTarget {
-                    part: RowPart::Price,
-                    revision: self.revision,
-                    chat_id: chat.id,
-                    chat_title: chat.title,
-                    chat_route: chat.route,
-                })
-            };
+            self.suppress_hover = false;
+            self.locked_detail = Some(RowTarget {
+                part,
+                revision: self.revision,
+                chat_id: chat.id,
+                chat_title: chat.title,
+                chat_route: chat.route,
+            });
             self.update_hover(app);
             return;
         }
@@ -2307,6 +2299,31 @@ impl HudController {
             self.prefs.save();
             self.update_hover(app);
         }
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    #[test]
+    fn daily_list_includes_every_root_once_even_without_recent_metadata() {
+        let ids: HashSet<_> = (0..40).map(|i| format!("chat-{i}")).collect();
+        let mut daily: HashMap<_, _> = ids.iter().map(|id| (id.clone(), Usage::default())).collect();
+        daily.insert("helper".into(), Usage::default());
+        let recent: Vec<_> = ["chat-2", "chat-2", "chat-3", "helper", "old"].iter()
+            .map(|id| RecentChat {
+                id: id.to_string(), title: "Named".into(), updated: Some(42.), route: None,
+            }).collect();
+        let rows = session_candidates(&recent, Some("chat-3"), &ids, &daily, false);
+        assert_eq!(rows.len(), 39);
+        assert_eq!(rows[0].title, "Named");
+        assert!(rows.iter().all(|c| ids.contains(&c.id) && c.id != "chat-3"));
+        assert!(rows.iter().any(|c| c.id == "chat-39"));
+        let draft = session_candidates(&recent, None, &ids, &daily, true);
+        assert_eq!(draft.len(), 41);
+        assert!(draft.iter().any(|c| c.id == "old"));
+        assert!(!draft.iter().any(|c| c.id == "helper"));
     }
 }
 

@@ -43,6 +43,7 @@ const assert = require('node:assert');
       id: 'a',
       title: 'Thread',
       current: true,
+      daily: true,
       contextTokens: 166348,
       contextWindow: 258400,
       amount: '$10.67',
@@ -63,6 +64,7 @@ const assert = require('node:assert');
       cacheMissOverhead: 2.39,
       costSplit: { uncached: 2.52, cached: 4.53, output: 3.22, subagents: 0.4 },
       drivers: [{ cost: 0.95, label: 'Low cache reuse · 117k', ts: Date.now() / 1000 }],
+      cache: [],
       tokens: [],
       turns: [0.99, 2.15],
       subagents: [{ id: '1', role: 'Inspector', detail: '$0.40' }],
@@ -76,6 +78,7 @@ const assert = require('node:assert');
       order: 'Cost',
       rows: [row, other],
       activeDetailRowId: null,
+      activeDetailPart: null,
       headerTotal: '$72.77',
       appearance: { theme: 'dark', opaque: true },
       zoom: 1,
@@ -121,6 +124,17 @@ const assert = require('node:assert');
         );
       }
     };
+    // Check the command emitted on release, then mirror the native detail selection.
+    const select = async (selector, id, part) => {
+      await p.evaluate(() => { window.commands.length = 0; });
+      await p.locator(selector).click();
+      assert.deepEqual(await p.evaluate(() => commands.find(([c]) => c === 'click_row')),
+        ['click_row', {rowId: id, part}]);
+      state.activeDetailRowId = id;
+      state.activeDetailPart = part;
+      state.expanded = true;
+      await emit(state.width, 300);
+    };
     const check = async (label) => {
       const overflow = await p.evaluate(() =>
         [
@@ -147,6 +161,7 @@ const assert = require('node:assert');
       for (const zoom of [1, 0.8, 1.4]) {
         state.zoom = zoom;
         state.expanded = false;
+        state.activeDetailRowId = state.activeDetailPart = null;
         await emit(Math.round((i ? 252 : 164) * zoom), Math.round(27 * zoom) + Math.round(6 * zoom) * 2);
         await check([provider, zoom, 'pill']);
 
@@ -169,9 +184,10 @@ const assert = require('node:assert');
           await p.locator('.cache-info').click();
           assert((await p.locator('.pocket').innerText()).includes('Already in today’s total'));
           await p.locator('.back').click();
-          await p.mouse.click(245, 51);
-          assert(await p.locator('.thread-entry').isVisible());
-          await p.mouse.click(70, 81);
+          await select('.summary [data-part="today"]', 'a', 'today');
+          assert.equal(await p.locator('.thread-entry').count(), 2);
+          assert.equal(await p.locator('.current').innerText(), 'Current');
+          await p.locator('.thread-entry[data-row-id="b"] .thread-title').click();
           assert(
             await p.evaluate(() =>
               commands.some(([c, o]) => c === 'click_row' && o.rowId === 'b' && o.part === 'title'),
@@ -185,12 +201,19 @@ const assert = require('node:assert');
               .click();
             await p.locator('.back').click();
           }
-          await p.mouse.click(55, 18);
-          assert(
-            await p.evaluate(() =>
-              commands.some(([c, o]) => c === 'click_row' && o.rowId === 'a' && o.part === 'price'),
-            ),
-          );
+          await select('.price-stack [data-part="price"]', 'a', 'price');
+          assert((await p.locator('.pocket').innerText()).includes('Uncached'));
+          await select('.meter', 'a', 'tokens');
+          assert((await p.locator('.pocket').innerText()).includes('Remaining'));
+          await select('.price-stack [data-part="today"]', 'a', 'today');
+          await select('.thread-entry[data-row-id="b"] .thread-hit', 'b', 'cache');
+          assert((await p.locator('.pocket').innerText()).includes('Cache · Second Windows chat'));
+          await select('.thread-nav [data-part="today"]', 'a', 'today');
+          await select('.thread-entry[data-row-id="b"] [data-part="price"]', 'b', 'price');
+          assert((await p.locator('.pocket').innerText()).includes('$62.10'));
+        } else if (i && zoom === 1) {
+          await select('.alert', 'a', 'cache');
+          assert((await p.locator('.pocket').innerText()).includes('Cache hits today'));
         }
       }
     }
@@ -277,13 +300,35 @@ const assert = require('node:assert');
     await emit(420, 36);
     await check('wide composer');
     assert((await p.locator('.strip-tokens').innerText()).includes('100%'));
+    row.latest = { input: 100, cached: 75, model: 'test', rewriteExtra: null };
+    b.costSplit = { uncached: 0.08, cached: 0.04, output: 0.06, subagents: 0 };
+    await emit(420, 36);
+    await select('.strip-price [data-part="today"]', 'a', 'today');
+    assert.equal(await p.locator('.thread-entry').count(), 2);
+    state.rows.push(...Array.from({length: 35}, (_, i) => ({...other, id: 'extra-' + i})));
+    await emit(420, 300);
+    assert.equal(await p.locator('.thread-entry').count(), 37);
+    assert(await p.locator('.thread-list').evaluate(e => e.scrollHeight > e.clientHeight));
+    await select('[data-row-id="extra-34"] [data-part="price"]', 'extra-34', 'price');
+    await select('.strip-tokens strong', 'a', 'tokens');
+    assert((await p.locator('.pocket').innerText()).includes('100%'));
+    await select('.strip-cache', 'a', 'cache');
+    assert((await p.locator('.pocket').innerText()).includes('75%'));
+    await select('.strip-price [data-part="price"]', 'a', 'price');
+    assert((await p.locator('.pocket').innerText()).includes('Session cost'));
+    await p.locator('.back').click();
+    assert(await p.locator('.spendbar').evaluate(e =>
+      Math.abs(e.lastElementChild.getBoundingClientRect().right - e.getBoundingClientRect().right) < 1));
+    state.rows.length = 2;
     row.id = '__idle__';
+    row.daily = false;
     row.current = false;
     row.contextTokens = row.contextWindow = row.cacheWarnPercent = null;
     state.breakdown = null;
     for (const zoom of [1, 0.8, 1.4]) {
       state.zoom = zoom;
       state.expanded = false;
+      state.activeDetailRowId = state.activeDetailPart = null;
       state.partial = zoom === 1.4;
       state.headerTotal = state.partial ? '$1234.56' : '$27.67';
       const width = Math.round((state.partial ? 144 : 112) * zoom);
@@ -298,7 +343,7 @@ const assert = require('node:assert');
       const strip = await p.locator('.twin-line').boundingBox();
       assert(Math.abs(strip.x + strip.width - p.viewportSize().width + 1) < 1);
       assert((await p.locator('.summary').innerText()).includes('Today’s chats'));
-      await p.locator('.twin').click();
+      await select('.twin', '__idle__', 'today');
       assert(await p.locator('.thread-entry').isVisible());
     }
     row.id = 'a';
