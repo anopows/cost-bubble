@@ -34,7 +34,32 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
         .menu(&build_tray_menu(app, None, false, 1.0)?)
         .show_menu_on_left_click(true);
 
-    builder.build(app)
+    let tray = builder.build(app)?;
+    #[cfg(target_os = "macos")]
+    tray.with_inner_tray_icon(|inner| {
+        use objc2_app_kit::NSFont;
+        use objc2_foundation::{MainThreadMarker, NSSize};
+
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let Some(button) = inner.ns_status_item().and_then(|item| item.button(mtm)) else {
+            return;
+        };
+        // Size in points so AppKit can use the full template on Retina displays.
+        if let Some(image) = button.image() {
+            image.setSize(NSSize::new(16.0, 16.0));
+            button.setImage(Some(&image));
+        }
+        button.setFont(Some(&NSFont::menuBarFontOfSize(12.0)));
+    })?;
+    Ok(tray)
+}
+
+#[cfg(target_os = "macos")]
+fn status_price(cost: Option<f64>) -> String {
+    match cost {
+        Some(value) => format!("${:.0}", value.round()),
+        None => "—".to_owned(),
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -115,7 +140,7 @@ pub fn update_tray(
     if let Some(s) = summary {
         let formatted = s.total.display();
         #[cfg(target_os = "macos")]
-        let _ = tray.set_title(Some(format!(" {}", formatted)));
+        let _ = tray.set_title(Some(format!(" {}", status_price(s.total.cost))));
         let _ = tray.set_tooltip(Some(format!("Cost Bubble — Today: {}", formatted)));
     } else {
         #[cfg(target_os = "macos")]
@@ -236,4 +261,15 @@ pub fn handle_tray_menu_event(app: &AppHandle, id: &str) {
         "quit" => app.exit(0),
         _ => {}
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn status_price_rounds_to_whole_dollars() {
+    assert_eq!(status_price(None), "—");
+    assert_eq!(status_price(Some(0.0)), "$0");
+    assert_eq!(status_price(Some(0.49)), "$0");
+    assert_eq!(status_price(Some(88.30)), "$88");
+    assert_eq!(status_price(Some(88.50)), "$89");
+    assert_eq!(status_price(Some(99.99)), "$100");
 }
