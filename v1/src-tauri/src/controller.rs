@@ -393,6 +393,42 @@ struct PendingPickerNav {
     next_attempt: Instant,
 }
 
+// A thread may be selected several seconds before its first usage is written.
+// Keep empty detail reads short-lived, but only expedite one provider-wide scan.
+struct FirstUsage {
+    since: Instant,
+    requested: bool,
+}
+
+impl FirstUsage {
+    fn new() -> Self {
+        Self { since: Instant::now(), requested: false }
+    }
+
+    fn waiting(&self, current: bool, recorded: bool) -> bool {
+        current && !recorded && self.since.elapsed() < Duration::from_secs(45)
+    }
+
+    fn expedite(&mut self, tokens: Option<i64>) -> bool {
+        if self.requested || tokens.unwrap_or_default() <= 0 {
+            return false;
+        }
+        self.requested = true;
+        true
+    }
+}
+
+fn detail_ttl(provider: Provider, current: bool, waiting: bool, tokens: Option<i64>) -> Duration {
+    if !current {
+        Duration::from_secs(60)
+    } else if waiting && tokens.unwrap_or_default() <= 0 {
+        // Antigravity reads the shared usage cache as well as its conversation DB.
+        Duration::from_millis(if provider == Provider::Antigravity { 1000 } else { 250 })
+    } else {
+        Duration::from_secs(12)
+    }
+}
+
 pub struct HudController {
     pub platform: Box<dyn DesktopPlatform>,
     pub prefs: Prefs,
@@ -410,6 +446,7 @@ pub struct HudController {
     #[cfg(target_os = "macos")]
     last_valid_surface: Instant,
     scope: Option<String>,
+    first_usage: FirstUsage,
     idle_surface: bool,
     current_title: String,
     revision: u64,
@@ -513,6 +550,7 @@ impl HudController {
             #[cfg(target_os = "macos")]
             last_valid_surface: past,
             scope: None,
+            first_usage: FirstUsage::new(),
             idle_surface: false,
             current_title: String::new(),
             revision: 0,
@@ -623,6 +661,7 @@ impl HudController {
                             if self.scope.as_deref() != Some(ident.id.as_str()) || self.idle_surface
                             {
                                 self.navigation_ticket += 1;
+                                self.first_usage = FirstUsage::new();
                                 self.locked_detail = None;
                                 self.next_list = Instant::now() - Duration::from_secs(60);
                             }
@@ -1026,11 +1065,35 @@ impl HudController {
         });
     }
 
+    fn waiting_for_usage(&self, provider: Provider, id: &str) -> bool {
+        self.first_usage.waiting(
+            self.scope.as_deref() == Some(id),
+            self.reports.get(&provider).is_some_and(|m| m.contains_key(id))
+                || self.daily_reports.get(&provider).is_some_and(|m| m.contains_key(id)),
+        )
+    }
+
+    fn today_amount(&self, provider: Provider, id: &str, stats: Option<&Usage>) -> String {
+        match stats {
+            Some(usage) => usage.display_cost(),
+            None if !self.daily_reports.contains_key(&provider) || self.waiting_for_usage(provider, id) =>
+                formatted_cost(None, true),
+            None => "$0.00".to_string(),
+        }
+    }
+
     fn update_report(&mut self, provider: Provider) {
         if self.report_pending.contains(&provider) {
             return;
         }
-        if self
+        // Recheck after any in-flight report finishes. It may have started
+        // before the first call landed, even if it just updated report_time.
+        let tokens = self.scope.as_deref()
+            .filter(|id| self.waiting_for_usage(provider, id))
+            .and_then(|id| self.token_details.get(&format!("{}/{}", provider.as_str(), id)))
+            .and_then(|(_, detail)| detail.as_ref()?.context);
+        let expedite = self.first_usage.expedite(tokens);
+        if !expedite && self
             .report_time
             .get(&provider)
             .is_some_and(|t| t.elapsed() < Duration::from_secs(20))
@@ -1102,15 +1165,15 @@ impl HudController {
             if self.detail_pending.contains(&key) {
                 continue;
             }
-            let ttl = if self.scope.as_deref() == Some(chat.id.as_str()) {
-                Duration::from_secs(12)
-            } else {
-                Duration::from_secs(60)
-            };
-            let fresh = self
-                .token_details
-                .get(&key)
-                .is_some_and(|(t, _)| now.duration_since(*t) < ttl);
+            let fresh = self.token_details.get(&key).is_some_and(|(t, detail)| {
+                let ttl = detail_ttl(
+                    provider,
+                    self.scope.as_deref() == Some(chat.id.as_str()),
+                    self.waiting_for_usage(provider, &chat.id),
+                    detail.as_ref().and_then(|d| d.context),
+                );
+                now.duration_since(*t) < ttl
+            });
             if !fresh {
                 self.detail_pending.insert(key);
                 missing.push(chat.id.clone());
@@ -1618,13 +1681,7 @@ impl HudController {
                 }
                 let daily = self.daily_reports.get(&provider);
                 let stats = daily.and_then(|d| d.get(&chat.id));
-                let full_amount = if let Some(st) = stats {
-                    st.display_cost()
-                } else if daily.is_some() {
-                    "$0.00".to_string()
-                } else {
-                    formatted_cost(None, true)
-                };
+                let full_amount = self.today_amount(provider, &chat.id, stats);
                 let key = format!("{}/{}", provider.as_str(), chat.id);
                 let detail = self.token_details.get(&key).and_then(|(_, d)| d.as_ref());
                 let spend = self.metrics_for(provider, &chat.id);
@@ -1945,16 +2002,7 @@ impl HudController {
                 .and_then(|m| m.get(&chat.id))
                 .cloned()
         };
-        let today_text = today_stats
-            .as_ref()
-            .map(|u| u.display_cost())
-            .unwrap_or_else(|| {
-                if self.daily_reports.contains_key(&provider) {
-                    "$0.00".to_string()
-                } else {
-                    formatted_cost(None, true)
-                }
-            });
+        let today_text = self.today_amount(provider, &chat.id, today_stats.as_ref());
         let lifetime_text = lifetime_stats
             .as_ref()
             .map(|u| if u.partial_cost == Some(true) { format!("≥ {}", u.display_cost()) } else { u.display_cost() })
@@ -2372,6 +2420,31 @@ impl HudController {
 #[cfg(test)]
 mod session_tests {
     use super::*;
+
+    #[test]
+    fn first_tokens_trigger_only_one_early_report() {
+        let mut first = FirstUsage::new();
+        let waiting = first.waiting(true, false);
+        assert!(waiting);
+        for tokens in [None, Some(0)] {
+            assert_eq!(detail_ttl(Provider::Codex, true, waiting, tokens), Duration::from_millis(250));
+            assert!(!first.expedite(tokens));
+        }
+        assert!(first.expedite(Some(1200)));
+        assert!(!first.expedite(Some(1500)));
+        assert_eq!(detail_ttl(Provider::Codex, true, waiting, Some(1200)), Duration::from_secs(12));
+    }
+
+    #[test]
+    fn background_known_and_timed_out_chats_keep_normal_refresh() {
+        let mut first = FirstUsage::new();
+        assert!(!first.waiting(false, false));
+        assert!(!first.waiting(true, true)); // Includes sessions with no spend today.
+        assert_eq!(detail_ttl(Provider::Claude, false, false, None), Duration::from_secs(60));
+        first.since -= Duration::from_secs(46);
+        assert!(!first.waiting(true, false));
+        assert_eq!(detail_ttl(Provider::Codex, true, false, None), Duration::from_secs(12));
+    }
 
     #[test]
     fn daily_list_includes_every_root_once_even_without_recent_metadata() {
