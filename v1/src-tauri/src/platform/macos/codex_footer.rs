@@ -1,0 +1,216 @@
+//! Track the fixed controls above the editor without reading message text.
+use super::{ax_attr, ax_bounds, ax_children, CfOwned, Rect};
+
+#[derive(Default)]
+pub(super) struct Footer {
+    // A stable outer group usually grows when Codex mounts a question.
+    outer: Option<CfOwned>,
+    // Queued items can instead be positioned above the group's layout box.
+    containers: Vec<(CfOwned, CfOwned)>,
+    rows: Vec<CfOwned>,
+}
+
+fn encloses_editor(frame: Rect, card: Rect, group: Rect) -> bool {
+    group.x <= card.x + 3.0
+        && group.max_x() >= card.max_x() - 3.0
+        && group.y <= card.y + 3.0
+        && group.max_y() >= card.max_y() - 3.0
+        && group.max_y() <= frame.max_y() + 3.0
+        // Stop at the chat pane. Its top is the title bar, not a control.
+        && group.y >= frame.y + 44.0
+}
+
+fn spans_editor(card: Rect, row: Rect) -> bool {
+    let overlap = row.max_x().min(card.max_x()) - row.x.max(card.x);
+    row.height >= 18.0 && overlap >= card.width * 0.55
+}
+
+fn include_rows(card: Rect, outer: Option<Rect>, mut rows: Vec<Rect>) -> Rect {
+    let mut top = outer.map_or(card.y, |r| r.y.min(card.y));
+    // Start next to the input and walk upward. The order in AXChildren is
+    // not necessarily the visual order, especially during a queue reorder.
+    rows.sort_by(|a, b| b.max_y().total_cmp(&a.max_y()));
+    for row in rows {
+        if spans_editor(card, row)
+            && row.y < top
+            && row.max_y() >= top - 24.0
+            && row.max_y() <= card.max_y() + 3.0
+        {
+            top = row.y;
+        }
+    }
+    Rect {
+        y: top,
+        height: card.max_y() - top,
+        ..card
+    }
+}
+
+impl Footer {
+    pub(super) fn is_detached(&self) -> bool {
+        self.outer.as_ref().and_then(ax_bounds).is_none()
+    }
+
+    pub(super) fn discover(editor: &CfOwned, frame: Rect) -> Self {
+        let mut result = Self::default();
+        let Some(card) = ax_bounds(editor) else {
+            return result;
+        };
+        let mut node = editor.clone();
+        for _ in 0..10 {
+            let Some(parent) = ax_attr(&node, "AXParent") else {
+                break;
+            };
+            let Some(group) = ax_bounds(&parent) else {
+                break;
+            };
+            if !encloses_editor(frame, card, group) {
+                break;
+            }
+            result.containers.push((parent.clone(), node));
+            node = parent;
+        }
+        if !result.containers.is_empty() {
+            result.outer = Some(node);
+        }
+        result
+    }
+
+    // Check for added/removed siblings on normal layout ticks. The fast
+    // position poll only reads bounds from already identified elements.
+    pub(super) fn refresh_rows(&mut self, card: Rect, frame: Rect) {
+        self.rows.clear();
+        for (container, editor_branch) in &self.containers {
+            for child in ax_children(container).into_iter().rev().take(32) {
+                if child == *editor_branch {
+                    continue;
+                }
+                if let Some(r) = ax_bounds(&child) {
+                    if spans_editor(card, r) && r.y >= frame.y + 44.0 && r.y < card.y {
+                        self.rows.push(child);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn bounds(&self, card: Rect, frame: Rect) -> Rect {
+        if self.outer.is_none() {
+            return card;
+        }
+        let outer = self
+            .outer
+            .as_ref()
+            .and_then(ax_bounds)
+            .filter(|r| encloses_editor(frame, card, *r));
+        let rows = self
+            .rows
+            .iter()
+            .filter_map(ax_bounds)
+            .filter(|r| r.y >= frame.y + 44.0)
+            .collect();
+        include_rows(card, outer, rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRAME: Rect = Rect {
+        x: -2560.,
+        y: 30.,
+        width: 2560.,
+        height: 1410.,
+    };
+    const EDITOR: Rect = Rect {
+        x: -1495.,
+        y: 1326.,
+        width: 737.,
+        height: 98.,
+    };
+    const FOOTER: Rect = Rect {
+        x: -2253.,
+        y: 1326.,
+        width: 2253.,
+        height: 114.,
+    };
+
+    #[test]
+    fn question_reserves_vertical_space_without_changing_strip_width() {
+        let question = Rect {
+            y: 1046.,
+            height: 394.,
+            ..FOOTER
+        };
+        assert!(encloses_editor(FRAME, EDITOR, question));
+        let bounds = include_rows(EDITOR, Some(question), vec![]);
+        assert_eq!(
+            (bounds.x, bounds.width, bounds.y),
+            (EDITOR.x, EDITOR.width, 1046.)
+        );
+        assert_eq!(bounds.max_y(), EDITOR.max_y());
+        assert!(!encloses_editor(FRAME, EDITOR, FRAME));
+    }
+
+    #[test]
+    fn queued_rows_stack_above_a_question_and_leave_without_stale_padding() {
+        let question = Rect {
+            y: 1110.,
+            height: 208.,
+            ..EDITOR
+        };
+        let first = Rect {
+            y: 1052.,
+            height: 52.,
+            ..EDITOR
+        };
+        let second = Rect {
+            x: -1480.,
+            y: 946.,
+            width: 707.,
+            height: 98.,
+        };
+        let combined = include_rows(EDITOR, None, vec![first, question, second]);
+        assert_eq!(combined.y, 946.);
+        assert_eq!(include_rows(EDITOR, None, vec![question]).y, 1110.);
+        assert_eq!(include_rows(EDITOR, Some(FOOTER), vec![]), EDITOR);
+    }
+
+    #[test]
+    fn narrow_queue_ignores_unrelated_controls_and_history() {
+        let editor = Rect {
+            x: 187.,
+            y: 730.,
+            width: 288.,
+            height: 98.,
+        };
+        let row = Rect {
+            x: 199.,
+            y: 642.,
+            width: 264.,
+            height: 80.,
+        };
+        let arrow = Rect {
+            x: 314.,
+            y: 595.,
+            width: 33.,
+            height: 32.,
+        };
+        let sidebar = Rect {
+            x: 0.,
+            y: 570.,
+            width: 171.,
+            height: 68.,
+        };
+        let gap = Rect {
+            y: 490.,
+            height: 104.,
+            ..row
+        };
+        assert_eq!(
+            include_rows(editor, None, vec![arrow, sidebar, gap, row]).y,
+            642.
+        );
+    }
+}

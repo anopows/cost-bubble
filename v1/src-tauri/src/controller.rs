@@ -229,7 +229,9 @@ fn automatic_origin(
     height: f64,
     panel: f64,
 ) -> Option<(f64, f64)> {
-    if offset.is_some_and(|d| d.x.abs() > 2.0 || d.y.abs() > 2.0) {
+    // An attached question or queue takes priority over a remembered position.
+    // The stored position is untouched and resumes when the controls disappear.
+    if !s.codex_controls && offset.is_some_and(|d| d.x.abs() > 2.0 || d.y.abs() > 2.0) {
         return None;
     }
     let left = s.frame.x.max(s.screen_visible.x) + 6.0;
@@ -238,6 +240,15 @@ fn automatic_origin(
     if let Some(card) = s.composer {
         let x = (card.max_x().min(right + 6.0) - 8.0 - compact).max(left);
         let y = card.y - height - 10.0;
+        if s.codex_controls && y < top + 52.0 {
+            // When the input occupies virtually the whole window, only use
+            // a measured title-bar gap. Never guess a slot over a question.
+            let gap = s.codex_header_gap?;
+            let x = gap.x.max(left);
+            let y = (gap.mid_y() - height / 2.0).round();
+            return (x + compact <= gap.max_x().min(right) && height <= gap.height
+                && y >= top && y + height <= card.y).then_some((x.round(), y));
+        }
         if y >= top {
             return Some((x.round(), y.round()));
         }
@@ -1690,7 +1701,9 @@ impl HudController {
         if !self.dragging && !self.resizing_left {
             if let Some(surface) = self.last_surface.as_ref() {
                 let offset = self.offset_for(surface);
-                let origin = if draft && surface.provider != Provider::Claude && offset.is_none() {
+                let origin = if draft && !surface.codex_controls
+                    && surface.provider != Provider::Claude && offset.is_none()
+                {
                     draft_origin(surface, compact_width, self.pill_frame.height, z)
                 } else {
                     automatic_origin(surface, offset.as_ref(), compact_width,
@@ -1699,10 +1712,17 @@ impl HudController {
                 if let Some((x, y)) = origin {
                     self.pill_frame.x = x;
                     self.pill_frame.y = y;
+                } else if surface.codex_controls {
+                    self.hide_panel(app);
+                    self.sync_hotkeys(app, false);
+                    self.sync_outside_monitor(app, false);
+                    return;
                 }
             }
         }
         let opens_up = composer && self.pill_frame.y > visible.mid_y();
+        #[cfg(target_os = "macos")]
+        let opens_up = opens_up || self.last_surface.as_ref().is_some_and(|s| s.codex_controls);
         // The webview lays out at the requested width before we resize its
         // window. Hold the existing frame until the first measured height.
         let width = if expanded {
@@ -2395,6 +2415,7 @@ mod placement_tests {
             app_id: "com.openai.codex".into(),
             route: None,
             composer: None,
+            codex_controls: false,
             codex_header_gap: Some(Rect {
                 x: 457.0,
                 y: 33.0,
@@ -2402,6 +2423,28 @@ mod placement_tests {
                 height: 48.0,
             }),
         }
+    }
+
+    #[test]
+    fn question_and_queue_temporarily_clear_saved_positions() {
+        let mut s = codex();
+        let moved = DragOffset { x: 360., y: 570. };
+        s.composer = Some(Rect { x: 160., y: 326., width: 736., height: 502. });
+        s.codex_controls = true;
+        assert_eq!(automatic_origin(&s, Some(&moved), 420., 36., 420.), Some((468., 280.)));
+        s.codex_controls = false;
+        assert_eq!(automatic_origin(&s, Some(&moved), 420., 36., 420.), None);
+    }
+
+    #[test]
+    fn tall_question_uses_only_a_measured_clear_header_slot() {
+        let mut s = codex();
+        s.composer = Some(Rect { x: 160., y: 91., width: 736., height: 737. });
+        s.codex_controls = true;
+        assert_eq!(automatic_origin(&s, None, 260., 30., 336.), Some((457., 42.)));
+        assert_eq!(automatic_origin(&s, None, 420., 36., 420.), None);
+        s.codex_header_gap = None;
+        assert_eq!(automatic_origin(&s, None, 260., 30., 336.), None);
     }
 
     #[test]

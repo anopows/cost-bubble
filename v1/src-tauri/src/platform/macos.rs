@@ -21,6 +21,8 @@ use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectStat
 
 use super::{DesktopPlatform, HotkeyAction, PickerStepOutcome, Provider, Rect, Surface};
 
+mod codex_footer;
+
 const BUNDLE_CODEX: &str = "com.openai.codex";
 const BUNDLE_AGY: &str = "com.google.antigravity";
 const BUNDLE_CLAUDE: &str = "com.anthropic.claudefordesktop";
@@ -780,7 +782,8 @@ pub struct MacPlatform {
     header_gap: Option<Rect>,
     composer: Option<CfOwned>,
     editor_notice: Option<CfOwned>,
-    recent_card: Option<(Rect, Instant)>,
+    codex_footer: codex_footer::Footer,
+    recent_card: Option<(Rect, bool, Instant)>,
     layout_key: Option<(f64, String)>,
     last_frame: Rect,
     last_scan: Instant,
@@ -803,6 +806,7 @@ impl MacPlatform {
             header_gap: None,
             composer: None,
             editor_notice: None,
+            codex_footer: Default::default(),
             recent_card: None,
             layout_key: None,
             last_frame: Rect {
@@ -910,7 +914,7 @@ impl DesktopPlatform for MacPlatform {
             card.height = card.max_y() - row.y;
             card.y = row.y;
         }
-        Some(card)
+        Some(self.codex_footer.bounds(card, self.last_frame))
     }
 
     fn window_still_front(&self, app_id: &str) -> bool {
@@ -950,6 +954,7 @@ impl DesktopPlatform for MacPlatform {
         }
         let window_changed = self.last_window.as_ref().is_none_or(|prev| prev != &win);
         if window_changed {
+            self.codex_footer = Default::default();
             self.composer = None;
             self.editor_notice = None;
             self.recent_card = None;
@@ -1077,33 +1082,55 @@ impl DesktopPlatform for MacPlatform {
         }
 
         let mut card = None;
+        let mut codex_controls = false;
         if route.is_some() {
             let key = (sidebar_edge, raw_url);
             let refresh = self.layout_key.as_ref() != Some(&key);
-            card = self.composer_bounds();
-            if card.is_none() && (refresh || self.recent_card.is_some()) {
+            card = if provider == Provider::Codex {
+                self.composer.as_ref().and_then(ax_bounds).filter(|r| !r.is_empty())
+            } else {
+                self.composer_bounds()
+            };
+            let rediscover = card.is_none() && (refresh || self.recent_card.is_some());
+            if rediscover {
                 self.composer = find_composer(web, frame, provider);
                 self.editor_notice = None;
+                self.codex_footer = Default::default();
+                card = self.composer_bounds();
             }
-            if provider == Provider::Claude && (refresh || card.is_none()) {
+            if provider == Provider::Codex {
+                self.last_frame = frame;
+                if refresh || self.codex_footer.is_detached() {
+                    self.codex_footer = self.composer.as_ref()
+                        .map(|editor| codex_footer::Footer::discover(editor, frame))
+                        .unwrap_or_default();
+                }
+                if let Some(editor) = card {
+                    self.codex_footer.refresh_rows(editor, frame);
+                    let occupied = self.codex_footer.bounds(editor, frame);
+                    codex_controls = occupied.y < editor.y - 3.0;
+                    card = Some(occupied);
+                }
+            }
+            if provider == Provider::Claude && (refresh || rediscover) {
                 self.editor_notice = self.composer.as_ref().and_then(claude_notice);
-            }
-            if refresh || card.is_none() {
                 card = self.composer_bounds();
             }
             if let Some(bounds) = card {
-                self.recent_card = Some((bounds, Instant::now()));
-            } else if let Some((last, seen)) = self.recent_card {
+                self.recent_card = Some((bounds, codex_controls, Instant::now()));
+            } else if let Some((last, had_controls, seen)) = self.recent_card {
                 // The card can be detached and recreated between frames.
                 if seen.elapsed() < Duration::from_millis(350) {
                     card = Some(last);
+                    codex_controls = had_controls;
                 } else {
                     self.recent_card = None;
                     self.layout_key = None;
                 }
             }
-            if refresh || self.layout_key.is_none() {
-                self.header_gap = if provider == Provider::Codex && card.is_none() {
+            let crowded = codex_controls && card.is_some_and(|r| r.y < frame.y + 130.0);
+            if refresh || self.layout_key.is_none() || (crowded && self.header_gap.is_none()) {
+                self.header_gap = if provider == Provider::Codex && (card.is_none() || crowded) {
                     codex_header_gap(&ax, frame, sidebar_edge)
                 } else {
                     None
@@ -1113,12 +1140,14 @@ impl DesktopPlatform for MacPlatform {
         } else {
             self.composer = None;
             self.editor_notice = None;
+            self.codex_footer = Default::default();
             self.recent_card = None;
             self.layout_key = None;
         }
 
         Some(Surface {
             codex_header_gap: self.header_gap,
+            codex_controls,
             composer: card,
             provider,
             app_id: bundle_id,

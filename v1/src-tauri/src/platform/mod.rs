@@ -79,6 +79,8 @@ pub struct Surface {
     #[cfg(target_os = "macos")]
     pub codex_header_gap: Option<Rect>,
     #[cfg(target_os = "macos")]
+    pub codex_controls: bool,
+    #[cfg(target_os = "macos")]
     pub composer: Option<Rect>,
     pub route: Option<String>,
     pub screen_visible: Rect,
