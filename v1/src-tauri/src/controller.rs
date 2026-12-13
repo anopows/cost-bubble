@@ -53,6 +53,9 @@ pub struct PillState {
     pub width: f64,
     #[serde(rename = "compactWidth")]
     pub compact_width: f64,
+    pub composer: bool,
+    #[serde(rename = "opensUp")]
+    pub opens_up: bool,
     pub order: String,
     pub pinned: bool,
     #[serde(rename = "fitTitles")]
@@ -108,6 +111,13 @@ fn twin_width(warning: bool, total: Option<&DailyTotal>) -> f64 {
     base + 8.0 * chars.saturating_sub(6) as f64
 }
 
+fn uses_composer(s: &Surface) -> bool {
+    #[cfg(target_os = "macos")]
+    { s.provider == Provider::Codex && s.codex_composer.is_some() }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = s; false }
+}
+
 fn target_x(s: &Surface, width: f64) -> f64 {
     (s.sidebar_edge + 6.0)
         .min(s.frame.max_x() - width - 6.0)
@@ -137,6 +147,13 @@ fn codex_origin(
     let left = s.frame.x.max(s.screen_visible.x) + 6.0;
     let right = s.frame.max_x().min(s.screen_visible.max_x()) - 6.0;
     let top = s.frame.y.max(s.screen_visible.y);
+    if let Some(card) = s.codex_composer {
+        let x = (card.max_x() - 8.0 - compact).min(right - compact).max(left);
+        let y = card.y - height - 10.0;
+        if y >= top {
+            return Some((x.round(), y.round()));
+        }
+    }
     let gap = s.codex_header_gap.unwrap_or_else(|| {
         // Some versions expose only the web area. Leave space on both
         // sides for the chat title, window navigation and toolbar.
@@ -1127,14 +1144,15 @@ impl HudController {
         } else {
             0.0
         };
-        let width = ((self.prefs.preferred_width().max(fit_min).max(310.0)) * z)
+        let min_width = if uses_composer(&surface) { 420.0 } else { 310.0 };
+        let width = ((self.prefs.preferred_width().max(fit_min).max(min_width)) * z)
             .min(surface.frame.width - 12.0)
             .round();
         let pad_y = (6.0 * z).round();
         let row_h = (27.0 * z).round();
         let header_h = (29.0 * z).round();
         let strip_h = (25.0 * z).round();
-        let height = (row_h + 2.0 * pad_y).round();
+        let height = if uses_composer(&surface) { (36.0 * z).round() } else { (row_h + 2.0 * pad_y).round() };
         let anchor_x = target_x(&surface, width);
         let anchor_y = target_y(&surface, header_h);
 
@@ -1458,11 +1476,16 @@ impl HudController {
             })
             .collect();
 
-        // Keep the top-left anchor stable across hover, including on scaled displays.
+        // The composer strip uses the same width closed and open so the
+        // pointer stays over the same control as the breakdown grows up.
+        let composer = self.last_surface.as_ref().is_some_and(uses_composer);
         let warning = rows[0].cache_idle || rows[0].cache_warn_percent.is_some();
         let total = self.raw_daily_total.get(&provider);
-        let compact_width = (twin_width(warning, total) * z).round()
-            .min(self.pill_frame.width).min(visible.width);
+        let compact_width = if composer {
+            self.pill_frame.width.min(visible.width)
+        } else {
+            (twin_width(warning, total) * z).round().min(self.pill_frame.width).min(visible.width)
+        };
         #[cfg(target_os = "macos")]
         if !self.dragging && !self.resizing_left {
             if let Some(surface) = self.last_surface.as_ref() {
@@ -1478,19 +1501,25 @@ impl HudController {
                 }
             }
         }
+        let opens_up = composer && self.pill_frame.y > visible.mid_y();
         // The webview lays out at the requested width before we resize its
         // window. Hold the existing frame until the first measured height.
         let width = if expanded { self.pill_frame.width.min(visible.width) } else { compact_width };
         let height = if expanded { self.detail_measured_height } else { Some(self.pill_frame.height) };
         if let Some(height) = height {
-            let height = height.min(visible.height).round();
+            let height = if opens_up {
+                height.min(self.pill_frame.max_y() - visible.y)
+            } else {
+                height.min(visible.height)
+            }.round();
+            let y = if opens_up { self.pill_frame.max_y() - height } else { self.pill_frame.y };
             let right = visible.max_x();
             #[cfg(target_os = "macos")]
             let right = self.last_surface.as_ref().filter(|s| s.provider == Provider::Codex)
                 .map_or(right, |s| right.min(s.frame.max_x()));
             let frame = Rect {
                 x: self.pill_frame.x.min(right - width).max(visible.x).round(),
-                y: self.pill_frame.y.min(visible.max_y() - height).max(visible.y).round(),
+                y: y.min(visible.max_y() - height).max(visible.y).round(),
                 width, height,
             };
             if self.panel_frame != frame {
@@ -1534,6 +1563,8 @@ impl HudController {
             zoom: z,
             width,
             compact_width,
+            composer,
+            opens_up,
             order: self.prefs.session_order.as_str().to_string(),
             pinned: self.pinned,
             fit_titles: self.prefs.fit_titles,
@@ -1965,7 +1996,11 @@ impl HudController {
         if let Some(cursor) = self.platform.cursor_position() {
             self.dragging = true;
             self.drag_start_cursor = cursor;
-            self.drag_start_origin = (self.panel_frame.x, self.panel_frame.y);
+            self.drag_start_origin = (self.panel_frame.x, if self.last_pill_state.as_ref().is_some_and(|s| s.opens_up) {
+                self.pill_frame.y
+            } else {
+                self.panel_frame.y
+            });
             self.update_hover(app);
         }
     }
@@ -2046,7 +2081,8 @@ impl HudController {
         let header_h = (29.0 * z).round();
         let strip_h = (25.0 * z).round();
         let delta = (self.resize_start_cursor_x - cursor.0) / z;
-        let base_w = (self.resize_start_width + delta).round().clamp(310.0, 520.0);
+        let min_width = if uses_composer(&surface) { 420.0 } else { 310.0 };
+        let base_w = (self.resize_start_width + delta).round().clamp(min_width, 520.0);
         self.prefs.fit_titles = false;
         self.prefs.pill_width = base_w;
         let pixel_w = (base_w * z).min(surface.frame.width - 12.0).round();
@@ -2104,12 +2140,31 @@ mod placement_tests {
             provider: Provider::Codex,
             app_id: "com.openai.codex".into(),
             route: None,
+            codex_composer: None,
             codex_header_gap: Some(Rect {
                 x: 457.0,
                 y: 33.0,
                 width: 290.0,
                 height: 48.0,
             }),
+        }
+    }
+
+    #[test]
+    fn follows_composer_above_input_even_with_browser_and_negative_screen_coordinates() {
+        let mut s = codex();
+        s.frame = Rect { x: -2550., y: 30., width: 2550., height: 1410. };
+        s.screen_visible = s.frame;
+        s.sidebar_edge = -2212.;
+        let mut card = Rect { x: -2098., y: 1314., width: 810., height: 109. };
+        for growth in [0., 100.] {
+            card.y -= growth;
+            card.height += growth;
+            s.codex_composer = Some(card);
+            assert!(uses_composer(&s));
+            assert_eq!(codex_origin(&s, None, 420., 36., 420.), Some((-1716., 1268. - growth)));
+            let moved = DragOffset { x: 100., y: 50. };
+            assert_eq!(codex_origin(&s, Some(&moved), 420., 36., 420.), None);
         }
     }
 

@@ -78,6 +78,8 @@ pub struct Surface {
     pub sidebar_edge: f64,
     #[cfg(target_os = "macos")]
     pub codex_header_gap: Option<Rect>,
+    #[cfg(target_os = "macos")]
+    pub codex_composer: Option<Rect>,
     pub route: Option<String>,
     pub screen_visible: Rect,
 }

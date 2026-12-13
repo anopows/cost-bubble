@@ -68,6 +68,27 @@ function twin(row: DisplayRow, s: PillState) {
   const active = row.id !== '__idle__';
   const attrs = active ? `data-row-id="${esc(row.id)}" data-part="price"` : 'data-page="threads"';
   const today = cost(s.headerTotal, s.partial);
+  if (s.composer) {
+    const used = row.contextTokens;
+    const limit = row.contextWindow;
+    const fraction = used !== null && limit !== null && limit > 0 ? used / limit : null;
+    const percent = fraction === null ? '' : Math.round(fraction * 100) + '%';
+    const fill = Math.max(0, Math.min(100, 100 * (fraction ?? 0)));
+    const cache = warning || 'Cache ' + hit(row);
+    const moon = row.cacheIdle
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 14A9 9 0 0 1 10 3.4 9 9 0 1 0 20.6 14Z"/></svg>'
+      : '';
+    const amount = active ? cost(row.amount, row.partial) : 'New chat';
+    return `<button class="twin" ${attrs} aria-label="${amount} of ${today} today · ${metric(used)} of ${metric(limit)} tokens ${percent} · ${cache}">
+      <span class="strip-price"><b>${amount}</b><small>${today} today</small></span>
+      <span class="strip-tokens${fill >= 90 ? ' high' : ''}">
+        ${fraction === null ? '' : `<i style="--fill:${fill}%"></i>`}
+        <span><b>${metric(used)}</b> / ${metric(limit)}</span>
+        ${percent ? `<strong>${percent}</strong>` : ''}
+      </span>
+      <span class="strip-cache${warning ? ' warning' : ''}">${moon}${cache}</span>
+    </button>`;
+  }
   return `<button class="twin${warning ? ' warned' : ''}" ${attrs} aria-label="${labels[s.provider]} · ${active ? cost(row.amount, row.partial) : 'New chat'} of ${today} today · ${metric(row.contextTokens)} of ${metric(row.contextWindow)} tokens · ${warning}">
  <span class="price-stack"><b>${active ? cost(row.amount, row.partial) : 'New chat'}</b><small>of ${today} today</small></span>
  <span class="meter" aria-label="${row.contextWindow ? 'Context used' : 'Token band · context limit unknown'}"><i style="height:${100 * Math.max(0, Math.min(1, ratio))}%;background:var(--${row.tokenTone === 'mint' ? 'emerald' : row.tokenTone})"></i></span>
@@ -261,14 +282,28 @@ function render() {
   shell.style.setProperty('--panel-width', s.width + 'px');
   line.style.setProperty('--compact', s.compactWidth + 'px');
   shell.classList.toggle('expanded', s.expanded);
+  shell.classList.toggle('composer', s.composer);
+  shell.classList.toggle('opens-up', s.opensUp);
+  line.style.height = s.composer ? Math.round(36 * s.zoom) - 2 + 'px' : '';
   const header = twin(current, s);
   if (header !== lastHeader) {
     line.querySelector('.twin')?.remove();
     line.insertAdjacentHTML('afterbegin', header);
     lastHeader = header;
   }
+  if (s.composer) {
+    // Wide totals or a narrow window can need a tighter fit. Keep the
+    // breakdown at its preferred zoom and shrink only the compact strip.
+    const strip = line.querySelector<HTMLElement>('.twin')!;
+    strip.style.fontSize = '';
+    const available = s.compactWidth - 2;
+    if (strip.scrollWidth > available) {
+      strip.style.fontSize = (available - 5) / strip.scrollWidth + 'em';
+    }
+  }
+  const toolbar = s.composer ? `<div class="strip-tools"><b>Cost Bubble</b>${controls()}</div>` : '';
   const body = s.expanded
-    ? (s.notice ? '<p>' + esc(s.notice) + '</p>' : '') + panel(s, row, s.breakdown)
+    ? toolbar + (s.notice ? '<p>' + esc(s.notice) + '</p>' : '') + panel(s, row, s.breakdown)
     : '';
   if (body !== lastBody) {
     pocket.innerHTML = body;

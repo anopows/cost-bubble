@@ -182,6 +182,75 @@ body {
     width: calc(var(--panel-width) - 2px);
   }
 }
+/* Codex composer. Keep the compact strip against the editor on hover. */
+.pill-shell.composer {
+  --lavender: #c6a9ff;
+  --quiet: #cec3dc;
+  --strip-bg: linear-gradient(105deg, #342e40, #29262e);
+  position: relative;
+  background: var(--strip-bg);
+  border-color: #52475f;
+  border-radius: 12px;
+  box-shadow: inset 0 1px #ffffff08;
+}
+:root[data-theme='light'] .composer {
+  --lavender: #7043aa;
+  --quiet: #584f66;
+  --strip-bg: linear-gradient(105deg, #f0e9fc, #faf8ff);
+  border-color: #cabfda;
+}
+.composer .twin-line > .tools { display: none; }
+.composer .twin-line { flex: none; }
+.composer .twin {
+  flex: 1;
+  justify-content: space-evenly;
+  padding: 0 0.65em;
+  gap: 0.65em;
+  font-family: system-ui, sans-serif;
+}
+.strip-price, .strip-tokens, .strip-cache {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 0.67em;
+  color: var(--quiet);
+}
+.strip-price b { font-size: 1.17em; color: var(--ink-bright); }
+.strip-price small { font-size: 1em; }
+.strip-tokens {
+  border-inline: 1px solid rgba(var(--fg-rgb), 0.16);
+  padding: 0 1em;
+  line-height: 1.16;
+}
+.strip-tokens b { color: var(--ink-bright); }
+.strip-tokens.high { --lavender: var(--soft-amber); }
+.strip-tokens strong { color: var(--lavender); font-weight: 600; }
+.strip-tokens i {
+  width: 1.32em;
+  height: 1.32em;
+  border-radius: 50%;
+  background: conic-gradient(var(--lavender) var(--fill), rgba(var(--fg-rgb), 0.18) 0);
+  -webkit-mask: radial-gradient(circle, transparent 46%, #000 51%);
+  mask: radial-gradient(circle, transparent 46%, #000 51%);
+}
+.strip-cache { gap: 0.38em; }
+.strip-cache.warning { color: var(--soft-amber-bright); }
+.strip-cache svg { width: 1.16em; height: 1.16em; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.strip-tools {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.45em 0;
+  border-bottom: 1px solid rgba(var(--fg-rgb), 0.12);
+}
+.composer.opens-up #natural { display: flex; flex-direction: column-reverse; }
+.composer.opens-up .pocket { flex: none; }
+@media (max-height: 68px) {
+  .composer.opens-up.expanded #natural { position: absolute; bottom: 0; }
+}
+@media (min-height: 69px) {
+  .composer.opens-up .twin-line { position: sticky; bottom: 0; background: var(--strip-bg); }
+}
 .price-stack,
 .token-stack {
   display: grid;

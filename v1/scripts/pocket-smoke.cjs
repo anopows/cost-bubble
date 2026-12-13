@@ -70,6 +70,8 @@ const assert = require('node:assert');
     const other = { ...row, id: 'b', title: 'Second Windows chat', current: false, amount: '$62.10' };
     const state = {
       expanded: false,
+      composer: false,
+      opensUp: false,
       provider: 'codex',
       order: 'Cost',
       rows: [row, other],
@@ -91,8 +93,8 @@ const assert = require('node:assert');
         window.reported = 0;
         const existing = document.querySelector('.twin');
         window.priorHeader = existing;
-        window.priorX = existing?.querySelector('.price-stack').getBoundingClientRect().x;
-        window.tokenX = existing?.querySelector('.token-stack').getBoundingClientRect().x;
+        window.priorX = existing?.querySelector('.price-stack, .strip-price').getBoundingClientRect().x;
+        window.tokenX = existing?.querySelector('.token-stack, .strip-tokens').getBoundingClientRect().x;
         window.handlers['pill-state']({ payload });
         await document.fonts.ready;
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -235,6 +237,46 @@ const assert = require('node:assert');
     await emit(336, 300);
     await check('unknown');
     assert((await p.locator('body').innerText()).includes('Pricing unavailable'));
+    state.composer = true;
+    state.opensUp = true;
+    state.provider = 'codex';
+    state.headerTotal = '$15.80';
+    row.amount = '$1.17';
+    for (const z of [1, 0.8, 1.4]) {
+      state.zoom = z;
+      state.appearance.theme = z === 0.8 ? 'light' : 'dark';
+      for (const limit of [258400, null]) {
+        row.contextTokens = 55000;
+        row.contextWindow = limit;
+        row.cacheIdle = limit !== null;
+        row.cacheWarnPercent = null;
+        state.expanded = false;
+        const width = Math.round(420 * z);
+        const height = Math.round(36 * z);
+        await emit(width, height);
+        await check(['composer', z, limit]);
+        const text = await p.locator('.strip-tokens').innerText();
+        assert(text.includes('55k') && (limit ? text.includes('258k') && text.includes('21%') : !text.includes('%')));
+        if (row.cacheIdle) assert((await p.locator('.strip-cache').innerText()).includes('Cache idle'));
+        state.expanded = true;
+        await emit(width, 300);
+        await check(['composer expanded', z, limit]);
+        const strip = await p.locator('.twin-line').boundingBox();
+        assert(Math.abs(strip.y + strip.height - p.viewportSize().height + 1) < 1);
+        assert(await p.locator('.strip-tools [data-cmd="close_list"]').isVisible());
+      }
+    }
+    state.expanded = false;
+    state.zoom = 1;
+    row.amount = '$1001.24';
+    state.headerTotal = '$1234.56';
+    row.contextTokens = 258400;
+    row.contextWindow = 258400;
+    row.partial = state.partial = true;
+    row.cacheWarnPercent = 12;
+    await emit(420, 36);
+    await check('wide composer');
+    assert((await p.locator('.strip-tokens').innerText()).includes('100%'));
     assert.deepEqual(errors, []);
     console.log('PASS Twin stacks, Pocket, navigation, fallback and pricing states');
   } finally {

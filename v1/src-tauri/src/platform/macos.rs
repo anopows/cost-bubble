@@ -363,6 +363,54 @@ fn ax_app(pid: i32) -> Option<CfOwned> {
     Some(CfOwned(raw))
 }
 
+// Follow the enclosing input card, not the text inside it. Split panes can
+// put the editor well left of the window center. Prune the sidebar, message
+// history and embedded browser trees before looking for a native text area.
+fn codex_composer(web: &CfOwned, frame: Rect, sidebar: f64) -> Option<CfOwned> {
+    let mut stack = vec![(web.clone(), None)];
+    for _ in 0..120 {
+        let (node, parent) = stack.pop()?;
+        let Some(r) = ax_bounds(&node) else { continue };
+        if r.width < 180.0 || r.max_x() <= sidebar + 120.0
+            || r.max_y() < frame.max_y() - 220.0 || r.y >= frame.max_y()
+        {
+            continue;
+        }
+        let role = ax_string(&node, "AXRole").unwrap_or_default();
+        if role == "AXTextArea" {
+            if let Some((card, bounds)) = parent {
+                if is_composer(frame, sidebar, bounds, r) {
+                    return Some(card);
+                }
+            }
+            continue;
+        }
+        if node != *web && !matches!(role.as_str(), "AXGroup" | "AXSplitGroup" | "AXScrollArea") {
+            continue;
+        }
+        let parent = if r.height >= 60.0 && r.max_y() >= frame.max_y() - 100.0
+            && r.height <= frame.height * 0.75 && r.x >= sidebar - 2.0
+        {
+            Some((node.clone(), r))
+        } else {
+            parent
+        };
+        // The input follows the conversation in document order.
+        for child in ax_children(&node).into_iter().rev().take(32).rev() {
+            stack.push((child, parent.clone()));
+        }
+    }
+    None
+}
+
+fn is_composer(frame: Rect, sidebar: f64, card: Rect, field: Rect) -> bool {
+    card.x >= sidebar - 2.0 && card.max_x() <= frame.max_x() + 2.0
+        && card.max_y() <= frame.max_y() + 2.0 && card.max_y() >= frame.max_y() - 100.0
+        && field.x >= card.x && field.max_x() <= card.max_x() + 2.0
+        && card.width - field.width <= 100.0 && field.y >= card.y
+        && card.max_y() - field.max_y() >= 20.0
+}
+
 // Ask the provider's own AX tree, so our floating window cannot hide the
 // underlying controls. Only inspect geometry, never the text of the title.
 fn codex_header_gap(app: &CfOwned, frame: Rect, sidebar: f64) -> Option<Rect> {
@@ -704,6 +752,7 @@ pub struct MacPlatform {
     last_web: Option<CfOwned>,
     last_sidebar: Option<CfOwned>,
     header_gap: Option<Rect>,
+    composer: Option<CfOwned>,
     header_key: Option<(f64, String)>,
     last_frame: Rect,
     last_scan: Instant,
@@ -724,6 +773,7 @@ impl MacPlatform {
             last_web: None,
             last_sidebar: None,
             header_gap: None,
+            composer: None,
             header_key: None,
             last_frame: Rect {
                 x: 0.0,
@@ -972,13 +1022,24 @@ impl DesktopPlatform for MacPlatform {
         if provider == Provider::Codex {
             let key = (sidebar_edge, raw_url);
             if self.header_key.as_ref() != Some(&key) {
-                self.header_gap = codex_header_gap(&ax, frame, sidebar_edge);
+                self.composer = codex_composer(web, frame, sidebar_edge);
+                self.header_gap = if self.composer.is_none() {
+                    codex_header_gap(&ax, frame, sidebar_edge)
+                } else {
+                    None
+                };
                 self.header_key = Some(key);
             }
         }
 
         Some(Surface {
             codex_header_gap: self.header_gap,
+            codex_composer: if provider == Provider::Codex {
+                self.composer.as_ref().and_then(ax_bounds).filter(|r| {
+                    !r.is_empty() && r.max_y() >= frame.max_y() - 100.0
+                        && r.max_y() <= frame.max_y() + 2.0 && r.x >= sidebar_edge - 2.0
+                })
+            } else { None },
             provider,
             app_id: bundle_id,
             frame,
@@ -1300,6 +1361,17 @@ impl DesktopPlatform for MacPlatform {
 #[cfg(test)]
 mod header_tests {
     use super::*;
+
+    #[test]
+    fn distinguishes_editor_from_sidebar_and_message_text() {
+        let frame = Rect { x: -2550., y: 30., width: 2550., height: 1410. };
+        let card = Rect { x: -2098., y: 1314., width: 810., height: 109. };
+        let field = Rect { x: -2085., y: 1330., width: 784., height: 45. };
+        assert!(is_composer(frame, -2212., card, field));
+        assert!(!is_composer(frame, -1900., card, field));
+        assert!(!is_composer(frame, -2212., card, card));
+        assert!(!is_composer(frame, -2212., Rect { y: 1100., ..card }, field));
+    }
 
     #[test]
     fn detect_title_gap_without_counting_the_toolbar_as_a_button() {
