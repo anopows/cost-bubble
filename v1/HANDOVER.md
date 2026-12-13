@@ -1,5 +1,11 @@
 # Cost Bubble 2.0.0
 
+## README review on main, 13 December 2026
+
+The [root README](../README.md) is a local draft for owner review. GitHub still serves 2.0.0 with the two-line layout. Revisit the preview note when the new macOS strip ships. The release installers and npm package are unchanged. The npm file list still names the older 2.0 screenshots. Check it before the next package is published.
+
+The seven static images in `docs/readme/` use sample data. The annotated Codex window is staged against the measured Mac controls. The strip and expanded views use the compiled UI at `b710930` with the offline WebKit bridge from `scripts/pocket-smoke.cjs`, dark appearance, upward expansion and four zoom steps. The WebP files decode identically to the 3× PNG captures. The standalone review passed at 1050 and 390 pixels, with all images, local links and release filenames checked. Review the first image and example narrative before publishing.
+
 ## Local macOS test on main, 13 December 2026
 
 The local Apple silicon build in `~/Applications/Cost Bubble.app` is signed with Developer ID. The public release is unchanged. On macOS, Cost Bubble follows the Codex, Claude Code and Antigravity chat bars. The active strip sits 10 points above the editor and 8 points inside its right edge. It shows chat and daily spend, context and cache status. The breakdown opens upward near the bottom of the screen. Claude Code includes attached notices in the editor bounds. On new chats the compact daily total clears those notices in Claude and aligns with the picker in Antigravity and Codex. Windows and Linux placement is unchanged.
