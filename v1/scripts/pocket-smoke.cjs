@@ -358,8 +358,12 @@ const assert = require('node:assert');
       state.headerTotal = state.partial ? '$1234.56' : '$27.67';
       const width = Math.round((state.partial ? 144 : 112) * zoom);
       state.stripOffset = 0;
-      await emit(width, Math.round(26 * zoom));
-      await check(['new chat', zoom]);
+      for (const [provider, label] of [['claude', 'Claude Code'], ['antigravity', 'Antigravity'], ['codex', 'Codex']]) {
+        state.provider = provider;
+        await emit(width, Math.round(26 * zoom));
+        await check(['new chat', provider, zoom]);
+        assert((await p.locator('.twin').getAttribute('aria-label')).startsWith(label + ' ·'));
+      }
       const text = await p.locator('.twin').innerText();
       assert(text.includes(state.headerTotal) && text.includes('today'));
       assert(!/New chat|Cache|—|%/.test(text));

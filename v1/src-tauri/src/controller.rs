@@ -152,7 +152,7 @@ fn twin_width(warning: bool, total: Option<&DailyTotal>) -> f64 {
 
 fn uses_composer(s: &Surface) -> bool {
     #[cfg(target_os = "macos")]
-    { s.provider == Provider::Codex && s.codex_composer.is_some() }
+    { s.composer.is_some() }
     #[cfg(not(target_os = "macos"))]
     { let _ = s; false }
 }
@@ -161,7 +161,7 @@ fn uses_composer(s: &Surface) -> bool {
 // Shrink only the strip. Its detail panel needs room for labels and amounts.
 fn composer_strip(s: &Surface, panel: f64, zoom: f64) -> (f64, bool) {
     #[cfg(target_os = "macos")]
-    if let Some(card) = s.codex_composer {
+    if let Some(card) = s.composer {
         let left = card.x.max(s.frame.x).max(s.screen_visible.x) + 8.0;
         let right = card.max_x().min(s.frame.max_x()).min(s.screen_visible.max_x()) - 8.0;
         let available = (right.floor() - left.ceil()).max(1.0);
@@ -181,16 +181,17 @@ fn draft_width(total: Option<&DailyTotal>, zoom: f64) -> f64 {
     ((112.0 + 8.0 * extra as f64) * zoom).round()
 }
 
-// Empty Codex chats have a project picker above the editor. Align the
-// daily total with the picker or clear the whole row on narrow layouts.
+// Align the new-chat total with the Codex or Antigravity picker.
+// Clear the entire row when the available space is too narrow.
 #[cfg(target_os = "macos")]
 fn draft_origin(s: &Surface, compact: f64, height: f64, zoom: f64) -> Option<(f64, f64)> {
-    let card = s.codex_composer?;
+    let card = s.composer?;
     let right = card.max_x().min(s.screen_visible.max_x()) - 25.0;
     let x = (right - compact).max(s.frame.x.max(s.screen_visible.x) + 6.0);
     let fits = x >= card.x + 340.0 && height <= 32.0;
     let y = if fits {
-        card.y - 20.0 - height / 2.0
+        let center = if s.provider == Provider::Antigravity { 21.0 } else { 20.0 };
+        card.y - center - height / 2.0
     } else {
         card.y - 48.0 * zoom.max(1.0) - height
     };
@@ -206,7 +207,7 @@ fn target_x(s: &Surface, width: f64) -> f64 {
 
 fn position_anchor_x(s: &Surface, width: f64) -> f64 {
     #[cfg(target_os = "macos")]
-    if s.provider == Provider::Codex {
+    if s.provider == Provider::Codex || uses_composer(s) {
         return s.frame.x;
     }
     target_x(s, width)
@@ -221,25 +222,28 @@ fn target_y(s: &Surface, header_h: f64) -> f64 {
 // Use the compact width to choose a slot. Expanding on hover must not
 // move the bubble down or pull it away from the pointer.
 #[cfg(target_os = "macos")]
-fn codex_origin(
+fn automatic_origin(
     s: &Surface,
     offset: Option<&DragOffset>,
     compact: f64,
     height: f64,
     panel: f64,
 ) -> Option<(f64, f64)> {
-    if s.provider != Provider::Codex || offset.is_some_and(|d| d.x.abs() > 2.0 || d.y.abs() > 2.0) {
+    if offset.is_some_and(|d| d.x.abs() > 2.0 || d.y.abs() > 2.0) {
         return None;
     }
     let left = s.frame.x.max(s.screen_visible.x) + 6.0;
     let right = s.frame.max_x().min(s.screen_visible.max_x()) - 6.0;
     let top = s.frame.y.max(s.screen_visible.y);
-    if let Some(card) = s.codex_composer {
+    if let Some(card) = s.composer {
         let x = (card.max_x().min(right + 6.0) - 8.0 - compact).max(left);
         let y = card.y - height - 10.0;
         if y >= top {
             return Some((x.round(), y.round()));
         }
+    }
+    if s.provider != Provider::Codex {
+        return None;
     }
     let gap = s.codex_header_gap.unwrap_or_else(|| {
         // Some versions expose only the web area. Leave space on both
@@ -303,7 +307,7 @@ pub enum WorkerResult {
 // to the window so moving a window between screens does not change the offset.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct CodexLayout {
+struct WindowLayout {
     width: f64,
     height: f64,
     sidebar: f64,
@@ -311,13 +315,13 @@ struct CodexLayout {
 }
 
 #[cfg(target_os = "macos")]
-impl From<&Surface> for CodexLayout {
+impl From<&Surface> for WindowLayout {
     fn from(s: &Surface) -> Self {
         Self {
             width: s.frame.width,
             height: s.frame.height,
             sidebar: s.sidebar_edge - s.frame.x,
-            composer: s.codex_composer.map(|r| Rect {
+            composer: s.composer.map(|r| Rect {
                 x: r.x - s.frame.x,
                 y: r.y - s.frame.y,
                 ..r
@@ -328,40 +332,40 @@ impl From<&Surface> for CodexLayout {
 
 #[cfg(target_os = "macos")]
 #[derive(Default)]
-struct CodexPlacement {
-    temporary: Option<(CodexLayout, DragOffset)>,
+struct Placement {
+    temporary: HashMap<Provider, (WindowLayout, DragOffset)>,
 }
 
 #[cfg(target_os = "macos")]
-impl CodexPlacement {
-    fn update(&mut self, surface: &Surface) {
-        if surface.provider == Provider::Codex
-            && self.temporary.is_some_and(|(layout, _)| layout != surface.into())
-        {
-            self.temporary = None;
+impl Placement {
+    fn update(&mut self, s: &Surface) {
+        if self.temporary.get(&s.provider).is_some_and(|(layout, _)| *layout != s.into()) {
+            self.temporary.remove(&s.provider);
         }
     }
 
     fn offset(&self, prefs: &Prefs, s: &Surface) -> Option<DragOffset> {
-        if s.provider == Provider::Codex && !prefs.remember_codex_position {
-            return self.temporary.map(|(_, offset)| offset);
+        if prefs.remembers_position(s.provider) {
+            prefs.drag_offsets.get(&s.app_id).copied()
+        } else {
+            self.temporary.get(&s.provider).map(|(_, offset)| *offset)
         }
-        prefs.drag_offsets.get(&s.app_id).copied()
     }
 
     fn store(&mut self, prefs: &mut Prefs, s: &Surface, offset: DragOffset) {
-        if s.provider == Provider::Codex && !prefs.remember_codex_position {
-            self.temporary = Some((s.into(), offset));
-        } else {
+        if prefs.remembers_position(s.provider) {
             prefs.drag_offsets.insert(s.app_id.clone(), offset);
+        } else {
+            self.temporary.insert(s.provider, (s.into(), offset));
         }
     }
 
     fn toggle(&mut self, prefs: &mut Prefs, s: &Surface) {
-        prefs.remember_codex_position = !prefs.remember_codex_position;
+        let remember = !prefs.remembers_position(s.provider);
+        prefs.set_remember_position(s.provider, remember);
         prefs.drag_offsets.remove(&s.app_id);
-        if let Some((_, offset)) = self.temporary.take() {
-            if prefs.remember_codex_position {
+        if let Some((_, offset)) = self.temporary.remove(&s.provider) {
+            if remember {
                 prefs.drag_offsets.insert(s.app_id.clone(), offset);
             }
         }
@@ -389,7 +393,7 @@ pub struct HudController {
     active_app_id: Option<String>,
     last_surface: Option<Surface>,
     #[cfg(target_os = "macos")]
-    placement: CodexPlacement,
+    placement: Placement,
     #[cfg(target_os = "macos")]
     last_poll: Instant,
     #[cfg(target_os = "macos")]
@@ -492,7 +496,7 @@ impl HudController {
             active_app_id: None,
             last_surface: None,
             #[cfg(target_os = "macos")]
-            placement: CodexPlacement::default(),
+            placement: Placement::default(),
             #[cfg(target_os = "macos")]
             last_poll: past,
             #[cfg(target_os = "macos")]
@@ -1189,7 +1193,7 @@ impl HudController {
             .max(surface.frame.x)
             .min((surface.frame.max_x() - width).max(surface.frame.x));
         #[cfg(target_os = "macos")]
-        let header_h = if surface.provider == Provider::Codex { 0.0 } else { header_h };
+        let header_h = if surface.provider == Provider::Codex || uses_composer(surface) { 0.0 } else { header_h };
         let min_y = surface.frame.y.max(surface.screen_visible.y + header_h);
         let max_y = (surface.frame.max_y() - height)
             .min(surface.screen_visible.max_y() - height - strip_h);
@@ -1243,7 +1247,7 @@ impl HudController {
         {
             let tracking = self.panel_visible && self.last_surface.as_ref().is_some_and(uses_composer);
             if tracking && self.last_poll.elapsed() < Duration::from_millis(120) {
-                let card = self.last_surface.as_ref().and_then(|s| s.codex_composer);
+                let card = self.last_surface.as_ref().and_then(|s| s.composer);
                 if card == self.platform.composer_bounds() {
                     return true;
                 }
@@ -1283,12 +1287,11 @@ impl HudController {
         }
 
         let Some(surface) = self.platform.frontmost_surface() else {
-            // Codex can briefly detach its web area during a pane transition.
+            // The app can briefly detach its web area during a pane transition.
             // Never bridge across an application switch or a closed window.
             #[cfg(target_os = "macos")]
-            if self.active_provider == Some(Provider::Codex)
-                && self.last_valid_surface.elapsed() < Duration::from_millis(350)
-                && self.platform.codex_still_front()
+            if self.last_valid_surface.elapsed() < Duration::from_millis(350)
+                && self.active_app_id.as_deref().is_some_and(|id| self.platform.window_still_front(id))
             {
                 return;
             }
@@ -1687,10 +1690,10 @@ impl HudController {
         if !self.dragging && !self.resizing_left {
             if let Some(surface) = self.last_surface.as_ref() {
                 let offset = self.offset_for(surface);
-                let origin = if draft && offset.is_none() {
+                let origin = if draft && surface.provider != Provider::Claude && offset.is_none() {
                     draft_origin(surface, compact_width, self.pill_frame.height, z)
                 } else {
-                    codex_origin(surface, offset.as_ref(), compact_width,
+                    automatic_origin(surface, offset.as_ref(), compact_width,
                         self.pill_frame.height, self.pill_frame.width)
                 };
                 if let Some((x, y)) = origin {
@@ -1717,7 +1720,7 @@ impl HudController {
         let (left, right) = (visible.x, visible.max_x());
         #[cfg(target_os = "macos")]
         let (left, right) = self.last_surface.as_ref()
-            .filter(|s| s.provider == Provider::Codex)
+            .filter(|s| s.provider == Provider::Codex || uses_composer(s))
             .map_or((left, right), |s| {
                 let bound = right.min(s.frame.max_x());
                 (s.frame.x.min(bound - width).max(left), bound)
@@ -2141,7 +2144,7 @@ impl HudController {
             self.prefs.fit_titles,
             self.prefs.theme,
             #[cfg(target_os = "macos")]
-            (self.active_provider == Some(Provider::Codex)).then_some(self.prefs.remember_codex_position),
+            self.active_provider.map(|provider| (provider, self.prefs.remembers_position(provider))),
         );
     }
 
@@ -2170,8 +2173,8 @@ impl HudController {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn toggle_remember_codex(&mut self, app: &AppHandle) {
-        let Some(surface) = self.last_surface.as_ref().filter(|s| s.provider == Provider::Codex) else {
+    pub fn toggle_remember_position(&mut self, app: &AppHandle) {
+        let Some(surface) = self.last_surface.as_ref() else {
             return;
         };
         self.placement.toggle(&mut self.prefs, surface);
@@ -2181,8 +2184,8 @@ impl HudController {
 
     pub fn reset_position(&mut self, app: &AppHandle) {
         #[cfg(target_os = "macos")]
-        if self.active_provider == Some(Provider::Codex) {
-            self.placement.temporary = None;
+        if let Some(provider) = self.active_provider {
+            self.placement.temporary.remove(&provider);
         }
         self.prefs.pill_width = 336.0;
         if let Some(ref id) = self.active_app_id {
@@ -2391,7 +2394,7 @@ mod placement_tests {
             provider: Provider::Codex,
             app_id: "com.openai.codex".into(),
             route: None,
-            codex_composer: None,
+            composer: None,
             codex_header_gap: Some(Rect {
                 x: 457.0,
                 y: 33.0,
@@ -2405,17 +2408,17 @@ mod placement_tests {
     fn compact_strip_fits_visible_composer_and_restores_at_threshold() {
         let mut s = codex();
         let card = Rect { x: 187., y: 730., width: 288., height: 98. };
-        s.codex_composer = Some(card);
+        s.composer = Some(card);
         let (width, mini) = composer_strip(&s, 420., 1.);
         assert!(mini);
         assert_eq!(width, 260.);
-        assert_eq!(codex_origin(&s, None, width, 30., 420.), Some((207., 690.)));
+        assert_eq!(automatic_origin(&s, None, width, 30., 420.), Some((207., 690.)));
         for (w, zoom, expected, mini) in [
             (220., 1., 204., true), (435., 1., 260., true),
             (436., 1., 420., false), (500., 1.4, 364., true),
             (680., 1.4, 588., false),
         ] {
-            s.codex_composer = Some(Rect { width: w, ..card });
+            s.composer = Some(Rect { width: w, ..card });
             assert_eq!(composer_strip(&s, 420. * zoom, zoom), (expected, mini));
         }
         s.screen_visible.width = 424.;
@@ -2426,22 +2429,49 @@ mod placement_tests {
     fn draft_total_aligns_with_picker_and_clears_it_when_narrow() {
         let mut s = codex();
         let card = Rect { x: 160., y: 730., width: 736., height: 98. };
-        s.codex_composer = Some(card);
+        s.composer = Some(card);
         assert_eq!(draft_origin(&s, 112., 26., 1.), Some((759., 697.)));
-        s.codex_composer = Some(Rect { width: 428., ..card });
+        s.composer = Some(Rect { width: 428., ..card });
         let (_, y) = draft_origin(&s, 112., 26., 1.).unwrap();
         assert!(y + 26. <= card.y - 48.);
-        s.codex_composer = Some(card);
+        s.composer = Some(card);
         let (_, y) = draft_origin(&s, 157., 36., 1.4).unwrap();
         assert!(y + 36. <= card.y - 48.);
     }
 
     #[test]
+    fn other_providers_follow_the_editor_and_keep_customizations_separate() {
+        let mut s = codex();
+        s.composer = Some(Rect { x: 312., y: 740., width: 600., height: 96. });
+        let mut prefs = Prefs::default();
+        let mut placement = Placement::default();
+        let moved = DragOffset { x: 0., y: 54. };
+        for provider in [Provider::Claude, Provider::Antigravity] {
+            s.provider = provider;
+            s.app_id = provider.as_str().into();
+            prefs.drag_offsets.insert(s.app_id.clone(), moved);
+            assert!(uses_composer(&s));
+            assert_eq!(placement.offset(&prefs, &s), None);
+            assert_eq!(automatic_origin(&s, None, 420., 36., 420.), Some((484., 694.)));
+            assert_eq!(automatic_origin(&s, Some(&moved), 420., 36., 420.), None);
+            placement.store(&mut prefs, &s, moved);
+            assert_eq!(placement.offset(&prefs, &s), Some(moved));
+            placement.toggle(&mut prefs, &s);
+            assert_eq!(placement.offset(&prefs, &s), Some(moved));
+        }
+        assert!(!prefs.remembers_position(Provider::Codex));
+        placement.toggle(&mut prefs, &s);
+        assert!(prefs.remembers_position(Provider::Claude));
+        assert_eq!(placement.offset(&prefs, &s), None);
+        assert_eq!(draft_origin(&s, 112., 26., 1.), Some((775., 706.)));
+    }
+
+    #[test]
     fn temporary_drag_resets_on_layout_changes_only() {
         let mut s = codex();
-        s.codex_composer = Some(Rect { x: 350., y: 740., width: 600., height: 96. });
+        s.composer = Some(Rect { x: 350., y: 740., width: 600., height: 96. });
         let mut prefs = Prefs::default();
-        let mut placement = CodexPlacement::default();
+        let mut placement = Placement::default();
         let offset = DragOffset { x: 380., y: 420. };
         for change in 0..5 {
             placement.store(&mut prefs, &s, offset);
@@ -2453,8 +2483,8 @@ mod placement_tests {
                 0 => next.frame.width -= 100.,
                 1 => next.frame.height -= 20.,
                 2 => next.sidebar_edge -= 100.,
-                3 => next.codex_composer.as_mut().unwrap().x -= 50.,
-                _ => next.codex_composer.as_mut().unwrap().width -= 50.,
+                3 => next.composer.as_mut().unwrap().x -= 50.,
+                _ => next.composer.as_mut().unwrap().width -= 50.,
             }
             placement.update(&next);
             assert_eq!(placement.offset(&prefs, &next), None);
@@ -2467,13 +2497,13 @@ mod placement_tests {
     fn opting_in_preserves_the_window_relative_position() {
         let mut s = codex();
         let mut prefs = Prefs::default();
-        let mut placement = CodexPlacement::default();
+        let mut placement = Placement::default();
         let offset = DragOffset { x: 424., y: 345. };
         placement.store(&mut prefs, &s, offset);
         placement.toggle(&mut prefs, &s);
         let saved = serde_json::to_string(&prefs).unwrap();
         let mut prefs: Prefs = serde_json::from_str(&saved).unwrap();
-        let mut placement = CodexPlacement::default();
+        let mut placement = Placement::default();
         s.sidebar_edge += 50.;
         s.frame.width -= 100.;
         placement.update(&s);
@@ -2494,11 +2524,11 @@ mod placement_tests {
         for growth in [0., 100.] {
             card.y -= growth;
             card.height += growth;
-            s.codex_composer = Some(card);
+            s.composer = Some(card);
             assert!(uses_composer(&s));
-            assert_eq!(codex_origin(&s, None, 420., 36., 420.), Some((-1716., 1268. - growth)));
+            assert_eq!(automatic_origin(&s, None, 420., 36., 420.), Some((-1716., 1268. - growth)));
             let moved = DragOffset { x: 100., y: 50. };
-            assert_eq!(codex_origin(&s, Some(&moved), 420., 36., 420.), None);
+            assert_eq!(automatic_origin(&s, Some(&moved), 420., 36., 420.), None);
         }
     }
 
@@ -2507,7 +2537,7 @@ mod placement_tests {
         let s = codex();
         let offset = DragOffset { x: -1.0, y: 0.0 };
         for width in [172.0, 260.0] {
-            let pos = codex_origin(&s, Some(&offset), width, 39.0, 336.0);
+            let pos = automatic_origin(&s, Some(&offset), width, 39.0, 336.0);
             assert_eq!(pos, Some((457.0, 38.0)));
         }
     }
@@ -2517,15 +2547,15 @@ mod placement_tests {
         let mut s = codex();
         s.codex_header_gap.as_mut().unwrap().width = 180.0;
         assert_eq!(
-            codex_origin(&s, None, 172.0, 39.0, 336.0),
+            automatic_origin(&s, None, 172.0, 39.0, 336.0),
             Some((457.0, 38.0))
         );
         for (w, h) in [(260.0, 39.0), (172.0, 49.0)] {
-            assert_eq!(codex_origin(&s, None, w, h, 336.0), Some((321.0, 85.0)));
+            assert_eq!(automatic_origin(&s, None, w, h, 336.0), Some((321.0, 85.0)));
         }
         s.codex_header_gap = None;
         assert_eq!(
-            codex_origin(&s, None, 172.0, 39.0, 336.0),
+            automatic_origin(&s, None, 172.0, 39.0, 336.0),
             Some((547.0, 38.0))
         );
     }
@@ -2534,10 +2564,10 @@ mod placement_tests {
     fn codex_respects_manual_drag_and_other_providers() {
         let mut s = codex();
         let moved = DragOffset { x: 20.0, y: 35.0 };
-        assert_eq!(codex_origin(&s, Some(&moved), 164.0, 39.0, 336.0), None);
+        assert_eq!(automatic_origin(&s, Some(&moved), 164.0, 39.0, 336.0), None);
         for provider in [Provider::Claude, Provider::Antigravity] {
             s.provider = provider;
-            assert_eq!(codex_origin(&s, None, 164.0, 39.0, 336.0), None);
+            assert_eq!(automatic_origin(&s, None, 164.0, 39.0, 336.0), None);
         }
     }
 }

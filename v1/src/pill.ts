@@ -74,7 +74,7 @@ function twin(row: DisplayRow, s: PillState) {
   const spend = active ? 'price' : 'today';
   const today = cost(s.headerTotal, s.partial);
   if (s.composer && !active) {
-    return `<button class="twin" data-row-id="__idle__" data-part="today" aria-label="Codex · ${today} today · View chats">
+    return `<button class="twin" data-row-id="__idle__" data-part="today" aria-label="${labels[s.provider]} · ${today} today · View chats">
       <span class="strip-price"><b>${today}</b><small>today</small></span>
     </button>`;
   }

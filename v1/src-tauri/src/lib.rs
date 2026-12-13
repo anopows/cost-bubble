@@ -30,7 +30,7 @@ pub enum HudAction {
     ZoomStep(i32),
     ZoomReset,
     #[cfg(target_os = "macos")]
-    ToggleRememberCodex,
+    ToggleRememberPosition,
     ResetPosition,
     ToggleHudVisible,
     OpenOptionsMenu,
@@ -71,7 +71,7 @@ pub fn dispatch_action(app: &AppHandle, action: HudAction) {
             HudAction::ZoomStep(delta) => ctrl.change_zoom(&handle, delta),
             HudAction::ZoomReset => ctrl.zoom_reset(&handle),
             #[cfg(target_os = "macos")]
-            HudAction::ToggleRememberCodex => ctrl.toggle_remember_codex(&handle),
+            HudAction::ToggleRememberPosition => ctrl.toggle_remember_position(&handle),
             HudAction::ResetPosition => ctrl.reset_position(&handle),
             HudAction::ToggleHudVisible => ctrl.toggle_hud_visible(&handle),
             HudAction::OpenOptionsMenu => ctrl.open_options_menu(&handle),
@@ -173,7 +173,7 @@ pub fn run() {
             let shared = Arc::new(Mutex::new(ctrl));
             app.manage(SharedController(Arc::clone(&shared)));
 
-            // Keep full reads at 120 ms. While tracking a Codex composer,
+            // Keep full reads at 120 ms. While tracking a composer,
             // sample its cached AX frame in between, with no queued backlog.
             let handle = app.handle().clone();
             let tick_pending = Arc::new(AtomicBool::new(false));

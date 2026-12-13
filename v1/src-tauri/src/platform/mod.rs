@@ -79,7 +79,7 @@ pub struct Surface {
     #[cfg(target_os = "macos")]
     pub codex_header_gap: Option<Rect>,
     #[cfg(target_os = "macos")]
-    pub codex_composer: Option<Rect>,
+    pub composer: Option<Rect>,
     pub route: Option<String>,
     pub screen_visible: Rect,
 }
@@ -113,7 +113,7 @@ pub trait DesktopPlatform: Send {
     #[cfg(target_os = "macos")]
     fn composer_bounds(&self) -> Option<Rect>;
     #[cfg(target_os = "macos")]
-    fn codex_still_front(&self) -> bool;
+    fn window_still_front(&self, app_id: &str) -> bool;
     fn cursor_position(&self) -> Option<(f64, f64)>;
     fn open_deep_link(&self, provider: Provider, url: &str) -> Result<(), String>;
     fn take_deep_link_error(&mut self) -> Option<(Provider, String)> {

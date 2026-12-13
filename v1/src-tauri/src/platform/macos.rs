@@ -366,52 +366,75 @@ fn ax_app(pid: i32) -> Option<CfOwned> {
 // Follow the enclosing input card, not the text inside it. Split panes can
 // put the editor well left of the window center. Prune the sidebar, message
 // history and embedded browser trees before looking for a native text area.
-fn codex_composer(web: &CfOwned, frame: Rect) -> Option<CfOwned> {
+fn find_composer(web: &CfOwned, frame: Rect, provider: Provider) -> Option<CfOwned> {
     // During the sidebar animation AX can report the entire chat pane as
     // the sidebar. The editor and its card are a stronger signal.
     let sidebar = frame.x;
-    let mut stack = vec![(web.clone(), None)];
+    let mut stack = vec![web.clone()];
     for _ in 0..120 {
-        let (node, parent) = stack.pop()?;
+        let node = stack.pop()?;
         let Some(r) = ax_bounds(&node) else { continue };
-        if r.width < 180.0 || r.max_x() <= sidebar + 120.0
+        if r.width < 100.0 || r.max_x() <= sidebar + 120.0
             || r.max_y() < frame.max_y() - 220.0 || r.y >= frame.max_y()
         {
             continue;
         }
         let role = ax_string(&node, "AXRole").unwrap_or_default();
         if role == "AXTextArea" {
-            if let Some((card, bounds)) = parent {
-                if is_composer(frame, sidebar, bounds, r) {
+            // A multiline editor can itself be taller than the input card
+            // minimum. Check enclosing groups until the controls also fit.
+            let mut ancestor = node;
+            for _ in 0..10 {
+                let Some(card) = ax_attr(&ancestor, "AXParent") else { break };
+                let Some(bounds) = ax_bounds(&card) else { break };
+                if bounds.height > frame.height * 0.75 {
+                    break;
+                }
+                if is_composer(provider, frame, sidebar, bounds, r) {
                     return Some(card);
                 }
+                ancestor = card;
             }
             continue;
         }
         if node != *web && !matches!(role.as_str(), "AXGroup" | "AXSplitGroup" | "AXScrollArea") {
             continue;
         }
-        let parent = if r.height >= 60.0 && r.max_y() >= frame.max_y() - 100.0
-            && r.height <= frame.height * 0.75 && r.x >= sidebar - 2.0
-        {
-            Some((node.clone(), r))
-        } else {
-            parent
-        };
         // The input follows the conversation in document order.
         for child in ax_children(&node).into_iter().rev().take(32).rev() {
-            stack.push((child, parent.clone()));
+            stack.push(child);
         }
     }
     None
 }
 
-fn is_composer(frame: Rect, sidebar: f64, card: Rect, field: Rect) -> bool {
-    card.x >= sidebar - 2.0 && card.max_x() <= frame.max_x() + 2.0
+fn is_composer(provider: Provider, frame: Rect, sidebar: f64, card: Rect, field: Rect) -> bool {
+    let padding = card.width - field.width;
+    let controls = match provider {
+        // Claude Code flanks the editor with buttons on the same row.
+        Provider::Claude => card.height >= 40.0 && (65.0..=240.0).contains(&padding)
+            && field.x >= card.x + 20.0 && card.max_x() >= field.max_x() + 20.0
+            && field.y >= card.y + 4.0 && card.max_y() >= field.max_y() + 4.0,
+        // Codex and Antigravity put their controls below the text.
+        _ => card.height >= 60.0 && field.width >= 180.0 && padding <= 100.0
+            && card.max_y() - field.max_y() >= 20.0,
+    };
+    controls && card.x >= sidebar - 2.0 && card.max_x() <= frame.max_x() + 2.0
         && card.max_y() <= frame.max_y() + 2.0 && card.max_y() >= frame.max_y() - 100.0
-        && field.x >= card.x && field.max_x() <= card.max_x() + 2.0
-        && card.width - field.width <= 100.0 && field.y >= card.y
-        && card.max_y() - field.max_y() >= 20.0
+        && field.x >= card.x && field.max_x() <= card.max_x() + 2.0 && field.y >= card.y
+}
+
+// Claude can attach a dismissible notice immediately above the editor.
+// Include only a matching sibling row, never the conversation pane.
+fn attached_to_editor(card: Rect, row: Rect) -> bool {
+    (row.x - card.x).abs() <= 3.0 && (row.width - card.width).abs() <= 4.0
+        && (24.0..=160.0).contains(&row.height) && (card.y - row.max_y()).abs() <= 10.0
+}
+
+fn claude_notice(editor: &CfOwned) -> Option<CfOwned> {
+    let card = ax_bounds(editor)?;
+    ax_children(&ax_attr(editor, "AXParent")?).into_iter().rev().take(24)
+        .find(|row| ax_bounds(row).is_some_and(|r| attached_to_editor(card, r)))
 }
 
 // Ask the provider's own AX tree, so our floating window cannot hide the
@@ -756,8 +779,9 @@ pub struct MacPlatform {
     last_sidebar: Option<CfOwned>,
     header_gap: Option<Rect>,
     composer: Option<CfOwned>,
+    editor_notice: Option<CfOwned>,
     recent_card: Option<(Rect, Instant)>,
-    header_key: Option<(f64, String)>,
+    layout_key: Option<(f64, String)>,
     last_frame: Rect,
     last_scan: Instant,
     last_pid: Option<i32>,
@@ -778,8 +802,9 @@ impl MacPlatform {
             last_sidebar: None,
             header_gap: None,
             composer: None,
+            editor_notice: None,
             recent_card: None,
-            header_key: None,
+            layout_key: None,
             last_frame: Rect {
                 x: 0.0,
                 y: 0.0,
@@ -878,12 +903,19 @@ impl DesktopPlatform for MacPlatform {
     }
 
     fn composer_bounds(&self) -> Option<Rect> {
-        self.composer.as_ref().and_then(ax_bounds).filter(|r| !r.is_empty())
+        let mut card = ax_bounds(self.composer.as_ref()?).filter(|r| !r.is_empty())?;
+        if let Some(row) = self.editor_notice.as_ref().and_then(ax_bounds)
+            .filter(|r| attached_to_editor(card, *r))
+        {
+            card.height = card.max_y() - row.y;
+            card.y = row.y;
+        }
+        Some(card)
     }
 
-    fn codex_still_front(&self) -> bool {
+    fn window_still_front(&self, app_id: &str) -> bool {
         self.frontmost_app().is_some_and(|(id, pid)| {
-            id == BUNDLE_CODEX && Some(pid) == self.last_pid
+            id == app_id && Some(pid) == self.last_pid
                 && ax_app(pid).and_then(|a| ax_attr(&a, "AXFocusedWindow")).as_ref()
                     == self.last_window.as_ref()
         })
@@ -919,6 +951,7 @@ impl DesktopPlatform for MacPlatform {
         let window_changed = self.last_window.as_ref().is_none_or(|prev| prev != &win);
         if window_changed {
             self.composer = None;
+            self.editor_notice = None;
             self.recent_card = None;
         }
         // Live resizing changes the frame every sample. Reuse valid AX
@@ -928,7 +961,7 @@ impl DesktopPlatform for MacPlatform {
             || (self.last_frame != frame && self.composer.is_none())
             || self.last_scan.elapsed() >= Duration::from_secs(1)
         {
-            self.header_key = None;
+            self.layout_key = None;
             self.last_scan = Instant::now();
             self.last_frame = frame;
             self.last_window = Some(win.clone());
@@ -1044,12 +1077,18 @@ impl DesktopPlatform for MacPlatform {
         }
 
         let mut card = None;
-        if provider == Provider::Codex {
+        if route.is_some() {
             let key = (sidebar_edge, raw_url);
-            let refresh = self.header_key.as_ref() != Some(&key);
+            let refresh = self.layout_key.as_ref() != Some(&key);
             card = self.composer_bounds();
             if card.is_none() && (refresh || self.recent_card.is_some()) {
-                self.composer = codex_composer(web, frame);
+                self.composer = find_composer(web, frame, provider);
+                self.editor_notice = None;
+            }
+            if provider == Provider::Claude && (refresh || card.is_none()) {
+                self.editor_notice = self.composer.as_ref().and_then(claude_notice);
+            }
+            if refresh || card.is_none() {
                 card = self.composer_bounds();
             }
             if let Some(bounds) = card {
@@ -1060,22 +1099,27 @@ impl DesktopPlatform for MacPlatform {
                     card = Some(last);
                 } else {
                     self.recent_card = None;
-                    self.header_key = None;
+                    self.layout_key = None;
                 }
             }
-            if refresh || self.header_key.is_none() {
-                self.header_gap = if card.is_none() {
+            if refresh || self.layout_key.is_none() {
+                self.header_gap = if provider == Provider::Codex && card.is_none() {
                     codex_header_gap(&ax, frame, sidebar_edge)
                 } else {
                     None
                 };
-                self.header_key = Some(key);
+                self.layout_key = Some(key);
             }
+        } else {
+            self.composer = None;
+            self.editor_notice = None;
+            self.recent_card = None;
+            self.layout_key = None;
         }
 
         Some(Surface {
             codex_header_gap: self.header_gap,
-            codex_composer: card,
+            composer: card,
             provider,
             app_id: bundle_id,
             frame,
@@ -1403,10 +1447,35 @@ mod header_tests {
         let frame = Rect { x: -2550., y: 30., width: 2550., height: 1410. };
         let card = Rect { x: -2098., y: 1314., width: 810., height: 109. };
         let field = Rect { x: -2085., y: 1330., width: 784., height: 45. };
-        assert!(is_composer(frame, -2212., card, field));
-        assert!(!is_composer(frame, -1900., card, field));
-        assert!(!is_composer(frame, -2212., card, card));
-        assert!(!is_composer(frame, -2212., Rect { y: 1100., ..card }, field));
+        assert!(is_composer(Provider::Codex, frame, -2212., card, field));
+        assert!(!is_composer(Provider::Codex, frame, -1900., card, field));
+        assert!(!is_composer(Provider::Codex, frame, -2212., card, card));
+        assert!(!is_composer(Provider::Codex, frame, -2212., Rect { y: 1100., ..card }, field));
+    }
+
+    #[test]
+    fn recognizes_inline_claude_controls_and_attached_notices() {
+        let frame = Rect { x: 0., y: 30., width: 2560., height: 1410. };
+        let card = Rect { x: 543., y: 1348., width: 842., height: 49. };
+        let field = Rect { x: 591., y: 1360., width: 707., height: 24. };
+        assert!(is_composer(Provider::Claude, frame, 460., card, field));
+        assert!(!is_composer(Provider::Claude, frame, 460., field, field));
+        assert!(!is_composer(Provider::Antigravity, frame, 460., card, field));
+        let row = Rect { y: 1264., height: 85., ..card };
+        assert!(attached_to_editor(card, row));
+        assert!(!attached_to_editor(card, Rect { y: 1150., ..row }));
+        assert!(!attached_to_editor(card, Rect { width: 1008., ..row }));
+    }
+
+    #[test]
+    fn antigravity_uses_the_toolbar_card_even_for_a_multiline_field() {
+        let frame = Rect { x: 0., y: 30., width: 2560., height: 1410. };
+        for growth in [0., 100.] {
+            let card = Rect { x: 969., y: 1314. - growth, width: 920., height: 97. + growth };
+            let field = Rect { x: 974., y: 1318. - growth, width: 911., height: 49. + growth };
+            assert!(is_composer(Provider::Antigravity, frame, 308., card, field));
+            assert!(!is_composer(Provider::Antigravity, frame, 308., field, field));
+        }
     }
 
     #[test]

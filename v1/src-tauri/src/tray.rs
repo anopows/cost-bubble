@@ -142,7 +142,7 @@ pub fn popup_options_menu(
     pinned: bool,
     fit_titles: bool,
     theme: Theme,
-    #[cfg(target_os = "macos")] remember_codex: Option<bool>,
+    #[cfg(target_os = "macos")] remember_position: Option<(crate::platform::Provider, bool)>,
 ) {
     let Some(window) = app.get_webview_window("pill") else {
         return;
@@ -161,9 +161,15 @@ pub fn popup_options_menu(
         let _ = menu.append(&appearance);
     }
     #[cfg(target_os = "macos")]
-    if let Some(checked) = remember_codex {
+    if let Some((provider, checked)) = remember_position {
+        use crate::platform::Provider;
+        let label = match provider {
+            Provider::Codex => "Remember custom position in Codex",
+            Provider::Claude => "Remember custom position in Claude Code",
+            Provider::Antigravity => "Remember custom position in Antigravity",
+        };
         if let Ok(item) = CheckMenuItem::with_id(
-            app, "opt_remember_codex", "Remember custom position in Codex",
+            app, "opt_remember_position", label,
             true, checked, None::<&str>,
         ) {
             let _ = menu.append(&item);
@@ -227,7 +233,7 @@ pub fn handle_tray_menu_event(app: &AppHandle, id: &str) {
         "opt_pin" => crate::dispatch_action(app, crate::HudAction::TogglePin),
         "opt_fit" => crate::dispatch_action(app, crate::HudAction::ToggleFit),
         #[cfg(target_os = "macos")]
-        "opt_remember_codex" => crate::dispatch_action(app, crate::HudAction::ToggleRememberCodex),
+        "opt_remember_position" => crate::dispatch_action(app, crate::HudAction::ToggleRememberPosition),
         "opt_reset_pos" => crate::dispatch_action(app, crate::HudAction::ResetPosition),
         "quit" => app.exit(0),
         _ => {}

@@ -65,6 +65,10 @@ pub struct Prefs {
     pub did_request_accessibility: bool,
     #[cfg(target_os = "macos")]
     pub remember_codex_position: bool,
+    #[cfg(target_os = "macos")]
+    pub remember_claude_position: bool,
+    #[cfg(target_os = "macos")]
+    pub remember_antigravity_position: bool,
     pub drag_offsets: HashMap<String, DragOffset>,
 }
 
@@ -82,7 +86,33 @@ impl Default for Prefs {
             did_request_accessibility: false,
             #[cfg(target_os = "macos")]
             remember_codex_position: false,
+            #[cfg(target_os = "macos")]
+            remember_claude_position: false,
+            #[cfg(target_os = "macos")]
+            remember_antigravity_position: false,
             drag_offsets: HashMap::new(),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+use crate::platform::Provider;
+
+#[cfg(target_os = "macos")]
+impl Prefs {
+    pub fn remembers_position(&self, provider: Provider) -> bool {
+        match provider {
+            Provider::Codex => self.remember_codex_position,
+            Provider::Claude => self.remember_claude_position,
+            Provider::Antigravity => self.remember_antigravity_position,
+        }
+    }
+
+    pub fn set_remember_position(&mut self, provider: Provider, remember: bool) {
+        match provider {
+            Provider::Codex => self.remember_codex_position = remember,
+            Provider::Claude => self.remember_claude_position = remember,
+            Provider::Antigravity => self.remember_antigravity_position = remember,
         }
     }
 }
