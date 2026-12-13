@@ -74,7 +74,18 @@ pub fn dispatch_action(app: &AppHandle, action: HudAction) {
             HudAction::ToggleRememberPosition => ctrl.toggle_remember_position(&handle),
             HudAction::ResetPosition => ctrl.reset_position(&handle),
             HudAction::ToggleHudVisible => ctrl.toggle_hud_visible(&handle),
-            HudAction::OpenOptionsMenu => ctrl.open_options_menu(&handle),
+            HudAction::OpenOptionsMenu => {
+                // AppKit runs a nested event loop while tracking the menu. Callbacks
+                // on this same thread must be able to lock the controller again.
+                let Some(options) = ctrl.begin_options_menu(&handle) else {
+                    return;
+                };
+                drop(ctrl);
+                tray::popup_options_menu(&handle, options);
+                if let Ok(mut ctrl) = state.0.lock() {
+                    ctrl.end_options_menu(&handle);
+                }
+            }
             HudAction::CloseList => ctrl.close_list(&handle),
             HudAction::Escape => ctrl.handle_escape(&handle),
             HudAction::OpenAccessibility => ctrl.platform.open_accessibility_settings(),

@@ -289,6 +289,18 @@ const assert = require('node:assert');
         const strip = await p.locator('.twin-line').boundingBox();
         assert(Math.abs(strip.y + strip.height - p.viewportSize().height + 1) < 1);
         assert(await p.locator('.strip-tools [data-cmd="close_list"]').isVisible());
+        if (z === 1 && limit) {
+          const menu = p.locator('.strip-tools [data-cmd="menu"]');
+          const opens = () => p.evaluate(() =>
+            commands.filter(([c, o]) => c === 'hud_command' && o.cmd === 'open_options').length);
+          await menu.hover();
+          await p.mouse.down();
+          assert.equal(await opens(), 0);
+          await p.mouse.up();
+          assert.equal(await opens(), 1);
+          await menu.click();
+          assert.equal(await opens(), 2);
+        }
       }
     }
     state.expanded = false;

@@ -509,6 +509,13 @@ window.addEventListener('pointermove', (e) => {
   }
 });
 
+// Finish the webview click before native menu tracking takes over mouse events.
+appEl.addEventListener('click', (e) => {
+  if ((e.target as Element | null)?.closest('[data-cmd="menu"]')) {
+    void invoke('hud_command', { cmd: 'open_options' });
+  }
+});
+
 appEl.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   const el = e.target as HTMLElement | null;
@@ -523,10 +530,7 @@ appEl.addEventListener('pointerdown', (e) => {
   const ctrlBtn = el?.closest<HTMLElement>('[data-cmd]');
   if (ctrlBtn) {
     const cmd = ctrlBtn.dataset.cmd!;
-    if (cmd === 'menu') {
-      void invoke('hud_command', { cmd: 'open_options' });
-      return;
-    }
+    if (cmd === 'menu') return;
     if (cmd === 'zoom_in') {
       void invoke('hud_command', { cmd: 'zoom_step', value: 1 });
     } else if (cmd === 'zoom_out') {

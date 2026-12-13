@@ -511,6 +511,7 @@ pub struct HudController {
     last_detail_state: Option<DetailState>,
     outside_monitor_active: bool,
     hotkeys_active: bool,
+    tracking_options: bool,
 }
 
 impl HudController {
@@ -603,6 +604,7 @@ impl HudController {
             last_detail_state: None,
             outside_monitor_active: false,
             hotkeys_active: false,
+            tracking_options: false,
         }
     }
 
@@ -972,6 +974,8 @@ impl HudController {
     }
 
     fn sync_hotkeys(&mut self, app: &AppHandle, active: bool) {
+        // Let the native menu own Escape and keyboard navigation.
+        let active = active && !self.tracking_options;
         if active == self.hotkeys_active {
             return;
         }
@@ -1314,6 +1318,10 @@ impl HudController {
     }
 
     pub fn poll(&mut self, app: &AppHandle) -> bool {
+        // Keep the anchor and provider stable when the pointer moves into a submenu.
+        if self.tracking_options {
+            return false;
+        }
         #[cfg(target_os = "macos")]
         {
             let tracking = self.panel_visible && self.last_surface.as_ref().is_some_and(uses_composer);
@@ -2203,17 +2211,26 @@ impl HudController {
         self.tick(app);
     }
 
-    pub fn open_options_menu(&self, app: &AppHandle) {
-        tray::popup_options_menu(
-            app,
-            self.prefs.show_all_chats,
-            self.prefs.session_order,
-            self.pinned,
-            self.prefs.fit_titles,
-            self.prefs.theme,
+    pub fn begin_options_menu(&mut self, app: &AppHandle) -> Option<tray::OptionsMenu> {
+        if self.tracking_options {
+            return None;
+        }
+        self.tracking_options = true;
+        self.sync_hotkeys(app, false);
+        Some(tray::OptionsMenu {
+            show_all: self.prefs.show_all_chats,
+            order: self.prefs.session_order,
+            pinned: self.pinned,
+            fit_titles: self.prefs.fit_titles,
+            theme: self.prefs.theme,
             #[cfg(target_os = "macos")]
-            self.active_provider.map(|provider| (provider, self.prefs.remembers_position(provider))),
-        );
+            remember_position: self.active_provider.map(|p| (p, self.prefs.remembers_position(p))),
+        })
+    }
+
+    pub fn end_options_menu(&mut self, app: &AppHandle) {
+        self.tracking_options = false;
+        self.update_hover(app);
     }
 
     pub fn toggle_order(&mut self, app: &AppHandle) {

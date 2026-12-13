@@ -158,15 +158,17 @@ pub fn update_tray(
     }
 }
 
-pub fn popup_options_menu(
-    app: &AppHandle,
-    show_all: bool,
-    order: SessionOrder,
-    pinned: bool,
-    fit_titles: bool,
-    theme: Theme,
-    #[cfg(target_os = "macos")] remember_position: Option<(crate::platform::Provider, bool)>,
-) {
+pub struct OptionsMenu {
+    pub show_all: bool,
+    pub order: SessionOrder,
+    pub pinned: bool,
+    pub fit_titles: bool,
+    pub theme: Theme,
+    #[cfg(target_os = "macos")]
+    pub remember_position: Option<(crate::platform::Provider, bool)>,
+}
+
+pub fn popup_options_menu(app: &AppHandle, options: OptionsMenu) {
     let Some(window) = app.get_webview_window("pill") else {
         return;
     };
@@ -177,14 +179,14 @@ pub fn popup_options_menu(
             (Theme::Light, "theme_light", "Light"),
             (Theme::Dark, "theme_dark", "Dark"),
         ] {
-            if let Ok(item) = CheckMenuItem::with_id(app, id, label, true, theme == value, None::<&str>) {
+            if let Ok(item) = CheckMenuItem::with_id(app, id, label, true, options.theme == value, None::<&str>) {
                 let _ = appearance.append(&item);
             }
         }
         let _ = menu.append(&appearance);
     }
     #[cfg(target_os = "macos")]
-    if let Some((provider, checked)) = remember_position {
+    if let Some((provider, checked)) = options.remember_position {
         use crate::platform::Provider;
         let label = match provider {
             Provider::Codex => "Remember custom position in Codex",
@@ -198,7 +200,7 @@ pub fn popup_options_menu(
             let _ = menu.append(&item);
         }
     }
-    let next_order = match order {
+    let next_order = match options.order {
         SessionOrder::Decay => "Sort by today’s cost",
         SessionOrder::Cost => "Sort by most recent",
         SessionOrder::Recent => "Sort by decay",
@@ -206,7 +208,7 @@ pub fn popup_options_menu(
     let items = [
         (
             "opt_history",
-            if show_all {
+            if options.show_all {
                 "Show today’s chats"
             } else {
                 "Show 12 recent chats"
@@ -215,7 +217,7 @@ pub fn popup_options_menu(
         ("opt_order", next_order),
         (
             "opt_pin",
-            if pinned {
+            if options.pinned {
                 "Unlock list"
             } else {
                 "Lock list open"
@@ -223,7 +225,7 @@ pub fn popup_options_menu(
         ),
         (
             "opt_fit",
-            if fit_titles {
+            if options.fit_titles {
                 "Use saved width"
             } else {
                 "Auto-fit titles"
