@@ -1323,6 +1323,13 @@ impl DesktopPlatform for MacPlatform {
                 ns_win.setStyleMask(
                     NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
                 );
+                // Tauri creates an ordinary window before we apply the panel style.
+                // Mirror the activation flag that NSPanel sets at construction so
+                // clicking a breakdown keeps the provider's Space in front.
+                // This AppKit selector is private and may not exist on every OS.
+                if ns_win.class().responds_to(objc2::sel!(_setPreventsActivation:)) {
+                    let _: () = msg_send![ns_win, _setPreventsActivation: true];
+                }
                 ns_win.setLevel(NSFloatingWindowLevel);
                 ns_win.setHidesOnDeactivate(false);
                 ns_win.setOpaque(false);
