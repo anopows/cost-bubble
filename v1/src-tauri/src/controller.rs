@@ -630,7 +630,6 @@ impl HudController {
                             self.scope = Some(ident.id);
                             self.current_title = ident.title;
                             self.refresh_list(provider);
-                            self.show_panel(app);
                             self.update_report(provider);
                         }
                         None => {
@@ -641,7 +640,6 @@ impl HudController {
                             self.idle_surface = true;
                             self.current_title.clear();
                             self.refresh_list(provider);
-                            self.show_panel(app);
                             self.update_report(provider);
                         }
                     }
@@ -986,7 +984,7 @@ impl HudController {
         });
     }
 
-    fn update_identity(&mut self, app: &AppHandle, provider: Provider, route: &str, app_id: &str) {
+    fn update_identity(&mut self, provider: Provider, route: &str, app_id: &str) {
         if matches!(provider, Provider::Antigravity | Provider::Claude) && route == "new" {
             if !self.idle_surface || self.scope.is_some() {
                 self.scope = None;
@@ -996,7 +994,6 @@ impl HudController {
                 self.next_list = Instant::now() - Duration::from_secs(60);
             }
             self.refresh_list(provider);
-            self.show_panel(app);
             return;
         }
 
@@ -1412,7 +1409,7 @@ impl HudController {
             }
         }
 
-        self.update_identity(app, provider, &route, &app_id);
+        self.update_identity(provider, &route, &app_id);
         if self.scope.is_some() || self.idle_surface {
             self.update_report(provider);
         }
@@ -1772,6 +1769,9 @@ impl HudController {
                 }
             }
         }
+        // Session refreshes must not briefly order a hidden window front
+        // before placement can reject it. Restore it on the first safe frame.
+        self.show_panel(app);
         self.panel_expanded = expanded;
 
         // Build header text
