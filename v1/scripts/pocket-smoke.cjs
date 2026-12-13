@@ -94,14 +94,14 @@ const assert = require('node:assert');
         const existing = document.querySelector('.twin');
         window.priorHeader = existing;
         window.priorX = existing?.querySelector('.price-stack, .strip-price').getBoundingClientRect().x;
-        window.tokenX = existing?.querySelector('.token-stack, .strip-tokens').getBoundingClientRect().x;
+        window.tokenX = existing?.querySelector('.token-stack, .strip-tokens')?.getBoundingClientRect().x;
         window.handlers['pill-state']({ payload });
         await document.fonts.ready;
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         return window.reported;
       }, state);
       if (state.expanded) {
-        assert(height > 90);
+        assert(height > (state.rows[0].id === "__idle__" ? 40 : 90));
         if (before) {
           const prepared = await p.screenshot();
           assert(
@@ -277,6 +277,38 @@ const assert = require('node:assert');
     await emit(420, 36);
     await check('wide composer');
     assert((await p.locator('.strip-tokens').innerText()).includes('100%'));
+    row.id = '__idle__';
+    row.current = false;
+    row.contextTokens = row.contextWindow = row.cacheWarnPercent = null;
+    state.breakdown = null;
+    for (const zoom of [1, 0.8, 1.4]) {
+      state.zoom = zoom;
+      state.expanded = false;
+      state.partial = zoom === 1.4;
+      state.headerTotal = state.partial ? '$1234.56' : '$27.67';
+      const width = Math.round((state.partial ? 144 : 112) * zoom);
+      await emit(width, Math.round(26 * zoom));
+      await check(['new chat', zoom]);
+      const text = await p.locator('.twin').innerText();
+      assert(text.includes(state.headerTotal) && text.includes('today'));
+      assert(!/New chat|Cache|—|%/.test(text));
+      state.expanded = true;
+      await emit(Math.round(336 * zoom), 140);
+      await check(['new chat expanded', zoom]);
+      const strip = await p.locator('.twin-line').boundingBox();
+      assert(Math.abs(strip.x + strip.width - p.viewportSize().width + 1) < 1);
+      assert((await p.locator('.summary').innerText()).includes('Today’s chats'));
+      await p.locator('.twin').click();
+      assert(await p.locator('.thread-entry').isVisible());
+    }
+    row.id = 'a';
+    row.current = true;
+    row.contextTokens = 55000;
+    row.contextWindow = 258400;
+    state.expanded = false;
+    state.zoom = 1;
+    await emit(420, 36);
+    assert(await p.locator('.strip-tokens').isVisible());
     assert.deepEqual(errors, []);
     console.log('PASS Twin stacks, Pocket, navigation, fallback and pricing states');
   } finally {

@@ -118,6 +118,29 @@ fn uses_composer(s: &Surface) -> bool {
     { let _ = s; false }
 }
 
+fn draft_width(total: Option<&DailyTotal>, zoom: f64) -> f64 {
+    let extra = total.map_or(0, |t| {
+        t.display().len().saturating_sub(6) + if t.partial { 2 } else { 0 }
+    });
+    ((112.0 + 8.0 * extra as f64) * zoom).round()
+}
+
+// Empty Codex chats have a project picker above the editor. Align the
+// daily total with the picker or clear the whole row on narrow layouts.
+#[cfg(target_os = "macos")]
+fn draft_origin(s: &Surface, compact: f64, height: f64, zoom: f64) -> Option<(f64, f64)> {
+    let card = s.codex_composer?;
+    let right = card.max_x().min(s.screen_visible.max_x()) - 25.0;
+    let x = (right - compact).max(s.frame.x.max(s.screen_visible.x) + 6.0);
+    let fits = x >= card.x + 340.0 && height <= 32.0;
+    let y = if fits {
+        card.y - 20.0 - height / 2.0
+    } else {
+        card.y - 48.0 * zoom.max(1.0) - height
+    };
+    Some((x.round(), y.round()))
+}
+
 fn target_x(s: &Surface, width: f64) -> f64 {
     (s.sidebar_edge + 6.0)
         .min(s.frame.max_x() - width - 6.0)
@@ -1283,7 +1306,8 @@ impl HudController {
         } else {
             0.0
         };
-        let min_width = if uses_composer(&surface) { 420.0 } else { 310.0 };
+        let draft = uses_composer(&surface) && self.idle_surface;
+        let min_width = if uses_composer(&surface) && !draft { 420.0 } else { 310.0 };
         let width = ((self.prefs.preferred_width().max(fit_min).max(min_width)) * z)
             .min(surface.frame.width - 12.0)
             .round();
@@ -1291,7 +1315,13 @@ impl HudController {
         let row_h = (27.0 * z).round();
         let header_h = (29.0 * z).round();
         let strip_h = (25.0 * z).round();
-        let height = if uses_composer(&surface) { (36.0 * z).round() } else { (row_h + 2.0 * pad_y).round() };
+        let height = if draft {
+            (26.0 * z).round()
+        } else if uses_composer(&surface) {
+            (36.0 * z).round()
+        } else {
+            (row_h + 2.0 * pad_y).round()
+        };
         let anchor_x = position_anchor_x(&surface, width);
         let anchor_y = target_y(&surface, header_h);
 
@@ -1306,7 +1336,7 @@ impl HudController {
                 &surface,
                 anchor_x + ox,
                 anchor_y + oy,
-                width,
+                if draft { draft_width(self.raw_daily_total.get(&provider), z).min(width) } else { width },
                 height,
                 header_h,
                 strip_h,
@@ -1613,12 +1643,15 @@ impl HudController {
             })
             .collect();
 
-        // The composer strip uses the same width closed and open so the
-        // pointer stays over the same control as the breakdown grows up.
+        // Keep the editor-facing edge stable on hover. An empty chat
+        // expands leftward from its compact daily total.
         let composer = self.last_surface.as_ref().is_some_and(uses_composer);
         let warning = rows[0].cache_idle || rows[0].cache_warn_percent.is_some();
         let total = self.raw_daily_total.get(&provider);
-        let compact_width = if composer {
+        let draft = composer && self.idle_surface;
+        let compact_width = if draft {
+            draft_width(total, z).min(self.pill_frame.width).min(visible.width)
+        } else if composer {
             self.pill_frame.width.min(visible.width)
         } else {
             (twin_width(warning, total) * z).round().min(self.pill_frame.width).min(visible.width)
@@ -1626,13 +1659,14 @@ impl HudController {
         #[cfg(target_os = "macos")]
         if !self.dragging && !self.resizing_left {
             if let Some(surface) = self.last_surface.as_ref() {
-                if let Some((x, y)) = codex_origin(
-                    surface,
-                    self.offset_for(surface).as_ref(),
-                    compact_width,
-                    self.pill_frame.height,
-                    self.pill_frame.width,
-                ) {
+                let offset = self.offset_for(surface);
+                let origin = if draft && offset.is_none() {
+                    draft_origin(surface, compact_width, self.pill_frame.height, z)
+                } else {
+                    codex_origin(surface, offset.as_ref(), compact_width,
+                        self.pill_frame.height, self.pill_frame.width)
+                };
+                if let Some((x, y)) = origin {
                     self.pill_frame.x = x;
                     self.pill_frame.y = y;
                 }
@@ -1654,8 +1688,13 @@ impl HudController {
             #[cfg(target_os = "macos")]
             let right = self.last_surface.as_ref().filter(|s| s.provider == Provider::Codex)
                 .map_or(right, |s| right.min(s.frame.max_x()));
+            let x = if draft {
+                self.pill_frame.x + compact_width - width
+            } else {
+                self.pill_frame.x
+            };
             let frame = Rect {
-                x: self.pill_frame.x.min(right - width).max(visible.x).round(),
+                x: x.min(right - width).max(visible.x).round(),
                 y: y.min(visible.max_y() - height).max(visible.y).round(),
                 width, height,
             };
@@ -2149,7 +2188,12 @@ impl HudController {
         if let Some(cursor) = self.platform.cursor_position() {
             self.dragging = true;
             self.drag_start_cursor = cursor;
-            self.drag_start_origin = (self.panel_frame.x, if self.last_pill_state.as_ref().is_some_and(|s| s.opens_up) {
+            let drag_x = if self.idle_surface && self.last_surface.as_ref().is_some_and(uses_composer) {
+                self.pill_frame.x
+            } else {
+                self.panel_frame.x
+            };
+            self.drag_start_origin = (drag_x, if self.last_pill_state.as_ref().is_some_and(|s| s.opens_up) {
                 self.pill_frame.y
             } else {
                 self.panel_frame.y
@@ -2178,7 +2222,11 @@ impl HudController {
             &surface,
             self.drag_start_origin.0 + dx,
             self.drag_start_origin.1 + dy,
-            self.pill_frame.width,
+            if self.idle_surface && uses_composer(&surface) {
+                self.panel_frame.width
+            } else {
+                self.pill_frame.width
+            },
             self.pill_frame.height,
             header_h,
             strip_h,
@@ -2226,7 +2274,8 @@ impl HudController {
         let header_h = (29.0 * z).round();
         let strip_h = (25.0 * z).round();
         let delta = (self.resize_start_cursor_x - cursor.0) / z;
-        let min_width = if uses_composer(&surface) { 420.0 } else { 310.0 };
+        let draft = uses_composer(&surface) && self.idle_surface;
+        let min_width = if uses_composer(&surface) && !draft { 420.0 } else { 310.0 };
         let base_w = (self.resize_start_width + delta).round().clamp(min_width, 520.0);
         self.prefs.fit_titles = false;
         self.prefs.pill_width = base_w;
@@ -2241,7 +2290,11 @@ impl HudController {
             header_h,
             strip_h,
         );
-        self.pill_frame.x = bx.round();
+        self.pill_frame.x = if draft {
+            (bx + pixel_w - draft_width(self.raw_daily_total.get(&surface.provider), z)).round()
+        } else {
+            bx.round()
+        };
         self.pill_frame.y = by.round();
         self.pill_frame.width = pixel_w;
         self.store_position(&surface);
@@ -2285,6 +2338,20 @@ mod placement_tests {
                 height: 48.0,
             }),
         }
+    }
+
+    #[test]
+    fn draft_total_aligns_with_picker_and_clears_it_when_narrow() {
+        let mut s = codex();
+        let card = Rect { x: 160., y: 730., width: 736., height: 98. };
+        s.codex_composer = Some(card);
+        assert_eq!(draft_origin(&s, 112., 26., 1.), Some((759., 697.)));
+        s.codex_composer = Some(Rect { width: 428., ..card });
+        let (_, y) = draft_origin(&s, 112., 26., 1.).unwrap();
+        assert!(y + 26. <= card.y - 48.);
+        s.codex_composer = Some(card);
+        let (_, y) = draft_origin(&s, 157., 36., 1.4).unwrap();
+        assert!(y + 36. <= card.y - 48.);
     }
 
     #[test]

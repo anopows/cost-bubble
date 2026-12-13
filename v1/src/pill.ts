@@ -68,6 +68,11 @@ function twin(row: DisplayRow, s: PillState) {
   const active = row.id !== '__idle__';
   const attrs = active ? `data-row-id="${esc(row.id)}" data-part="price"` : 'data-page="threads"';
   const today = cost(s.headerTotal, s.partial);
+  if (s.composer && !active) {
+    return `<button class="twin" data-row-id="__idle__" data-part="price" aria-label="Codex · ${today} today · View chats">
+      <span class="strip-price"><b>${today}</b><small>today</small></span>
+    </button>`;
+  }
   if (s.composer) {
     const used = row.contextTokens;
     const limit = row.contextWindow;
@@ -78,7 +83,7 @@ function twin(row: DisplayRow, s: PillState) {
     const moon = row.cacheIdle
       ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 14A9 9 0 0 1 10 3.4 9 9 0 1 0 20.6 14Z"/></svg>'
       : '';
-    const amount = active ? cost(row.amount, row.partial) : 'New chat';
+    const amount = cost(row.amount, row.partial);
     return `<button class="twin" ${attrs} aria-label="${amount} of ${today} today · ${metric(used)} of ${metric(limit)} tokens ${percent} · ${cache}">
       <span class="strip-price"><b>${amount}</b><small>${today} today</small></span>
       <span class="strip-tokens${fill >= 90 ? ' high' : ''}">
@@ -112,6 +117,9 @@ function threads(s: PillState) {
 }
 function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
   if (page === 'threads') return threads(s);
+  if (s.composer && row.id === '__idle__') {
+    return button('threads', '<span>Today’s chats</span><b>' + cost(s.headerTotal, s.partial) + ' ›</b>', 'kv summary');
+  }
   const header = button(
     'threads',
     `<span>${row.current ? 'This thread' : esc(row.title)}</span><b>${cost(row.amount, row.partial)} <small>of ${cost(s.headerTotal, s.partial)} ›</small></b>`,
@@ -284,14 +292,16 @@ function render() {
   shell.classList.toggle('expanded', s.expanded);
   shell.classList.toggle('composer', s.composer);
   shell.classList.toggle('opens-up', s.opensUp);
-  line.style.height = s.composer ? Math.round(36 * s.zoom) - 2 + 'px' : '';
+  const draft = s.composer && current.id === '__idle__';
+  shell.classList.toggle('draft', draft);
+  line.style.height = s.composer ? Math.round((draft ? 26 : 36) * s.zoom) - 2 + 'px' : '';
   const header = twin(current, s);
   if (header !== lastHeader) {
     line.querySelector('.twin')?.remove();
     line.insertAdjacentHTML('afterbegin', header);
     lastHeader = header;
   }
-  if (s.composer) {
+  if (s.composer && !draft) {
     // Wide totals or a narrow window can need a tighter fit. Keep the
     // breakdown at its preferred zoom and shrink only the compact strip.
     const strip = line.querySelector<HTMLElement>('.twin')!;
@@ -403,7 +413,8 @@ window.addEventListener('pointerup', (e) => {
   const hitEl = document.elementFromPoint(e.clientX, e.clientY);
   const released = findRowTarget(hitEl ?? e.target);
   if (pressedRow && released && pressedRow.id === released.id && pressedRow.part === released.part) {
-    void invoke('click_row', { rowId: pressedRow.id, part: pressedRow.part });
+    if (pressedRow.id === '__idle__') navigate('threads');
+    else void invoke('click_row', { rowId: pressedRow.id, part: pressedRow.part });
   }
   pressedRow = null;
 });
