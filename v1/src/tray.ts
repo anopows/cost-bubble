@@ -1,0 +1,153 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import './tray.css';
+
+type Row = { title: string; amount: string; cost: number | null };
+type Group = { name: string; amount: string; rows: Row[] };
+type Snapshot = { amount: string; groups: Group[]; hours: number[]; hidden: boolean; zoom: number };
+
+const $ = (selector: string) => document.querySelector<HTMLElement>(selector)!;
+const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
+const action = (action: string) => invoke('tray_action', { action });
+const hud = (cmd: string, value?: number) => invoke('hud_command', { cmd, value });
+let data: Snapshot | undefined;
+let selected: number | null = null;
+let settingsRevision = 0;
+
+function settings(hidden: boolean, zoom: number) {
+  $('#show').setAttribute('aria-checked', String(!hidden));
+  $('#scale').textContent = Math.round(100 * zoom) + '%';
+  button('#minus').disabled = zoom <= 1.12 ** -2 + 1e-6;
+  button('#plus').disabled = zoom >= 1.12 ** 4 - 1e-6;
+}
+
+function plot(hours: number[]) {
+  const max = Math.max(...hours);
+  const graph = $('.graph');
+  graph.style.display = max > 0 && $('.amount').scrollWidth < 174 ? '' : 'none';
+  if (!max) return;
+  const y = (v: number) => 43 - (37 * v) / max;
+  const points = hours.map((v, i) => [2 + (101 * i) / Math.max(hours.length - 1, 1), y(v)]);
+  if (points.length === 1) points.push([103, points[0][1]]);
+  let path = 'M' + points[0].join(' ');
+  for (let i = 1; i < points.length; i++) {
+    const [x0, y0] = points[i - 1],
+      [x, y1] = points[i],
+      mid = (x + x0) / 2;
+    path += ' C' + mid + ' ' + y0 + ' ' + mid + ' ' + y1 + ' ' + x + ' ' + y1;
+  }
+  $('#curve').setAttribute('d', path);
+  $('#area').setAttribute('d', path + 'V48H2Z');
+  document
+    .querySelectorAll('.graph circle')
+    .forEach((el) => el.setAttribute('cy', String(points.at(-1)![1])));
+  $('#chart-title').textContent =
+    'Hourly spend today · Peak $' + max.toFixed(2) + ' at ' + hours.indexOf(max) + ':00';
+}
+
+function details(index: number) {
+  if (!data) return;
+  selected = index;
+  const group = data.groups[index];
+  $('#overview').hidden = true;
+  $('#details').hidden = false;
+  $('.panel-title').textContent =
+    (group?.name ?? 'All sessions') + ' · ' + (group?.amount ?? data.amount);
+  const list = $('#sessions');
+  list.replaceChildren();
+  const rows = data.groups.flatMap((g, i) =>
+    index < 0 || index === i ? g.rows.map((row) => ({ ...row, provider: i })) : [],
+  );
+  rows.sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1) || a.title.localeCompare(b.title));
+  for (const row of rows) {
+    const el = document.createElement('div');
+    el.className = 'session';
+    const icon = $('.app[data-id="' + row.provider + '"] .icon').cloneNode(true) as HTMLElement;
+    icon.title = data.groups[row.provider].name;
+    icon.setAttribute('aria-label', icon.title);
+    const title = document.createElement('span');
+    title.textContent = title.title = row.title;
+    const price = document.createElement('span');
+    price.textContent = row.amount;
+    el.append(icon, title, price);
+    list.append(el);
+  }
+  const info = document.createElement('div');
+  info.className = 'note';
+  info.textContent =
+    rows.length === 0
+      ? 'No recorded usage today.'
+      : rows.some((r) => r.amount === '—' || r.amount.startsWith('≥'))
+        ? 'Some usage has no price. Totals include known costs only.'
+        : 'Today · ' + count(rows.length);
+  list.append(info);
+  list.scrollTop = 0;
+}
+const count = (n: number) => n + (n === 1 ? ' session' : ' sessions');
+function overview() {
+  selected = null;
+  $('#details').hidden = true;
+  $('#overview').hidden = false;
+}
+function render(snapshot: Snapshot) {
+  data = snapshot;
+  $('.amount').textContent = data.amount;
+  $('#count').textContent = count(data.groups.reduce((n, g) => n + g.rows.length, 0));
+  data.groups.forEach((g, i) => {
+    const text = $('.app[data-id="' + i + '"] .price');
+    text.textContent = g.amount;
+    text.classList.toggle('quiet', g.amount === '$0.00');
+  });
+  plot(data.hours);
+  if (selected !== null) details(selected);
+}
+
+let pending = false;
+async function refresh() {
+  if (pending) return;
+  pending = true;
+  const revision = settingsRevision;
+  try {
+    const snapshot = await invoke<Snapshot>('tray_snapshot');
+    if (settingsRevision === revision) settings(snapshot.hidden, snapshot.zoom);
+    render(snapshot);
+  } catch {
+    $('#count').textContent = 'Refresh failed · Retry';
+    data = undefined;
+  } finally {
+    pending = false;
+  }
+}
+
+button('.hero').onclick = () => (data ? details(-1) : refresh());
+document
+  .querySelectorAll<HTMLButtonElement>('.app')
+  .forEach((el, i) => (el.onclick = () => details(i)));
+button('#back').onclick = overview;
+button('#show').onclick = () => hud('toggle_hud_visible');
+button('#minus').onclick = () => hud('zoom_step', -1);
+button('#plus').onclick = () => hud('zoom_step', 1);
+button('#scale').onclick = () => hud('zoom_reset');
+button('#access').onclick = () => action('open_accessibility');
+button('#quit').onclick = () => action('quit');
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Tab') document.body.classList.add('keyboard');
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    if (selected !== null) overview();
+    else action('dismiss');
+  } else if (e.metaKey && e.key.toLowerCase() === 'q') {
+    e.preventDefault();
+    action('quit');
+  }
+});
+listen<[boolean, number]>('tray-settings', ({ payload }) => {
+  settingsRevision++;
+  settings(...payload);
+});
+document.addEventListener('pointerdown', () => document.body.classList.remove('keyboard'));
+listen('tray-open', () => {
+  document.body.classList.remove('keyboard');
+  overview();
+  refresh();
+}).then(refresh);

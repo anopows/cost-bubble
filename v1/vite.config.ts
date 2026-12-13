@@ -14,6 +14,7 @@ export default defineConfig({
       input: {
         pill: resolve(__dirname, 'index.html'),
         detail: resolve(__dirname, 'detail.html'),
+        tray: resolve(__dirname, 'tray.html'),
       },
     },
   },

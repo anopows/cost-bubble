@@ -1,0 +1,110 @@
+const { webkit, chromium } = require('playwright-core'),
+  assert = require('node:assert/strict'),
+  path = require('node:path');
+(async () => {
+  const b = process.env.WEBKIT_PATH
+    ? await webkit.launch({ executablePath: process.env.WEBKIT_PATH })
+    : await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const p = await b.newPage({
+      viewport: { width: 324, height: 400 },
+      colorScheme: 'dark',
+      deviceScaleFactor: 2,
+    });
+    const errors = [];
+    p.on('pageerror', (e) => errors.push(e.message));
+    p.setDefaultTimeout(3000);
+    await p.route('**/*', (r) => {
+      const u = new URL(r.request().url());
+      return u.host === 'bubble.test'
+        ? r.fulfill({ path: path.resolve(__dirname, '../dist') + u.pathname })
+        : r.abort();
+    });
+    await p.addInitScript(() => {
+      window.handlers = {};
+      window.commands = [];
+      window.__TAURI_INTERNALS__ = {
+        transformCallback: (cb) => cb,
+        invoke: async (cmd, o) => {
+          if (cmd === 'plugin:event|listen') window.handlers[o.event] = o.handler;
+          if (cmd === 'tray_snapshot')
+            return {
+              hidden: false,
+              zoom: 1,
+              amount: '$36.85',
+              hours: [
+                0, 0.1, 1, 0.1, 0, 1.6, 2.2, 0, 3, 0.9, 2, 4, 3.5, 0.7, 2, 1.6, 5, 4.8, 2, 1, 1.35,
+              ],
+              groups: [
+                {
+                  name: 'Codex',
+                  amount: '$35.85',
+                  rows: Array.from({ length: 36 }, (_, i) => ({
+                    title: i ? 'Session ' + i : '<img> Long session name '.repeat(6),
+                    amount: i ? '$1.00' : '$0.85',
+                    cost: i ? 1 : 0.85,
+                  })),
+                },
+                {
+                  name: 'Claude Code',
+                  amount: '$1.00',
+                  rows: [{ title: 'One chat', amount: '$1.00', cost: 1 }],
+                },
+                { name: 'Antigravity', amount: '$0.00', rows: [] },
+              ],
+            };
+          if (cmd === 'hud_command' || cmd === 'tray_action') window.commands.push(o.cmd || o.action);
+        },
+      };
+    });
+    await p.goto('https://bubble.test/tray.html');
+    await p.waitForSelector('#count:text("37 sessions")');
+    assert(await p.isVisible('.graph'));
+    const quit = await p.locator('#quit').boundingBox();
+    assert(quit.y + quit.height <= 400);
+    if (process.env.PREVIEW) await p.screenshot({ path: process.env.PREVIEW });
+    await p.emulateMedia({ colorScheme: 'light' });
+    await p.click('.hero');
+    assert.equal(await p.locator('.session').count(), 37);
+    assert.equal(await p.locator('img').count(), 0);
+    assert(
+      await p
+        .locator('#sessions')
+        .evaluate((e) => e.scrollHeight > e.clientHeight && e.scrollWidth === e.clientWidth),
+    );
+    await p.click('#back');
+    await p.locator('.app').nth(1).click();
+    assert.equal(await p.locator('.session').count(), 1);
+    await p.keyboard.press('Escape');
+    await p.locator('.app').last().click();
+    assert.match(await p.innerText('#sessions'), /No recorded/);
+    await p.evaluate(() => window.handlers['tray-open']({}));
+    await p.click('#show');
+    await p.click('#plus');
+    await p.click('#minus');
+    await p.click('#scale');
+    await p.evaluate(() => window.handlers['tray-settings']({ payload: [true, 1.12 ** 4] }));
+    assert.equal(await p.innerText('#scale'), '157%');
+    assert.equal(await p.getAttribute('#show', 'aria-checked'), 'false');
+    assert(await p.isDisabled('#plus'));
+    await p.click('#access');
+    await p.keyboard.press('Escape');
+    await p.click('#quit');
+    assert.deepEqual(await p.evaluate(() => window.commands), [
+      'toggle_hud_visible',
+      'zoom_step',
+      'zoom_step',
+      'zoom_reset',
+      'open_accessibility',
+      'dismiss',
+      'quit',
+    ]);
+    assert.deepEqual(errors, []);
+    console.log('Tray passed');
+  } finally {
+    await b.close();
+  }
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

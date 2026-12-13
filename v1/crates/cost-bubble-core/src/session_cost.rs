@@ -628,6 +628,13 @@ impl SessionEngine {
         usage_activity::overview(provider, &self.paths, None, metadata_only, &cat, None)
     }
 
+    pub fn today_with_hours(&mut self, provider: &str, now: f64, hours: &mut [f64; 24]) -> HashMap<String, Usage> {
+        let cat = self.catalog().clone();
+        local_usage::session_report_with_hours(
+            provider, &self.paths, "today", Some(now), &cat, None, Some(hours),
+        )
+    }
+
     pub fn daily_summary(&mut self) -> DailySummary {
         let cat = self.catalog().clone();
         local_usage::daily_summary(&self.paths, None, &cat, None)

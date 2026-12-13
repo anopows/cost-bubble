@@ -73,6 +73,12 @@ fn claude_day_and_latest_ignore_older_turns_and_helper_recency() {
         |scope| local_usage::session_report("claude", &paths, scope, Some(now), &prices, None);
     let today = &report("today")["chat"];
     assert_eq!(today.calls, Some(2));
+    let mut engine = cost_bubble_core::SessionEngine::new(paths.clone(), false);
+    let mut hours = [0.0; 24];
+    let menu = engine.today_with_hours("claude", now, &mut hours);
+    assert_eq!(menu["chat"].cost, today.cost);
+    assert_eq!(hours.iter().filter(|&&v| v > 0.0).count(), 1);
+    assert!((hours.iter().sum::<f64>() - today.cost.unwrap()).abs() < 1e-9);
     assert!(today.subagent_cost.unwrap() > 0.0);
     assert!(report("lifetime")["chat"].cost > today.cost);
     let prompt = today.latest.as_ref().unwrap();

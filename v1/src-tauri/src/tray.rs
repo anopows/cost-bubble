@@ -1,6 +1,11 @@
+#[cfg(target_os = "macos")]
+pub mod dropdown;
+
 use cost_bubble_core::DailySummary;
 use tauri::image::Image;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, Submenu};
+#[cfg(not(target_os = "macos"))]
+use tauri::menu::PredefinedMenuItem;
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager};
 
@@ -15,25 +20,24 @@ pub const TRAY_ID: &str = "cost-bubble-tray";
 
 pub fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
     let icon = Image::from_bytes(TRAY_ICON_PNG)?;
-    let menu = build_tray_menu(app, None, false, 1.0)?;
-
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("Cost Bubble")
-        .menu(&menu)
-        .show_menu_on_left_click(true);
-
+    let builder = TrayIconBuilder::with_id(TRAY_ID).tooltip("Cost Bubble");
     #[cfg(target_os = "macos")]
-    {
-        builder = builder.icon_templated(icon);
-    }
+    let builder = {
+        dropdown::create(app)?;
+        builder.icon_templated(icon)
+            .show_menu_on_left_click(false)
+            .show_menu_on_right_click(false)
+            .on_tray_icon_event(dropdown::on_click)
+    };
     #[cfg(not(target_os = "macos"))]
-    {
-        builder = builder.icon(icon);
-    }
+    let builder = builder.icon(icon)
+        .menu(&build_tray_menu(app, None, false, 1.0)?)
+        .show_menu_on_left_click(true);
 
     builder.build(app)
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn build_tray_menu(
     app: &AppHandle,
     summary: Option<&DailySummary>,
@@ -94,18 +98,6 @@ pub fn build_tray_menu(
     menu.append(&zreset)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
 
-    #[cfg(target_os = "macos")]
-    {
-        let access = MenuItem::with_id(
-            app,
-            "open_accessibility",
-            "Open Accessibility Settings…",
-            true,
-            None::<&str>,
-        )?;
-        menu.append(&access)?;
-    }
-
     let quit = MenuItem::with_id(app, "quit", "Quit Cost Bubble", true, None::<&str>)?;
     menu.append(&quit)?;
     Ok(menu)
@@ -130,6 +122,12 @@ pub fn update_tray(
         let _ = tray.set_title(Some(""));
         let _ = tray.set_tooltip(Some("Cost Bubble"));
     }
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Emitter;
+        let _ = app.emit_to("tray", "tray-settings", (hud_hidden, zoom));
+    }
+    #[cfg(not(target_os = "macos"))]
     if let Ok(menu) = build_tray_menu(app, summary, hud_hidden, zoom) {
         let _ = tray.set_menu(Some(menu));
     }

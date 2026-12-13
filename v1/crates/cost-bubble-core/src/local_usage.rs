@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, Local, TimeZone};
+use chrono::{DateTime, Local, TimeZone, Timelike};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1230,6 +1230,7 @@ fn summarize_calls(
     catalog: &PricingCatalog,
     day_start: Option<f64>,
     sub_calls: Option<&[CallRecord]>,
+    mut hours: Option<&mut [f64; 24]>,
 ) -> Option<Usage> {
     let mut total_cost = 0.0;
     let mut uncached_cost = 0.0;
@@ -1283,6 +1284,11 @@ fn summarize_calls(
                 catalog,
             ) {
                 total_cost += split.0;
+                if let (Some(buckets), Some(ts)) = (hours.as_deref_mut(), call.ts) {
+                    if let Some(time) = Local.timestamp_opt(ts as i64, 0).single() {
+                        buckets[time.hour() as usize] += split.0;
+                    }
+                }
                 cache_miss_overhead += pricing::cache_miss_overhead(
                     Some(&call.model),
                     call.input,
@@ -1347,6 +1353,18 @@ pub fn session_report(
     catalog: &PricingCatalog,
     cache_path: Option<&Path>,
 ) -> HashMap<String, Usage> {
+    session_report_with_hours(provider, paths, period, now, catalog, cache_path, None)
+}
+
+pub(crate) fn session_report_with_hours(
+    provider: &str,
+    paths: &AppPaths,
+    period: &str,
+    now: Option<f64>,
+    catalog: &PricingCatalog,
+    cache_path: Option<&Path>,
+    mut hours: Option<&mut [f64; 24]>,
+) -> HashMap<String, Usage> {
     let day_start = if period == "today" {
         Some(today_start(now))
     } else {
@@ -1357,7 +1375,7 @@ pub fn session_report(
         let calls_map = provider_calls(provider, paths, cache_path);
         let mut report = HashMap::new();
         for (sid, calls) in calls_map {
-            if let Some(summary) = summarize_calls(provider, &calls, catalog, day_start, None) {
+            if let Some(summary) = summarize_calls(provider, &calls, catalog, day_start, None, hours.as_deref_mut()) {
                 report.insert(sid, summary);
             }
         }
@@ -1410,7 +1428,7 @@ pub fn session_report(
                 }
             }
         }
-        if let Some(summary) = summarize_calls(provider, &main_calls, catalog, day_start, Some(&sub_calls)) {
+        if let Some(summary) = summarize_calls(provider, &main_calls, catalog, day_start, Some(&sub_calls), hours.as_deref_mut()) {
             report.insert(sid, summary);
         }
     }

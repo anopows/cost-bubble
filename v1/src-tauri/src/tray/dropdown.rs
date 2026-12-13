@@ -1,0 +1,381 @@
+//! An AppKit popover anchored to the actual status item. AppKit
+//! handles Spaces, multiple display scales, edge clamping.
+use block2::RcBlock;
+use objc2::runtime::AnyObject;
+use objc2_app_kit::{NSEvent, NSEventMask, NSPopoverWillCloseNotification};
+use objc2_foundation::NSNotificationCenter;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::ptr::NonNull;
+
+use chrono::{Local, Timelike};
+use cost_bubble_core::{DailyTotal, SessionEngine, SpendDetail, Usage};
+use objc2::rc::Retained;
+use objc2_app_kit::{NSPopover, NSPopoverBehavior, NSView, NSViewController};
+use objc2_foundation::{MainThreadMarker, NSRect, NSRectEdge, NSSize};
+use serde::Serialize;
+use tauri::tray::{MouseButtonState, TrayIcon, TrayIconEvent};
+use tauri::{AppHandle, Emitter, WebviewUrl, WebviewWindowBuilder};
+
+use crate::SharedController;
+
+const WIDTH: f64 = 324.;
+const HEIGHT: f64 = 400.;
+
+thread_local! {
+    static MONITORS: RefCell<Vec<Retained<AnyObject>>> = const { RefCell::new(Vec::new()) };
+    static POPOVER: OnceCell<Retained<NSPopover>> = const { OnceCell::new() };
+}
+
+fn dismiss() {
+    POPOVER.with(|slot| {
+        if let Some(popup) = slot.get() {
+            popup.close();
+        }
+    });
+}
+
+// Transient popovers can dismiss on the status-item press before Tauri
+// handles it and then reopen. Give the item exclusive control of that press.
+// Track outside clicks only while open. Never consume or record events.
+fn watch_outside(status: isize, menu: isize, frame: NSRect) {
+    // macOS can report the same menu bar press via SystemUIServer before
+    // forwarding it to the status window. Its window number differs.
+    let over_item = move || {
+        let pt = NSEvent::mouseLocation();
+        (frame.origin.x - 4.0..=frame.origin.x + frame.size.width + 4.0).contains(&pt.x)
+            && (frame.origin.y..=frame.origin.y + frame.size.height).contains(&pt.y)
+    };
+    let mask =
+        NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown;
+    let outside = RcBlock::new(move |_: NonNull<NSEvent>| {
+        if !over_item() {
+            dismiss();
+        }
+    });
+    let local = RcBlock::new(move |event: NonNull<NSEvent>| {
+        // SAFETY: AppKit supplies a valid event for this callback only.
+        let number = unsafe { event.as_ref() }.windowNumber();
+        if number != status && number != menu && !over_item() {
+            dismiss();
+        }
+        event.as_ptr()
+    });
+    MONITORS.with_borrow_mut(|tokens| {
+        tokens.extend(NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+            mask, &outside,
+        ));
+        // SAFETY: the block returns the original event unmodified and
+        // AppKit invokes both handlers on the main thread.
+        tokens
+            .extend(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) });
+    });
+}
+
+pub fn create(app: &AppHandle) -> tauri::Result<()> {
+    // Use a hidden Tauri host for asset loading, IPC and the WKWebView lifetime.
+    let host = WebviewWindowBuilder::new(app, "tray", WebviewUrl::App("tray.html".into()))
+        .title("Cost Bubble Menu")
+        .inner_size(WIDTH, HEIGHT)
+        .decorations(false)
+        .resizable(false)
+        .transparent(true)
+        .visible(false)
+        .focused(false)
+        .skip_taskbar(true)
+        .build()?;
+    host.with_webview(|webview| {
+        let mtm = MainThreadMarker::new().expect("AppKit webview thread");
+        let controller = NSViewController::new(mtm);
+        // SAFETY: Tauri supplies a live WKWebView (NSView subclass) on
+        // the main thread. The controller retains it before reparenting.
+        let view = unsafe { &*webview.inner().cast::<NSView>() };
+        controller.setView(view);
+        view.removeFromSuperview();
+        let popup = NSPopover::new(mtm);
+        popup.setContentViewController(Some(&controller));
+        popup.setContentSize(NSSize::new(WIDTH, HEIGHT));
+        popup.setBehavior(NSPopoverBehavior::ApplicationDefined);
+        popup.setAnimates(false);
+        let closing = RcBlock::new(|_| {
+            MONITORS.with_borrow_mut(|tokens| {
+                for token in tokens.drain(..) {
+                    // SAFETY: each retained token is removed exactly once.
+                    unsafe {
+                        NSEvent::removeMonitor(&token);
+                    }
+                }
+            });
+        });
+        // SAFETY: the observer is scoped to this process-lifetime popover.
+        // NotificationCenter retains the block, which captures no state.
+        unsafe {
+            let _observer = NSNotificationCenter::defaultCenter()
+                .addObserverForName_object_queue_usingBlock(
+                    Some(NSPopoverWillCloseNotification),
+                    Some(&popup),
+                    None,
+                    &closing,
+                );
+        }
+        POPOVER.with(|slot| {
+            let _ = slot.set(popup);
+        });
+    })
+}
+
+pub fn on_click(tray: &TrayIcon, event: TrayIconEvent) {
+    if !matches!(
+        event,
+        TrayIconEvent::Click {
+            button_state: MouseButtonState::Down,
+            ..
+        }
+    ) {
+        return;
+    }
+    let app = tray.app_handle().clone();
+    let _ = tray.with_inner_tray_icon(move |inner| {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let Some(button) = inner.ns_status_item().and_then(|s| s.button(mtm)) else {
+            return;
+        };
+        POPOVER.with(|slot| {
+            let Some(popup) = slot.get() else { return };
+            if popup.isShown() {
+                popup.close();
+            } else {
+                let _ = app.emit_to("tray", "tray-open", ());
+                popup.showRelativeToRect_ofView_preferredEdge(
+                    button.bounds(),
+                    &button,
+                    NSRectEdge::MinY,
+                );
+                let menu = popup
+                    .contentViewController()
+                    .and_then(|c| c.view().window());
+                if let (Some(status), Some(menu)) = (button.window(), menu) {
+                    watch_outside(status.windowNumber(), menu.windowNumber(), status.frame());
+                }
+            }
+        });
+    });
+}
+
+#[tauri::command]
+pub fn tray_action(app: AppHandle, action: String) {
+    if matches!(action.as_str(), "dismiss" | "open_accessibility" | "quit") {
+        let _ = app.run_on_main_thread(dismiss);
+        super::handle_tray_menu_event(&app, &action);
+    }
+}
+
+#[derive(Serialize)]
+struct Row {
+    title: String,
+    amount: String,
+    cost: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct Group {
+    name: &'static str,
+    amount: String,
+    rows: Vec<Row>,
+}
+
+#[derive(Serialize)]
+pub struct Snapshot {
+    amount: String,
+    groups: Vec<Group>,
+    hours: Vec<f64>,
+    hidden: bool,
+    zoom: f64,
+}
+
+fn amount(total: &DailyTotal) -> String {
+    if total.partial {
+        format!("≥{}", total.display())
+    } else {
+        total.display()
+    }
+}
+
+fn sum(items: impl Iterator<Item = DailyTotal>) -> DailyTotal {
+    let mut cost = 0.;
+    let mut known = false;
+    let mut partial = false;
+    let mut empty = true;
+    for item in items {
+        empty = false;
+        partial |= item.partial || item.cost.is_none();
+        if let Some(value) = item.cost {
+            known = true;
+            cost += value;
+        }
+    }
+    DailyTotal {
+        cost: (empty || known).then_some(cost),
+        partial: known && partial,
+    }
+}
+
+// The metadata contains every descendant, even for a parent without
+// its own usage today. Claude reports already include their children.
+fn group_sessions(
+    raw: HashMap<String, Usage>,
+    metadata: HashMap<String, SpendDetail>,
+) -> HashMap<String, DailyTotal> {
+    let mut children = HashSet::new();
+    let mut groups = HashMap::new();
+    for (id, usage) in raw {
+        groups.insert(
+            id,
+            DailyTotal {
+                cost: usage.cost,
+                partial: usage.partial_cost == Some(true),
+            },
+        );
+    }
+    let mut parents = Vec::new();
+    for (id, detail) in metadata {
+        let Some(helpers) = detail.helpers else {
+            continue;
+        };
+        let mut entries = vec![];
+        for helper in helpers {
+            if let Some(entry) = groups.get(&helper.id) {
+                entries.push(entry.clone());
+            }
+            children.insert(helper.id);
+        }
+        if !entries.is_empty() {
+            entries.extend(groups.get(&id).cloned());
+            parents.push((id, sum(entries.into_iter())));
+        }
+    }
+    groups.extend(parents);
+    groups.retain(|id, _| !children.contains(id));
+    groups
+}
+
+fn snapshot(engine: &mut SessionEngine, hidden: bool, zoom: f64) -> Snapshot {
+    let now = Local::now();
+    let mut hours = [0.; 24];
+    let mut groups = vec![];
+    let mut totals = vec![];
+    for (provider, name) in [
+        ("codex", "Codex"),
+        ("claude", "Claude Code"),
+        ("antigravity", "Antigravity"),
+    ] {
+        let raw = engine.today_with_hours(provider, now.timestamp() as f64, &mut hours);
+        let metadata = if provider == "claude" || raw.is_empty() {
+            HashMap::new()
+        } else {
+            engine.overview(provider, true)
+        };
+        let sessions = group_sessions(raw, metadata);
+        let route = if provider == "codex" {
+            "current"
+        } else {
+            "new"
+        };
+        let mut titles = HashMap::new();
+        if !sessions.is_empty() {
+            for chat in engine.list(provider, route, &sessions.keys().cloned().collect()) {
+                titles.insert(chat.id, chat.title);
+            }
+        }
+        let total = sum(sessions.values().cloned());
+        let rows = sessions
+            .into_iter()
+            .map(|(id, price)| Row {
+                title: titles
+                    .remove(&id)
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        format!("Session {}", id.chars().take(8).collect::<String>())
+                    }),
+                amount: amount(&price),
+                cost: price.cost,
+            })
+            .collect();
+        groups.push(Group {
+            name,
+            rows,
+            amount: amount(&total),
+        });
+        totals.push(total);
+    }
+    Snapshot {
+        amount: amount(&sum(totals.into_iter())),
+        groups,
+        hours: hours[..=now.hour() as usize].to_vec(),
+        hidden,
+        zoom,
+    }
+}
+
+#[tauri::command]
+pub async fn tray_snapshot(state: tauri::State<'_, SharedController>) -> Result<Snapshot, String> {
+    let (engine, hidden, zoom) = {
+        let ctrl = state.0.lock().map_err(|_| "Controller unavailable")?;
+        (
+            ctrl.engine.clone(),
+            ctrl.prefs.hud_hidden,
+            ctrl.prefs.zoom(),
+        )
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut engine = engine.lock().map_err(|_| "Reader unavailable".to_owned())?;
+        Ok(snapshot(&mut engine, hidden, zoom))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cost_bubble_core::SessionHelper;
+    #[test]
+    fn sessions_include_unpriced_and_nested_helpers_once() {
+        let detail = |ids: &[&str]| SpendDetail {
+            helpers: Some(
+                ids.iter()
+                    .map(|id| SessionHelper {
+                        id: id.to_string(),
+                        reviewer: false,
+                        cost: None,
+                        calls: None,
+                        role: None,
+                        model: None,
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        let usage = |cost| Usage {
+            cost,
+            ..Default::default()
+        };
+        let sessions = group_sessions(
+            HashMap::from([
+                ("a".into(), usage(Some(1.))),
+                ("b".into(), usage(Some(2.))),
+                ("c".into(), usage(None)),
+            ]),
+            HashMap::from([
+                ("parent".into(), detail(&["a", "b"])),
+                ("a".into(), detail(&["b"])),
+            ]),
+        );
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(amount(&sessions["parent"]), "$3.00");
+        assert_eq!(amount(&sum(sessions.into_values())), "≥$3.00");
+        assert_eq!(amount(&sum(std::iter::empty())), "$0.00");
+    }
+}

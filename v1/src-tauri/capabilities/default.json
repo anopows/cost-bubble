@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for Cost Bubble HUD windows",
-  "windows": ["pill", "detail"],
+  "windows": ["pill", "detail", "tray"],
   "permissions": [
     "core:default",
     "core:event:default",
