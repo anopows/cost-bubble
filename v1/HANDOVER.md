@@ -1,4 +1,8 @@
-# Cost Bubble 2.0.0
+# Cost Bubble 3.0.0
+
+## Release candidate, 13 December 2026
+
+The owner selected the Antigravity README. The [guide](../README.md) uses the selected Codex example and three warnings unchanged, plus three recaptured breakdowns from the 3.0 UI with the same sample data and annotations. The npm file list selects these seven images. See [the release notes](../docs/release-3.0.md) and [signing procedure](../docs/signed-releases.md). Build the Windows and Linux artifacts on `release/3.0.0` and verify against the signed manifest before promoting the same commit to `main` and tagging it. Earlier local build notes below describe pre-release checks.
 
 ## Mac breakdowns on main, 13 December 2026
 
@@ -8,13 +12,7 @@ The signed Apple silicon app in `~/Applications/Cost Bubble.app` was updated loc
 
 On the secondary display, a click twice reproduced Cost Bubble taking focus and leaving the Codex Space. Tauri creates a regular window before applying the panel style. `src-tauri/src/platform/macos.rs` now also sets the nonactivation flag when AppKit exposes the private `_setPreventsActivation:` selector. The style mask remains the fallback. Check this behavior on other macOS versions before release. The intermediate build is backed up under `20261213-224002-before-panel-focus/` in the same Backups directory.
 
-The final signed installation passed the workspace tests, build, signature and bundled reader checks. The existing login agent restarted and preferences matched. With Codex frontmost, the 420 × 36 strip expanded to 420 × 322 on hover and 420 × 333 on Context. Both the return bar and a repeated context click restored 420 × 322 at the same bottom edge without the HUD taking focus. Next check physical Escape and the other two providers live. Refresh the older README screenshots before publishing.
-
-## README review on main, 13 December 2026
-
-The [root README](../README.md) is a local draft for owner review. GitHub still serves 2.0.0 with the two-line layout. Revisit the preview note when the new macOS strip ships. The release installers and npm package are unchanged. The npm file list still names the older 2.0 screenshots. Check it before the next package is published.
-
-The seven static images in `docs/readme/` use sample data. The annotated Codex window is staged against the measured Mac controls. The strip and expanded views use the compiled UI at `b710930` with the offline WebKit bridge from `scripts/pocket-smoke.cjs`, dark appearance, upward expansion and four zoom steps. The WebP files decode identically to the 3× PNG captures. The standalone review passed at 1050 and 390 pixels, with all images, local links and release filenames checked. Review the first image and example narrative before publishing.
+The final signed installation passed the workspace tests, build, signature and bundled reader checks. The existing login agent restarted and preferences matched. With Codex frontmost, the 420 × 36 strip expanded to 420 × 322 on hover and 420 × 333 on Context. Both the return bar and a repeated context click restored 420 × 322 at the same bottom edge without the HUD taking focus. Next check physical Escape and the other two providers live. The release README now reflects the updated panels.
 
 ## Local macOS test on main, 13 December 2026
 
@@ -56,7 +54,7 @@ All 22 Rust tests, Chromium and WebKit smoke tests, release build, signature ver
 
 Live checks on the secondary display verified temporary drag reset with each side panel, sidebar expansion with the right panel open, and resizing and restoring the window. The strip returned 10 points above the composer and 8 points from its right edge. Measured delay after the composer moved ranged from 15 to 146 ms across sampled panel changes and 21 to 133 ms on resize. The original complete disappearance was not reproduced. The opt-in persistence round trip was tested in Rust. Check the native menu toggle across an app restart before release.
 
-## Published release
+## Previous release, 2.0.0
 
 [GitHub v2.0.0](https://github.com/anopows/cost-bubble/releases/tag/v2.0.0) and [npm 2.0.0](https://www.npmjs.com/package/cost-bubble/v/2.0.0) are published. The tag and `release/2.0.0` point to `607ce96`. Continue development on `main`. The shared Rust, Tauri and TypeScript app is in `v1/`. Start with [the build instructions](README.md) and [release notes](../docs/release-2.0.md).
 

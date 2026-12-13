@@ -1,83 +1,73 @@
 # Cost Bubble
 
-Cost Bubble shows the estimated cost of your chat, how full the context window is, and how much input came from cache. It follows the active chat in **Codex**, **Claude Code**, and **Antigravity**.
+See how much your AI chat is costing, how full your context is, and whether prompt caching is working in **Codex**, **Claude Code**, and **Antigravity**. Runs locally on macOS, Windows, and Linux.
 
-[Install for macOS, Windows, or Linux](#install) · [How estimates work](#how-estimates-work)
+[Install](#install) · [Warnings](#warnings) · [Hover breakdown](#hover-breakdown) · [How estimates work](#how-estimates-work)
 
-<p><img src="docs/readme/codex.webp" width="800" alt="A sample Codex chat with Cost Bubble above the message box. Arrows point to the chat cost, today’s Codex total, context usage, and cache hit rate."></p>
+<p><img src="docs/readme/codex.webp" width="800" alt="A Codex chat window with Cost Bubble docked above the composer. Callouts point to This chat ($6.40), Codex today ($28.90 today), Context window (142k / 258k, 55%), and Cache hit rate (Cache 96%)."></p>
 
-This chat accounts for **$8.00** of the **$32.77** estimated for Codex today. It uses **58%** of the model’s context window. On the latest request, **96%** of the input tokens came from cache.
+Cost Bubble follows your active chat. Hover for a breakdown or click a number for details. The screenshots show the macOS layout with sample data. Windows and Linux X11 use a floating two-line layout.
 
-*The screenshots use sample data and preview the new macOS layout. [Version 2.0.0](docs/release-2.0.md) shows the amounts on two lines and displays cache warnings when they apply.*
+## Warnings
 
-## What the warnings mean
+Look for an amber ring, cache percentage, or moon before sending your next prompt.
 
 ### Context nearly full
 
-<p><img src="docs/readme/context.webp" width="600" alt="An amber ring shows 92% of the context window in use, or 238k of 258k tokens."></p>
+<p><img src="docs/readme/warning-context.webp" width="640" alt="Cost Bubble docked above the Codex composer showing an amber context ring and 238k / 258k (92%) with a callout: 90%+ context used."></p>
 
-The ring turns amber at **90%**. Select it to see how many tokens are left. Daily costs reset at local midnight, but the conversation keeps its context.
+The ring turns amber at **90%**. Click it to see how many tokens are left.
 
 ### Low cache reuse
 
-<p><img src="docs/readme/low-reuse.webp" width="600" alt="Cache 22% appears in amber on the right of the bubble."></p>
+<p><img src="docs/readme/warning-low-cache.webp" width="640" alt="Cost Bubble docked above the Codex composer showing Cache 19% in amber with a callout: Under 60% cache hit."></p>
 
-The cache percentage turns amber when the chat’s latest request has at least **50,000 input tokens** and reuses **less than 60%** of them. A large new file can explain a sudden drop. Hover to compare that request with the rest of the day.
+The cache percentage turns amber when the latest main request has at least **50,000 input tokens** and reuses less than **60%** of them. A large new file can explain a sudden drop.
 
 ### Cache idle
 
-<p><img src="docs/readme/idle.webp" width="600" alt="A crescent moon and Cache idle replace the cache percentage."></p>
+<p><img src="docs/readme/warning-cache-idle.webp" width="640" alt="Cost Bubble docked above the Codex composer showing an amber crescent moon and Cache idle with a callout: 30+ min idle, cache may be cold."></p>
 
-The moon appears after **30 minutes** of inactivity if processing the cached input again could cost at least **$0.01** extra. Select **Cache idle** to see the estimate. Idle time alone can’t tell you whether the cache has expired.
+The moon appears after **30 minutes** of inactivity if losing the cached input could cost at least **$0.01** extra. Click it to see the estimate. Idle time alone can’t confirm expiry.
 
-## Explore the breakdown
+## Hover breakdown
 
-### Where did the $8.00 go?
+Hover over the bubble to see where the money went without leaving your chat. Click to keep it open.
 
-Hover over the bubble to open the breakdown. The bar splits today’s cost for this chat into new input and cache writes, cache reads, model output, and work by other agents.
+### Spend split and overview
 
-<p><img src="docs/readme/overview.webp" width="600" alt="Hover breakdown showing $3.20 uncached, $2.40 cached, $2.00 output, and $0.40 for agents. The largest request cost $1.00, mostly for output."></p>
+<p><img src="docs/readme/breakdown-overview.webp" width="800" alt="Expanded Cost Bubble above the Codex composer showing $6.40 of $28.90 today split into Uncached $2.24, Cached $1.96, Output $1.85, and Agents $0.35, with 95% today and 96% latest cache hits, $2.13 cache-miss cost, and Top driver Long output 12k Fast ($1.04)."></p>
 
-Select **Agents** to see each agent’s share. **Thread details** shows recent request costs and the total since the chat began. Select the daily amount to compare chats in the same app.
+The bar breaks today’s chat cost into **Uncached** input, **Cached** input, **Output**, and **Agents** (subagent work). Click **Agents** to inspect each helper, the daily total to compare chats, or **Thread details ›** for recent requests and lifetime spend.
 
-### Why did the next request cost $1.94?
+### Low cache reuse and cache-miss cost
 
-<p><img src="docs/readme/cache.webp" width="600" alt="The chat total rose to $9.94. Low cache reuse highlights 91% today and 22% latest. Top driver reports a cache miss with 117k fresh tokens."></p>
+<p><img src="docs/readme/breakdown-low-cache.webp" width="800" alt="Expanded Cost Bubble after a $2.14 cache miss, raising the chat total to $8.54. Uncached grew to $4.16, an amber Low cache reuse box shows 91% today vs 19% latest with $3.95 cache-miss cost, and Top driver shows Cache miss 120k fresh Fast ($2.14)."></p>
 
-The chat’s overall hit rate is **91%** today, but the latest request reused only **22%** of its input. That left 117,000 of 150,000 tokens to process at the higher uncached rate.
+The latest request reused **19%** of its input, even though today’s hit rate is **91%**. **Cache-miss cost** estimates how much extra uncached input cost compared with cache reads, and is already part of your total.
 
-The **$4.82 cache-miss cost** estimates how much extra this chat’s new input and cache writes cost today compared with cache reads. It’s already included in the **$9.94** total.
+### Top drivers
 
-### Which requests cost the most?
+<p><img src="docs/readme/breakdown-top-drivers.webp" width="800" alt="Expanded Top driver list inside Cost Bubble showing three requests: 15:18 Cache miss 120k fresh Fast ($2.14), 14:42 Long output 12k Fast ($1.04), and 14:11 Fresh input 44k Fast ($0.78)."></p>
 
-Select **Top driver** to see up to three of today’s most expensive requests in this chat.
-
-<p><img src="docs/readme/drivers.webp" width="600" alt="Top driver list. A cache miss at 14:22 cost $1.94, a long output at 14:05 cost $1.00, and fresh input at 13:54 cost $0.68."></p>
-
-At 14:05, the biggest expense was generating 11,000 output tokens. At 14:22, it was processing 117,000 fresh input tokens. **Fast** is the speed setting. Each price covers the **entire request**.
+Click **Top driver** to see today’s most expensive requests in this chat, along with what drove each one (**Cache miss**, **Long output**, or **Fresh input**) and its total cost. On macOS, use **Back to overview** or press **Esc** to return.
 
 ## Install
 
-### macOS 14 or later
-
-[Download the universal app](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-macOS.zip), unzip it, and open **Cost Bubble**. Or install it with Node.js 18 or later to start it automatically at login.
+On macOS 14+ with Node.js 18+, install the signed app and enable launch at login with this command.
 
 ```sh
 npx cost-bubble@latest install
 ```
 
-Enable **Cost Bubble** in **System Settings → Privacy & Security → Accessibility** so it can follow the active chat. Open a conversation in a supported desktop app.
-
-### Windows 10 or 11
-
-Run the [x64 installer](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Windows-x64-setup.exe) or [ARM64 installer](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Windows-arm64-setup.exe), then open **Cost Bubble** from Start.
-
-### Linux
-
-Download the AppImage for [x86_64](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Linux-x86_64.AppImage) or [ARM64](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Linux-aarch64.AppImage) and make it executable, or install a [Debian package](https://github.com/anopows/cost-bubble/releases/latest). X11 supports the floating bubble. On Wayland, use a compatible system tray to see totals.
+| Platform | Download | Setup |
+| --- | --- | --- |
+| **macOS 14+** | [Universal app (.zip)](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-macOS.zip) | Unzip, open **Cost Bubble**, and enable it in **System Settings → Privacy & Security → Accessibility**. |
+| **Windows 10 / 11** | [x64 installer](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Windows-x64-setup.exe) · [ARM64 installer](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Windows-arm64-setup.exe) | Run the installer and open **Cost Bubble** from Start. |
+| **Linux** | [x86_64 AppImage](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Linux-x86_64.AppImage) · [ARM64 AppImage](https://github.com/anopows/cost-bubble/releases/latest/download/Cost-Bubble-Linux-aarch64.AppImage) · [Debian (.deb)](https://github.com/anopows/cost-bubble/releases/latest) | Make the AppImage executable and run it or install the `.deb`. X11 shows the floating bubble. Wayland shows totals in a compatible tray. |
 
 <details>
-<summary>Shell installers</summary>
+<summary>Shell installers (macOS, Linux, and Windows PowerShell)</summary>
 
 **macOS or Linux**
 
@@ -95,28 +85,25 @@ irm https://raw.githubusercontent.com/anopows/cost-bubble/main/scripts/install.p
 
 ## How estimates work
 
-Cost Bubble reads local usage records and applies public API prices in US dollars. It downloads public rates from [LiteLLM](https://github.com/BerriAI/litellm) and includes a copy for offline use. It doesn’t upload your chats. Your subscription or invoice may differ from these estimates.
+Cost Bubble reads your local chat logs and estimates costs using public USD API prices from [LiteLLM](https://github.com/BerriAI/litellm) (with a built-in offline copy). Your chats stay on your machine. Subscription plans and actual bills may differ from API estimates.
 
-- **Today** includes usage recorded for the same app since local midnight, including command-line sessions when they share the same logs.
-- **Cache warnings** use the main chat’s latest request. Low reuse takes priority over idle time.
-- **Agents** count once in the parent chat. Cost Bubble excludes the known free Codex automatic reviewer.
-- **≥** marks a subtotal when some prices are missing. **—** means the value is unavailable.
+- **Daily totals** include usage recorded for the active app since local midnight, including CLI sessions in the same logs.
+- **Subagents** count once under the parent chat. The free Codex automatic reviewer is excluded.
+- **≥** marks a partial total when a model price is missing. A dash means a value is unavailable.
 
 <details>
-<summary>Controls, updates, and removal</summary>
+<summary>Controls, custom log paths, updates, and uninstall</summary>
 
-Drag the bubble to move it. Hover and select **−** or **+** to resize it. Click to keep the panel open. Click outside or select **×** to close it.
-
-For custom log locations, set `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. To update, run the installer again or download the latest release.
-
-**Uninstall**
-
-- **macOS** — Quit Cost Bubble. If you used a command-line installer, run `launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"` and remove `~/Library/LaunchAgents/io.github.anopows.cost-bubble.plist`. Remove the app from its install folder. The command-line installer uses `~/Applications`. The optional cache lives in `~/Library/Caches/io.github.anopows.cost-bubble/`.
-- **Windows** — Open **Settings → Apps → Installed apps** and uninstall Cost Bubble.
-- **Linux** — For a Debian package, run `sudo apt remove cost-bubble`. For an AppImage, remove the file. The shell installer’s AppImage and launcher default to `~/.local/bin/cost-bubble` and `~/.local/share/applications/cost-bubble.desktop`.
+- **Move and resize** — Drag the bubble to reposition it. Hover and click **−** or **+** to scale it. Click to pin the breakdown open, and click outside or **×** to close it.
+- **Custom log directories** — Set `CODEX_HOME` or `CLAUDE_CONFIG_DIR` if your logs live outside the default locations.
+- **Update** — Re-run your installer command or download the latest release archive.
+- **Uninstall**
+  - **macOS** — Quit Cost Bubble. If installed via CLI, run `launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"` and delete `~/Library/LaunchAgents/io.github.anopows.cost-bubble.plist`. Remove the app from `~/Applications` (or `/Applications`). Optional cache lives in `~/Library/Caches/io.github.anopows.cost-bubble/`.
+  - **Windows** — Remove **Cost Bubble** in **Settings → Apps → Installed apps**.
+  - **Linux** — Run `sudo apt remove cost-bubble` for `.deb`, or delete the AppImage (`~/.local/bin/cost-bubble` and `~/.local/share/applications/cost-bubble.desktop` for the shell installer).
 
 </details>
 
 ---
 
-[Release notes](docs/release-2.0.md) · [Build and test](v1/README.md) · [macOS signing](docs/signed-releases.md) · [MIT license](LICENSE)
+[Release notes](docs/release-3.0.md) · [Build and test](v1/README.md) · [macOS signing](docs/signed-releases.md) · [MIT license](LICENSE)
