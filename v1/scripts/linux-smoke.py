@@ -177,6 +177,20 @@ def test(binary):
                 return not window(title)
             except subprocess.CalledProcessError:
                 return True
+        def options_visible():
+            for wid in re.findall(r"^\s+(0x[\da-f]+) ", run("xwininfo", "-root", "-children"), re.MULTILINE):
+                if "_NET_WM_WINDOW_TYPE_POPUP_MENU" in run("xprop", "-id", wid, "_NET_WM_WINDOW_TYPE"):
+                    if "IsViewable" in run("xwininfo", "-id", wid):
+                        return True
+            return False
+        # Give the refresh timer time to re-enter the menu loop before dismissal.
+        for _ in range(2):
+            point(300, 19)
+            run("xdotool", "click", "1")
+            wait_for("native options menu", options_visible)
+            time.sleep(.4)
+            run("xdotool", "key", "Escape")
+            wait_for("options dismissal", lambda: not options_visible())
         # Pin the compact spend stack while Pocket is open.
         point(40, 12)
         time.sleep(.6)

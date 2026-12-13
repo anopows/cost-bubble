@@ -143,6 +143,25 @@ try {
     $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+18*$scale)
     Wait-For 'Pocket hover' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 105*$scale }
     $r=Bounds $pill
+    # A native popup uses the system menu window class. Dismiss it on the fixture
+    # after several refresh ticks, then check the same button can reopen it.
+    function OptionsVisible {
+        $menu = [Desktop]::FindWindow('#32768', [NullString]::Value)
+        $ownerPid = [uint32]0
+        [void][Desktop]::GetWindowThreadProcessId($menu, [ref]$ownerPid)
+        return $ownerPid -eq $hud.Id -and [Desktop]::IsWindowVisible($menu)
+    }
+    foreach ($attempt in 1..2) {
+        $null=[Desktop]::SetCursorPos($r.Right-36*$scale,$r.Top+19*$scale)
+        Click
+        Wait-For 'native options menu' { OptionsVisible }
+        Start-Sleep -Milliseconds 400
+        $null=[Desktop]::SetCursorPos($point.X,$point.Y)
+        Click
+        Wait-For 'options dismissal' { !(OptionsVisible) }
+        $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+18*$scale)
+        Wait-For 'hover after menu' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 105*$scale }
+    }
     $null=[Desktop]::SetCursorPos($r.Left+40*$scale,$r.Top+12*$scale)
     Start-Sleep -Milliseconds 600
     Click

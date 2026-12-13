@@ -1,16 +1,16 @@
-# Cost Bubble 3.0.0
+# Cost Bubble 3.0.1
 
-## Local Mac options menu fix, 13 December 2026
+## Release candidate, 13 December 2026
 
-On `main`, the signed Apple silicon build in `~/Applications/Cost Bubble.app` supersedes the local installation described below. GitHub and npm still have the original 3.0.0. Its universal app and preferences are in `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261213-231954-before-menu-deadlock/`. The intermediate build in `20261213-232254-before-menu-keyboard/` still intercepted Escape.
+The 3.0.1 patch includes the floating menu fix from `f2dfd77`. See the [release notes](../docs/release-3.0.1.md) and [signing procedure](../docs/signed-releases.md). The original 3.0.0 universal app and preferences are in `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261213-231954-before-menu-deadlock/`. The intermediate build in `20261213-232254-before-menu-keyboard/` still intercepted Escape.
 
 Opening the floating panel’s ≡ menu on 3.0.0 froze the app. A live sample showed AppKit processing the timer callback inside the menu event loop. That callback waited on the controller mutex still held by the same thread in `dispatch_action`. The dispatcher now releases the lock after copying menu settings. While the native popup is tracking, the controller pauses polling and yields Escape to the menu. The webview opens the menu on a completed click so it receives mouse-up.
 
 All 38 Rust tests, the release build, WebKit and Chromium panel and tray smoke tests, Developer ID signature and installed reader checks passed. The panel test covers two consecutive clicks. For native verification, hover the Codex strip, open ≡, leave it open through several polls, dismiss and move away. Repeat with Escape, an outside click and Actual size at 100% zoom. All three passed consecutively here with one process, Codex frontmost and the 420 × 322 panel returning to 420 × 36. Preferences matched the original. Before publishing a patch, check the native popup on Windows and Linux and the Appearance submenu in fullscreen macOS Spaces.
 
-## Published 13 December 2026
+## Previous release 3.0.0, 13 December 2026
 
-[GitHub v3.0.0](https://github.com/anopows/cost-bubble/releases/tag/v3.0.0) and [npm 3.0.0](https://www.npmjs.com/package/cost-bubble/v/3.0.0) are latest. The tag, `release/3.0.0` and the published `main` point to `33bc404`. Continue development in `v1/` on `main`. Keep the versioned ZIP available for the signed installer. See [the release notes](../docs/release-3.0.md) and [signing procedure](../docs/signed-releases.md).
+[GitHub v3.0.0](https://github.com/anopows/cost-bubble/releases/tag/v3.0.0) and [npm 3.0.0](https://www.npmjs.com/package/cost-bubble/v/3.0.0) were published from `33bc404`. Continue development in `v1/` on `main`. Keep the versioned ZIP available for the signed installer. See [the release notes](../docs/release-3.0.md) and [signing procedure](../docs/signed-releases.md).
 
 The owner chose Antigravity’s [illustrated README](../README.md). The compact example and three warnings match the original selection. Three new captures use the same fixtures and callouts with the 3.0 context row and return bar. The chat is staged with sample data. All seven public images matched the files in the release. Only those seven images are packaged by npm.
 
