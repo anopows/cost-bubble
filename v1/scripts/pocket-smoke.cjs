@@ -73,6 +73,8 @@ const assert = require('node:assert');
     const state = {
       expanded: false,
       composer: false,
+      minimized: false,
+      stripOffset: 0,
       opensUp: false,
       provider: 'codex',
       order: 'Cost',
@@ -319,7 +321,30 @@ const assert = require('node:assert');
     await p.locator('.back').click();
     assert(await p.locator('.spendbar').evaluate(e =>
       Math.abs(e.lastElementChild.getBoundingClientRect().right - e.getBoundingClientRect().right) < 1));
+    // Mirror the 288 point composer and tighter or zoomed layouts. The panel
+    // can extend to either side while the compact targets stay in place.
+    state.minimized = true;
     state.rows.length = 2;
+    for (const [w, z, offset] of [[260, 1, 76], [204, 1, 20], [188, 1.4, 0], [364, 1.4, 106]]) {
+      state.expanded = false;
+      state.zoom = z;
+      state.stripOffset = 0;
+      state.activeDetailRowId = state.activeDetailPart = null;
+      await emit(w, Math.round(30 * z));
+      await check(['minimized', w, z]);
+      assert.equal(await p.locator('.twin button').count(), 4);
+      state.expanded = true;
+      state.stripOffset = offset;
+      await emit(Math.round(336 * z), 300);
+      const strip = await p.locator('.twin-line').boundingBox();
+      assert(Math.abs(strip.x - 1 - offset) < 1);
+      assert(Math.abs(strip.y + strip.height - p.viewportSize().height + 1) < 1);
+      for (const part of ['today', 'price', 'tokens', 'cache']) {
+        await select('.twin [data-part="' + part + '"]', 'a', part);
+      }
+    }
+    state.minimized = false;
+    state.stripOffset = 0;
     row.id = '__idle__';
     row.daily = false;
     row.current = false;
@@ -332,12 +357,14 @@ const assert = require('node:assert');
       state.partial = zoom === 1.4;
       state.headerTotal = state.partial ? '$1234.56' : '$27.67';
       const width = Math.round((state.partial ? 144 : 112) * zoom);
+      state.stripOffset = 0;
       await emit(width, Math.round(26 * zoom));
       await check(['new chat', zoom]);
       const text = await p.locator('.twin').innerText();
       assert(text.includes(state.headerTotal) && text.includes('today'));
       assert(!/New chat|Cache|—|%/.test(text));
       state.expanded = true;
+      state.stripOffset = Math.round(336 * zoom) - width;
       await emit(Math.round(336 * zoom), 140);
       await check(['new chat expanded', zoom]);
       const strip = await p.locator('.twin-line').boundingBox();

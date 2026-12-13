@@ -45,6 +45,8 @@ export interface PillState {
   width: number;
   compactWidth: number;
   composer: boolean;
+  minimized: boolean;
+  stripOffset: number;
   opensUp: boolean;
   order: 'Decay' | 'Cost' | 'Recent';
   pinned: boolean;

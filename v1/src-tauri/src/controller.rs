@@ -56,6 +56,9 @@ pub struct PillState {
     #[serde(rename = "compactWidth")]
     pub compact_width: f64,
     pub composer: bool,
+    pub minimized: bool,
+    #[serde(rename = "stripOffset")]
+    pub strip_offset: f64,
     #[serde(rename = "opensUp")]
     pub opens_up: bool,
     pub order: String,
@@ -154,6 +157,23 @@ fn uses_composer(s: &Surface) -> bool {
     { let _ = s; false }
 }
 
+// The editor can be substantially narrower than the window with side panes open.
+// Shrink only the strip. Its detail panel needs room for labels and amounts.
+fn composer_strip(s: &Surface, panel: f64, zoom: f64) -> (f64, bool) {
+    #[cfg(target_os = "macos")]
+    if let Some(card) = s.codex_composer {
+        let left = card.x.max(s.frame.x).max(s.screen_visible.x) + 8.0;
+        let right = card.max_x().min(s.frame.max_x()).min(s.screen_visible.max_x()) - 8.0;
+        let available = (right.floor() - left.ceil()).max(1.0);
+        let minimized = available.min(panel) < (420.0 * zoom).round();
+        let target = if minimized { (260.0 * zoom).round() } else { panel };
+        return (target.min(available).min(panel), minimized);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (s, zoom);
+    (panel, false)
+}
+
 fn draft_width(total: Option<&DailyTotal>, zoom: f64) -> f64 {
     let extra = total.map_or(0, |t| {
         t.display().len().saturating_sub(6) + if t.partial { 2 } else { 0 }
@@ -215,7 +235,7 @@ fn codex_origin(
     let right = s.frame.max_x().min(s.screen_visible.max_x()) - 6.0;
     let top = s.frame.y.max(s.screen_visible.y);
     if let Some(card) = s.codex_composer {
-        let x = (card.max_x() - 8.0 - compact).min(right - compact).max(left);
+        let x = (card.max_x().min(right + 6.0) - 8.0 - compact).max(left);
         let y = card.y - height - 10.0;
         if y >= top {
             return Some((x.round(), y.round()));
@@ -1333,7 +1353,8 @@ impl HudController {
         let height = if draft {
             (26.0 * z).round()
         } else if uses_composer(&surface) {
-            (36.0 * z).round()
+            let (_, minimized) = composer_strip(&surface, width, z);
+            (if minimized { 30.0 } else { 36.0 } * z).round()
         } else {
             (row_h + 2.0 * pad_y).round()
         };
@@ -1651,10 +1672,14 @@ impl HudController {
         let warning = rows[0].cache_idle || rows[0].cache_warn_percent.is_some();
         let total = self.raw_daily_total.get(&provider);
         let draft = composer && self.idle_surface;
+        let (strip_width, minimized) = self.last_surface.as_ref()
+            .filter(|_| composer && !draft)
+            .map(|s| composer_strip(s, self.pill_frame.width, z))
+            .unwrap_or((self.pill_frame.width, false));
         let compact_width = if draft {
             draft_width(total, z).min(self.pill_frame.width).min(visible.width)
         } else if composer {
-            self.pill_frame.width.min(visible.width)
+            strip_width.min(visible.width)
         } else {
             (twin_width(warning, total) * z).round().min(self.pill_frame.width).min(visible.width)
         };
@@ -1677,7 +1702,33 @@ impl HudController {
         let opens_up = composer && self.pill_frame.y > visible.mid_y();
         // The webview lays out at the requested width before we resize its
         // window. Hold the existing frame until the first measured height.
-        let width = if expanded { self.pill_frame.width.min(visible.width) } else { compact_width };
+        let width = if expanded {
+            let preferred = self.pill_frame.width.min(visible.width);
+            if minimized {
+                preferred.min((self.prefs.preferred_width().max(310.0) * z).round())
+            } else {
+                preferred
+            }
+        } else {
+            compact_width
+        };
+        // Keep the strip under the pointer even when the panel has to expand
+        // rightward near the left edge of a display or a provider window.
+        let (left, right) = (visible.x, visible.max_x());
+        #[cfg(target_os = "macos")]
+        let (left, right) = self.last_surface.as_ref()
+            .filter(|s| s.provider == Provider::Codex)
+            .map_or((left, right), |s| {
+                let bound = right.min(s.frame.max_x());
+                (s.frame.x.min(bound - width).max(left), bound)
+            });
+        let x = if composer {
+            self.pill_frame.x + compact_width - width
+        } else {
+            self.pill_frame.x
+        };
+        let panel_x = x.min(right - width).max(left).round();
+        let strip_offset = (self.pill_frame.x - panel_x).clamp(0.0, (width - compact_width).max(0.0));
         let height = if expanded { self.detail_measured_height } else { Some(self.pill_frame.height) };
         if let Some(height) = height {
             let height = if opens_up {
@@ -1686,17 +1737,8 @@ impl HudController {
                 height.min(visible.height)
             }.round();
             let y = if opens_up { self.pill_frame.max_y() - height } else { self.pill_frame.y };
-            let right = visible.max_x();
-            #[cfg(target_os = "macos")]
-            let right = self.last_surface.as_ref().filter(|s| s.provider == Provider::Codex)
-                .map_or(right, |s| right.min(s.frame.max_x()));
-            let x = if draft {
-                self.pill_frame.x + compact_width - width
-            } else {
-                self.pill_frame.x
-            };
             let frame = Rect {
-                x: x.min(right - width).max(visible.x).round(),
+                x: panel_x,
                 y: y.min(visible.max_y() - height).max(visible.y).round(),
                 width, height,
             };
@@ -1742,6 +1784,8 @@ impl HudController {
             width,
             compact_width,
             composer,
+            minimized,
+            strip_offset,
             opens_up,
             order: self.prefs.session_order.as_str().to_string(),
             pinned: self.pinned,
@@ -2180,7 +2224,7 @@ impl HudController {
         if let Some(cursor) = self.platform.cursor_position() {
             self.dragging = true;
             self.drag_start_cursor = cursor;
-            let drag_x = if self.idle_surface && self.last_surface.as_ref().is_some_and(uses_composer) {
+            let drag_x = if self.last_surface.as_ref().is_some_and(uses_composer) {
                 self.pill_frame.x
             } else {
                 self.panel_frame.x
@@ -2214,7 +2258,7 @@ impl HudController {
             &surface,
             self.drag_start_origin.0 + dx,
             self.drag_start_origin.1 + dy,
-            if self.idle_surface && uses_composer(&surface) {
+            if uses_composer(&surface) {
                 self.panel_frame.width
             } else {
                 self.pill_frame.width
@@ -2355,6 +2399,27 @@ mod placement_tests {
                 height: 48.0,
             }),
         }
+    }
+
+    #[test]
+    fn compact_strip_fits_visible_composer_and_restores_at_threshold() {
+        let mut s = codex();
+        let card = Rect { x: 187., y: 730., width: 288., height: 98. };
+        s.codex_composer = Some(card);
+        let (width, mini) = composer_strip(&s, 420., 1.);
+        assert!(mini);
+        assert_eq!(width, 260.);
+        assert_eq!(codex_origin(&s, None, width, 30., 420.), Some((207., 690.)));
+        for (w, zoom, expected, mini) in [
+            (220., 1., 204., true), (435., 1., 260., true),
+            (436., 1., 420., false), (500., 1.4, 364., true),
+            (680., 1.4, 588., false),
+        ] {
+            s.codex_composer = Some(Rect { width: w, ..card });
+            assert_eq!(composer_strip(&s, 420. * zoom, zoom), (expected, mini));
+        }
+        s.screen_visible.width = 424.;
+        assert_eq!(composer_strip(&s, 420., 1.), (221., true));
     }
 
     #[test]

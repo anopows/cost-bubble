@@ -89,17 +89,21 @@ function twin(row: DisplayRow, s: PillState) {
       ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 14A9 9 0 0 1 10 3.4 9 9 0 1 0 20.6 14Z"/></svg>'
       : '';
     const amount = cost(row.amount, row.partial);
+    const mini = s.minimized;
+    const gauge = fraction === null ? '' : `<i style="--fill:${fill}%"></i>`;
+    const layers = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m2 5 6-3 6 3-6 3zM2 8l6 3 6-3M2 11l6 3 6-3"/></svg>';
+    const reuse = row.cacheIdle ? moon + '<span>Idle</span>' : layers + `<span>${hit(row)}</span>`;
     return `<div class="twin" ${attrs}>
       <span class="strip-price">
         <button data-part="price" aria-label="Session cost ${amount}"><b>${amount}</b></button>
         <button data-part="today" aria-label="All sessions today ${today}"><small>${today} today</small></button>
       </span>
       <button data-part="tokens" class="strip-tokens${fill >= 90 ? ' high' : ''}" aria-label="Context ${metric(used)} of ${metric(limit)} tokens ${percent}">
-        ${fraction === null ? '' : `<i style="--fill:${fill}%"></i>`}
-        <span><b>${metric(used)}</b> / ${metric(limit)}</span>
-        ${percent ? `<strong>${percent}</strong>` : ''}
+        ${gauge || (mini ? '<i style="--fill:0%"></i>' : '')}
+        ${mini ? '' : `<span><b>${metric(used)}</b> / ${metric(limit)}</span>`}
+        ${percent || mini ? `<strong>${percent || metric(used)}</strong>` : ''}
       </button>
-      <button data-part="cache" class="strip-cache${warning ? ' warning' : ''}">${moon}${cache}</button>
+      <button data-part="cache" aria-label="${cache}" class="strip-cache${warning ? ' warning' : ''}">${mini ? reuse : moon + cache}</button>
     </div>`;
   }
   return `<div class="twin${warning ? ' warned' : ''}" ${attrs}>
@@ -336,7 +340,9 @@ function render() {
   shell.classList.toggle('opens-up', s.opensUp);
   const draft = s.composer && current.id === '__idle__';
   shell.classList.toggle('draft', draft);
-  line.style.height = s.composer ? Math.round((draft ? 26 : 36) * s.zoom) - 2 + 'px' : '';
+  shell.classList.toggle('minimized', s.minimized);
+  line.style.setProperty('--offset', s.stripOffset == null ? 'auto' : s.stripOffset + 'px');
+  line.style.height = s.composer ? Math.round((draft ? 26 : s.minimized ? 30 : 36) * s.zoom) - 2 + 'px' : '';
   const header = twin(current, s);
   if (header !== lastHeader) {
     line.querySelector('.twin')?.remove();
@@ -348,7 +354,10 @@ function render() {
     // breakdown at its preferred zoom and shrink only the compact strip.
     const strip = line.querySelector<HTMLElement>('.twin')!;
     strip.style.fontSize = '';
+    strip.classList.remove('stacked', 'icons-only');
     const available = s.compactWidth - 2;
+    if (s.minimized && strip.scrollWidth > available) strip.classList.add('stacked');
+    if (s.minimized && strip.scrollWidth > available) strip.classList.add('icons-only');
     if (strip.scrollWidth > available) {
       strip.style.fontSize = (available - 5) / strip.scrollWidth + 'em';
     }

@@ -6,6 +6,9 @@ use tauri::{AppHandle, Manager};
 
 use crate::prefs::{SessionOrder, Theme};
 
+#[cfg(target_os = "macos")]
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../icons/tray-mac.png");
+#[cfg(not(target_os = "macos"))]
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../icons/tray-template.png");
 
 pub const TRAY_ID: &str = "cost-bubble-tray";
