@@ -1,10 +1,18 @@
 # Cost Bubble 3.0.0
 
-## Release candidate, 13 December 2026
+## Published 13 December 2026
 
-The owner selected the Antigravity README. The [guide](../README.md) uses the selected Codex example and three warnings unchanged, plus three recaptured breakdowns from the 3.0 UI with the same sample data and annotations. The npm file list selects these seven images. See [the release notes](../docs/release-3.0.md) and [signing procedure](../docs/signed-releases.md). Build the Windows and Linux artifacts on `release/3.0.0` and verify against the signed manifest before promoting the same commit to `main` and tagging it. Earlier local build notes below describe pre-release checks.
+[GitHub v3.0.0](https://github.com/anopows/cost-bubble/releases/tag/v3.0.0) and [npm 3.0.0](https://www.npmjs.com/package/cost-bubble/v/3.0.0) are latest. The tag, `release/3.0.0` and the published `main` point to `33bc404`. Continue development in `v1/` on `main`. Keep the versioned ZIP available for the signed installer. See [the release notes](../docs/release-3.0.md) and [signing procedure](../docs/signed-releases.md).
 
-## Mac breakdowns on main, 13 December 2026
+The owner chose Antigravity’s [illustrated README](../README.md). The compact example and three warnings match the original selection. Three new captures use the same fixtures and callouts with the 3.0 context row and return bar. The chat is staged with sample data. All seven public images matched the files in the release. Only those seven images are packaged by npm.
+
+All 38 workspace tests passed. Both WebKit and Chromium passed the floating panel and tray smoke tests. [Native CI](https://github.com/anopows/cost-bubble/actions/runs/49168572657), the [Mac build](https://github.com/anopows/cost-bubble/actions/runs/49168572661) the [main branch checks](https://github.com/anopows/cost-bubble/actions/runs/49169840451) and the [release workflow](https://github.com/anopows/cost-bubble/actions/runs/49169883372) passed. Windows and Linux used the automated desktop fixtures. All seven public downloads matched SHA-256. The signed universal Mac app passed Apple notarization, stapling, Gatekeeper and its bundled reader check.
+
+Both the packed installer and the registry install passed live Codex hover on this Mac (420 × 36 to 420 × 322 and back, stable bottom edge and focus). The public npm tarball matched the tested archive byte for byte. `npx cost-bubble@latest install` installed the same binary in `~/Applications/Cost Bubble.app`. The login agent is running and preferences matched. The pre-upgrade app, preferences and agent are in `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261213-230319-before-3.0.0/`.
+
+Next check real-account chat switching on Windows and Linux, Mac focus and Escape across OS versions, and the menu in fullscreen Spaces with multiple active providers. The dated notes below describe development before the release.
+
+## Pre-release Mac breakdowns, 13 December 2026
 
 The owner selected the return bar (B). The composer panel now keeps **Back to overview** beside the strip, including in clipped views. A second press on the active statistic or Escape returns to the current chat. Escape on Overview collapses the panel. Native Escape while hovering is routed to the webview so it can also exit locally opened pages. Other chats’ details keep the current strip available for switching, including Today to reopen the list. Context separates remaining capacity, latest input and cumulative usage. Cost shows shares, Cache compares the latest call and today, and Today labels its session columns. Non-composer views retain their old navigation.
 
@@ -14,7 +22,7 @@ On the secondary display, a click twice reproduced Cost Bubble taking focus and 
 
 The final signed installation passed the workspace tests, build, signature and bundled reader checks. The existing login agent restarted and preferences matched. With Codex frontmost, the 420 × 36 strip expanded to 420 × 322 on hover and 420 × 333 on Context. Both the return bar and a repeated context click restored 420 × 322 at the same bottom edge without the HUD taking focus. Next check physical Escape and the other two providers live. The release README now reflects the updated panels.
 
-## Local macOS test on main, 13 December 2026
+## Pre-release local macOS tests, 13 December 2026
 
 The signed build installed on this Mac includes faster first usage in `src-tauri/src/controller.rs`. For up to 45 seconds after selecting a thread with no reported history, the strip and breakdown show … while waiting. Empty context reads expire after 250 ms for Codex and Claude or 1 second for Antigravity. The first positive context triggers one early provider report if usage is still missing. The regular 12-second active context and 20-second report intervals otherwise remain in place. The previous app and preferences are in `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261213-221948-before-first-usage/`.
 
