@@ -1,4 +1,18 @@
-# Cost Bubble 3.0.1
+# Cost Bubble 3.1.0
+
+## 15 December 2026
+
+[GitHub v3.1.0](https://github.com/anopows/cost-bubble/releases/tag/v3.1.0) is published. The tag and `release/3.1.0` point to `d3361b5` on `main`. Continue in `v1/`. Keep each versioned Mac ZIP available for the CLI installer. See [release notes](../docs/release-3.1.0.md) and [signing instructions](../docs/signed-releases.md).
+
+The app checks GitHub at launch, every 24 hours and on demand. A failed check retries in an hour. `src-tauri/src/updates.rs` accepts stable numeric release tags only. The expanded overview and tray link to the release page. The Mac menu bar adds an ↑. No automatic installation. Versions before 3.1 need one manual update. The tray omits whole provider rows for known zero totals and retains sub-cent and incomplete estimates. The Mac popover shrinks to fit. The Codex model picker fix below is included.
+
+All 40 workspace tests passed. The separate live update test read 3.0.1 before publication and 3.1.0 afterward. Chromium and WebKit passed the floating panel and tray tests with simulated newer releases. Tray tests cover all-zero, two- and three-provider layouts, restoring a hidden app and keeping the lower controls accessible. Live on this Mac the shortened tray showed one provider, Check again, Accessibility Settings and Quit. A real upgrade notification awaits the next stable version.
+
+The signed universal build passed notarization, stapling, Gatekeeper and the bundled reader. The [Mac build](https://github.com/anopows/cost-bubble/actions/runs/49491540228) passed. Both Windows and both Linux [packaging jobs](https://github.com/anopows/cost-bubble/actions/runs/49491540290) passed with desktop fixtures. All seven public installers matched SHA-256. The packed installer installed the verified app to `~/Applications/Cost Bubble.app`. The login agent is running and preferences matched. The pre-3.1 app, preferences and login agent are in `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261215-084309-before-3.1.0/`.
+
+GitHub cancelled the redundant macOS matrix job on the release branch while it was queued. The [complete main matrix](https://github.com/anopows/cost-bubble/actions/runs/49493440126), [Mac main build](https://github.com/anopows/cost-bubble/actions/runs/49493440035), [tag](https://github.com/anopows/cost-bubble/actions/runs/49493440393) and [release workflow](https://github.com/anopows/cost-bubble/actions/runs/49493460981) passed on the identical commit.
+
+**Next finish npm publication.** npm sign-in succeeded, but two five-minute publish verifications expired (HTTP 202 followed by 404). The public latest tag still points to 3.0.1. With the owner present to finish the browser verification, check the registry again and publish `~/work/Codex/2026-12-15/cos/work/release-3.1.0-rows/cost-bubble-3.1.0.tgz` with `npm publish <tarball> --access public --tag latest`. Its SHA-256 is `3ca17acd4723db0c9c8ff682eeeadb75637df9ad1eb65fec0a06a93d7dfaf464`. Use only the `-rows` artifact. Compare the registry package byte for byte, then run `npx cost-bubble@latest install` and verify the installed binary, login agent and preferences.
 
 ## macOS Codex picker fix on main, 15 December 2026
 
@@ -6,11 +20,11 @@ The local Apple silicon build in `~/Applications/Cost Bubble.app` now hides the 
 
 Live regression check on this Mac in a new chat and an ongoing thread — open the composer model menu, click the model row to reach the full list, hold it open over a one-second layout refresh, then press Escape. Before the fix the strip covered the model row and the new-chat total overlapped the list. With the fix the panel was absent from the first sample after the click through both menus. Escape restored the 112 × 26 total and 420 × 36 strip at their original coordinates. No model was changed.
 
-All 38 workspace tests, the Tauri app build, Developer ID signature verification and installed reader check passed. The login agent restarted and preferences matched. The original 3.0.1 app, preferences and login agent are under `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261215-005914-before-picker-fix/`. The intermediate build with the fade is in the sibling `20261215-010040-before-picker-fade-fix/` folder. GitHub and npm releases remain at 3.0.1. Recheck after Codex changes its composer hierarchy. The fullscreen Spaces follow-up below is separate.
+All 38 workspace tests, the Tauri app build, Developer ID signature verification and installed reader check passed. The login agent restarted and preferences matched. The original 3.0.1 app, preferences and login agent are under `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261215-005914-before-picker-fix/`. The intermediate build with the fade is in the sibling `20261215-010040-before-picker-fade-fix/` folder. This initial local patch preceded the 3.1.0 release. Recheck after Codex changes its composer hierarchy. The fullscreen Spaces follow-up below is separate.
 
-## Published 13 December 2026
+## Previous release 3.0.1, 13 December 2026
 
-[GitHub v3.0.1](https://github.com/anopows/cost-bubble/releases/tag/v3.0.1) and [npm 3.0.1](https://www.npmjs.com/package/cost-bubble/v/3.0.1) are latest. The tag and `release/3.0.1` point to `79e9f38`, the release commit on `main`. Continue in `v1/` on `main`. Keep the versioned Mac ZIP available for the installer. See the [patch notes](../docs/release-3.0.1.md) and [signing procedure](../docs/signed-releases.md).
+[GitHub v3.0.1](https://github.com/anopows/cost-bubble/releases/tag/v3.0.1) and [npm 3.0.1](https://www.npmjs.com/package/cost-bubble/v/3.0.1) were published. The tag and `release/3.0.1` point to `79e9f38`, the release commit on `main`. Continue in `v1/` on `main`. Keep the versioned Mac ZIP available for the installer. See the [patch notes](../docs/release-3.0.1.md) and [signing procedure](../docs/signed-releases.md).
 
 The ≡ menu fix is in `f2dfd77`. A live sample of 3.0.0 showed AppKit calling the refresh timer inside the menu loop while the same thread held the controller mutex. The dispatcher now releases it before opening the menu. Polling and HUD hotkeys pause while the native popup tracks. The webview opens it on a completed click.
 
