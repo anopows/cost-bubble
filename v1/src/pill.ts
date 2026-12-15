@@ -466,8 +466,11 @@ function render() {
     }
   }
   const toolbar = s.composer ? `<div class="strip-tools">${panelTitle(s, row)}${controls()}</div>` : '';
+  const update = s.update && page === 'main'
+    ? `<button class="kv release" data-cmd="update"><span>Cost Bubble ${esc(s.update)} available</span><b>View ↗</b></button>`
+    : '';
   const body = s.expanded
-    ? toolbar + (s.notice ? '<p>' + esc(s.notice) + '</p>' : '') + panel(s, row, s.breakdown)
+    ? toolbar + update + (s.notice ? '<p>' + esc(s.notice) + '</p>' : '') + panel(s, row, s.breakdown)
     : '';
   if (body !== lastBody) {
     const scroll = pocket.querySelector('.thread-list')?.scrollTop;
@@ -511,7 +514,9 @@ window.addEventListener('pointermove', (e) => {
 
 // Finish the webview click before native menu tracking takes over mouse events.
 appEl.addEventListener('click', (e) => {
-  if ((e.target as Element | null)?.closest('[data-cmd="menu"]')) {
+  if ((e.target as Element | null)?.closest('[data-cmd="update"]')) {
+    void invoke('update_action');
+  } else if ((e.target as Element | null)?.closest('[data-cmd="menu"]')) {
     void invoke('hud_command', { cmd: 'open_options' });
   }
 });
@@ -530,7 +535,7 @@ appEl.addEventListener('pointerdown', (e) => {
   const ctrlBtn = el?.closest<HTMLElement>('[data-cmd]');
   if (ctrlBtn) {
     const cmd = ctrlBtn.dataset.cmd!;
-    if (cmd === 'menu') return;
+    if (cmd === 'menu' || cmd === 'update') return;
     if (cmd === 'zoom_in') {
       void invoke('hud_command', { cmd: 'zoom_step', value: 1 });
     } else if (cmd === 'zoom_out') {

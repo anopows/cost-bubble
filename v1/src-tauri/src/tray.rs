@@ -123,6 +123,10 @@ pub fn build_tray_menu(
     menu.append(&zreset)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
 
+    let update = crate::updates::status(app);
+    menu.append(&MenuItem::with_id(
+        app, "update", update.label(), !update.checking || update.available.is_some(), None::<&str>,
+    )?)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Cost Bubble", true, None::<&str>)?;
     menu.append(&quit)?;
     Ok(menu)
@@ -137,19 +141,21 @@ pub fn update_tray(
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    if let Some(s) = summary {
-        let formatted = s.total.display();
-        #[cfg(target_os = "macos")]
-        let _ = tray.set_title(Some(format!(" {}", status_price(s.total.cost))));
-        let _ = tray.set_tooltip(Some(format!("Cost Bubble — Today: {}", formatted)));
-    } else {
-        #[cfg(target_os = "macos")]
-        let _ = tray.set_title(Some(""));
-        let _ = tray.set_tooltip(Some("Cost Bubble"));
+    let update = crate::updates::status(app);
+    let mut tooltip = summary.map_or_else(|| "Cost Bubble".to_string(),
+        |s| format!("Cost Bubble — Today: {}", s.total.display()));
+    if update.available.is_some() {
+        tooltip.push_str(&format!(" · {}", update.label()));
     }
+    let _ = tray.set_tooltip(Some(tooltip));
     #[cfg(target_os = "macos")]
     {
         use tauri::Emitter;
+        let mut title = summary.map_or_else(String::new, |s| format!(" {}", status_price(s.total.cost)));
+        if update.available.is_some() {
+            title.push_str(" ↑");
+        }
+        let _ = tray.set_title(Some(title));
         let _ = app.emit_to("tray", "tray-settings", (hud_hidden, zoom));
     }
     #[cfg(not(target_os = "macos"))]
@@ -260,6 +266,7 @@ pub fn handle_tray_menu_event(app: &AppHandle, id: &str) {
         #[cfg(target_os = "macos")]
         "opt_remember_position" => crate::dispatch_action(app, crate::HudAction::ToggleRememberPosition),
         "opt_reset_pos" => crate::dispatch_action(app, crate::HudAction::ResetPosition),
+        "update" => crate::updates::update_action(app.clone()),
         "quit" => app.exit(0),
         _ => {}
     }

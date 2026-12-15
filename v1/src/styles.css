@@ -481,6 +481,13 @@ body {
   min-height: 2.4em;
   text-align: left;
 }
+.pocket .release {
+  color: var(--purple);
+  background: rgba(var(--fg-rgb), 0.06);
+  padding: 0.35em 0.6em;
+  margin: 0.25em 0;
+  font-weight: 550;
+}
 .pocket .kv b,
 .pocket .thread-entry button:last-child,
 .pocket .foot span:last-child {

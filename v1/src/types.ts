@@ -55,6 +55,7 @@ export interface PillState {
   headerTotal: string;
   headerSuffix: string;
   notice: string | null;
+  update: string | null;
   rows: DisplayRow[];
   activeDetailRowId: string | null;
   activeDetailPart: RowPart | null;

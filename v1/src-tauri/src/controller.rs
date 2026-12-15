@@ -74,6 +74,7 @@ pub struct PillState {
     #[serde(rename = "headerSuffix")]
     pub header_suffix: String,
     pub notice: Option<String>,
+    pub update: Option<String>,
     pub rows: Vec<DisplayRow>,
     #[serde(rename = "activeDetailRowId")]
     pub active_detail_row_id: Option<String>,
@@ -886,7 +887,7 @@ impl HudController {
         }
     }
 
-    fn update_tray_ui(&self, app: &AppHandle) {
+    pub(crate) fn update_tray_ui(&self, app: &AppHandle) {
         tray::update_tray(
             app,
             self.daily_summary.as_ref(),
@@ -1904,6 +1905,7 @@ impl HudController {
             partial: self.raw_daily_total.get(&provider).is_some_and(|t| t.partial),
             header_suffix: suffix,
             notice: active_notice,
+            update: crate::updates::status(app).available,
             rows,
             active_detail_row_id: locked_idx.map(|i| chats[i].id.clone()),
             active_detail_part: self.locked_detail.as_ref().map(|l| l.part),

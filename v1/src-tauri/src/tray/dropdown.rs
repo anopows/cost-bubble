@@ -20,7 +20,7 @@ use tauri::{AppHandle, Emitter, WebviewUrl, WebviewWindowBuilder};
 use crate::SharedController;
 
 const WIDTH: f64 = 324.;
-const HEIGHT: f64 = 400.;
+const HEIGHT: f64 = 433.;
 
 thread_local! {
     static MONITORS: RefCell<Vec<Retained<AnyObject>>> = const { RefCell::new(Vec::new()) };

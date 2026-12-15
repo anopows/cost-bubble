@@ -2,6 +2,7 @@ mod controller;
 mod platform;
 mod prefs;
 mod tray;
+mod updates;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,6 +17,7 @@ pub struct SharedController(pub Arc<Mutex<HudController>>);
 #[derive(Debug, Clone)]
 pub enum HudAction {
     Tick,
+    RefreshTray,
     FrontendReady(String),
     ClickRow(String, RowPart),
     HoverRow(Option<String>),
@@ -57,6 +59,7 @@ pub fn dispatch_action(app: &AppHandle, action: HudAction) {
         };
         match action {
             HudAction::Tick => ctrl.tick(&handle),
+            HudAction::RefreshTray => ctrl.update_tray_ui(&handle),
             HudAction::FrontendReady(label) => ctrl.reemit_state(&handle, &label),
             HudAction::ClickRow(row_id, part) => ctrl.on_click_row(&handle, row_id, part),
             HudAction::HoverRow(row_id) => ctrl.on_hover_row(&handle, row_id),
@@ -169,6 +172,7 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        .manage(Mutex::new(updates::Status::default()))
         .on_menu_event(|app, event| {
             tray::handle_tray_menu_event(app, event.id().as_ref());
         })
@@ -183,6 +187,7 @@ pub fn run() {
 
             let shared = Arc::new(Mutex::new(ctrl));
             app.manage(SharedController(Arc::clone(&shared)));
+            updates::start(app.handle());
 
             // Keep full reads at 120 ms. While tracking a composer,
             // sample its cached AX frame in between, with no queued backlog.
@@ -223,6 +228,8 @@ pub fn run() {
             dismiss_detail,
             hud_command,
             check_bundle,
+            updates::update_action,
+            updates::update_status,
             #[cfg(target_os = "macos")]
             tray::dropdown::tray_snapshot,
             #[cfg(target_os = "macos")]

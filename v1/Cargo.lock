@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "cost-bubble"
-version = "3.0.1"
+version = "3.1.0"
 dependencies = [
  "block2",
  "chrono",
@@ -445,10 +445,12 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
+ "semver",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
+ "ureq",
  "uuid",
  "window-vibrancy 0.6.0",
  "windows",
@@ -457,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "cost-bubble-core"
-version = "3.0.1"
+version = "3.1.0"
 dependencies = [
  "chrono",
  "dirs 5.0.1",

@@ -128,6 +128,19 @@ button('#show').onclick = () => hud('toggle_hud_visible');
 button('#minus').onclick = () => hud('zoom_step', -1);
 button('#plus').onclick = () => hud('zoom_step', 1);
 button('#scale').onclick = () => hud('zoom_reset');
+type Update = { available: string | null; checking: boolean; checked: boolean; failed: boolean };
+function showUpdate(s: Update) {
+  const el = button('#update');
+  el.disabled = s.checking && !s.available;
+  el.classList.toggle('available', !!s.available);
+  $('#update-label').textContent = s.available ? 'Cost Bubble ' + s.available + ' available'
+    : s.checking ? 'Checking for updates…' : s.failed ? 'Check failed · Retry'
+    : s.checked ? 'Up to date · Check again' : 'Check for updates';
+  $('#update .tail').textContent = s.available ? 'View ↗' : '';
+}
+button('#update').onclick = () => invoke('update_action');
+listen<Update>('update-status', ({ payload }) => showUpdate(payload))
+  .then(() => invoke<Update>('update_status')).then(showUpdate);
 button('#access').onclick = () => action('open_accessibility');
 button('#quit').onclick = () => action('quit');
 document.addEventListener('keydown', (e) => {

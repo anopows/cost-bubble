@@ -7,7 +7,7 @@ const { webkit, chromium } = require('playwright-core'),
     : await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const p = await b.newPage({
-      viewport: { width: 324, height: 400 },
+      viewport: { width: 324, height: 433 },
       colorScheme: 'dark',
       deviceScaleFactor: 2,
     });
@@ -27,6 +27,8 @@ const { webkit, chromium } = require('playwright-core'),
         transformCallback: (cb) => cb,
         invoke: async (cmd, o) => {
           if (cmd === 'plugin:event|listen') window.handlers[o.event] = o.handler;
+          if (cmd === 'update_status') return { checked: true };
+          if (cmd === 'update_action') window.commands.push(cmd);
           if (cmd === 'tray_snapshot')
             return {
               hidden: false,
@@ -61,7 +63,17 @@ const { webkit, chromium } = require('playwright-core'),
     await p.waitForSelector('#count:text("37 sessions")');
     assert(await p.isVisible('.graph'));
     const quit = await p.locator('#quit').boundingBox();
-    assert(quit.y + quit.height <= 400);
+    assert(quit.y + quit.height <= 433);
+    assert.match(await p.innerText('#update'), /Up to date/);
+    const update = (payload) => p.evaluate((payload) => window.handlers['update-status']({payload}), payload);
+    await update({ checking: true });
+    assert(await p.isDisabled('#update'));
+    await update({ failed: true });
+    assert.match(await p.innerText('#update'), /Retry/);
+    await p.click('#update');
+    await update({ available: '3.2.0' });
+    assert.match(await p.innerText('#update'), /3\.2\.0 available/);
+    await p.click('#update');
     if (process.env.PREVIEW) await p.screenshot({ path: process.env.PREVIEW });
     await p.emulateMedia({ colorScheme: 'light' });
     await p.click('.hero');
@@ -91,6 +103,8 @@ const { webkit, chromium } = require('playwright-core'),
     await p.keyboard.press('Escape');
     await p.click('#quit');
     assert.deepEqual(await p.evaluate(() => window.commands), [
+      'update_action',
+      'update_action',
       'toggle_hud_visible',
       'zoom_step',
       'zoom_step',

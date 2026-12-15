@@ -170,6 +170,16 @@ const assert = require('node:assert');
         state.expanded = true;
         await emit(Math.round((i ? 310 : 336) * zoom), 320);
         await check([provider, zoom, 'panel']);
+        if (i === 0 && zoom === 1) {
+          assert.equal(await p.locator('.release').count(), 0);
+          state.update = '3.2.0';
+          await emit(state.width, 320);
+          await p.click('.release');
+          assert(await p.evaluate(() => commands.some(([c]) => c === 'update_action')));
+          state.update = null;
+          await emit(state.width, 320);
+          assert.equal(await p.locator('.release').count(), 0);
+        }
         assert(await p.evaluate(() => window.priorHeader === document.querySelector('.twin')));
         const delta = await p.evaluate(
           () => document.querySelector('.price-stack').getBoundingClientRect().x - window.priorX,

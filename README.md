@@ -96,7 +96,7 @@ Cost Bubble reads your local chat logs and estimates costs using public USD API 
 
 - **Move and resize** — Drag the bubble to reposition it. Hover and click **−** or **+** to scale it. Click to pin the breakdown open, and click outside or **×** to close it.
 - **Custom log directories** — Set `CODEX_HOME` or `CLAUDE_CONFIG_DIR` if your logs live outside the default locations.
-- **Update** — Re-run your installer command or download the latest release archive.
+- **Updates** — Starting with 3.1.0, Cost Bubble checks GitHub for a stable release at launch and every 24 hours. Check again from the menu bar or system tray. When a new version is available, click the notice in the expanded bubble or tray to see release notes and downloads. On macOS an ↑ also appears beside the daily total. Run your installer again when you’re ready. The check sends no chat content or usage data.
 - **Uninstall**
   - **macOS** — Quit Cost Bubble. If installed via CLI, run `launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"` and delete `~/Library/LaunchAgents/io.github.anopows.cost-bubble.plist`. Remove the app from `~/Applications` (or `/Applications`). Optional cache lives in `~/Library/Caches/io.github.anopows.cost-bubble/`.
   - **Windows** — Remove **Cost Bubble** in **Settings → Apps → Installed apps**.
@@ -106,4 +106,4 @@ Cost Bubble reads your local chat logs and estimates costs using public USD API 
 
 ---
 
-[Release notes](docs/release-3.0.1.md) · [Build and test](v1/README.md) · [macOS signing](docs/signed-releases.md) · [MIT license](LICENSE)
+[Release notes](docs/release-3.1.0.md) · [Build and test](v1/README.md) · [macOS signing](docs/signed-releases.md) · [MIT license](LICENSE)
