@@ -1,5 +1,15 @@
 # Cost Bubble 3.1.1
 
+## Published on GitHub and npm, 15 December 2026
+
+[GitHub v3.1.1](https://github.com/anopows/cost-bubble/releases/tag/v3.1.1), `release/3.1.1` and the release commit on `main` point to `34767b2`. Continue in `v1/`. The [five-platform workflow](https://github.com/anopows/cost-bubble/actions/runs/49524691727) and [tag build](https://github.com/anopows/cost-bubble/actions/runs/49524691110) passed. All seven public installers matched SHA-256. The live feed returned 3.1.1 and the menu of the installed 3.1.0 build offered 3.1.1 after **Check again**.
+
+The packed installer installed 3.1.1 at `~/Applications/Cost Bubble.app`. The binary matched the notarized build. Preferences matched and the login agent restarted successfully. The previous app, preferences and agent are in `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261215-121442-before-3.1.1/`. The 420 × 36 strip expanded to 420 × 322 on hover and returned to its original position. Its bottom edge stayed at 729 pt throughout.
+
+[npm 3.1.1](https://www.npmjs.com/package/cost-bubble/v/3.1.1) is published as `latest` with owner approval. The standard download initially returned a cached 404, then matched the approved tarball byte for byte. A fresh-cache `npx cost-bubble@latest install` passed on this Mac, including the binary, preference, login agent, signature, Gatekeeper, stapled ticket and reader checks. The tarball’s SHA-256 is `8fbaac101f6cc8a711ff78ea4fff241341f4aecee3cc422732769321db17a152`.
+
+The [release workflow](https://github.com/anopows/cost-bubble/actions/runs/49526994102) passed. GitHub reported hosted Mac runner capacity limits for the duplicate [main](https://github.com/anopows/cost-bubble/actions/runs/49524691833) and [release branch](https://github.com/anopows/cost-bubble/actions/runs/49524691001) checks. Both were retried and queued at handover. The tag and release ran the same Mac build on the same commit.
+
 ## Release build, 15 December 2026
 
 The [3.1.1 patch](../docs/release-3.1.1.md) includes the macOS changes below. All 43 workspace tests and the Chromium and WebKit panel and tray checks passed. Apple accepted the signed universal build. Stapling, Gatekeeper, the bundled reader and archive verification passed. The npm installer includes the matching signed manifest. See [release instructions](../docs/signed-releases.md) for packaging and verification.
@@ -22,7 +32,7 @@ The signed universal build passed notarization, stapling, Gatekeeper and the bun
 
 GitHub cancelled the redundant macOS matrix job on the release branch while it was queued. The [complete main matrix](https://github.com/anopows/cost-bubble/actions/runs/49493440126), [Mac main build](https://github.com/anopows/cost-bubble/actions/runs/49493440035), [tag](https://github.com/anopows/cost-bubble/actions/runs/49493440393) and [release workflow](https://github.com/anopows/cost-bubble/actions/runs/49493460981) passed on the identical commit.
 
-[npm 3.1.0](https://www.npmjs.com/package/cost-bubble/v/3.1.0) is published and verified as `latest`. The registry tarball matched the tested archive byte for byte (SHA-256 `3ca17acd4723db0c9c8ff682eeeadb75637df9ad1eb65fec0a06a93d7dfaf464`). Running `npx cost-bubble@latest install` installed the same universal binary as the signed release. The login agent is running, preferences matched, and the signature, stapled ticket, Gatekeeper and bundled reader checks passed. Next check the live update notice from this build when a newer stable release is available.
+[npm 3.1.0](https://www.npmjs.com/package/cost-bubble/v/3.1.0) was published and verified as `latest` at release time. The registry tarball matched the tested archive byte for byte (SHA-256 `3ca17acd4723db0c9c8ff682eeeadb75637df9ad1eb65fec0a06a93d7dfaf464`). Running `npx cost-bubble@latest install` installed the same universal binary as the signed release. The login agent is running, preferences matched, and the signature, stapled ticket, Gatekeeper and bundled reader checks passed. The 3.1.1 release above confirmed the live update notice.
 
 ## macOS Codex picker fix on main, 15 December 2026
 
