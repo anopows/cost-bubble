@@ -54,7 +54,7 @@ Click **Top driver** to see today’s most expensive requests in this chat, alon
 
 ## Install
 
-Use Node.js 18+ for the npm installer. **Versions through 3.1.1 support macOS only via npm.** Windows and Linux support starts with the next npm release. For earlier versions, use the downloads or shell installers below.
+With Node.js 18+, use the same command on macOS, Windows and Linux. Windows and Linux support starts with Cost Bubble 3.1.2.
 
 ```sh
 npx cost-bubble@latest install
@@ -108,4 +108,4 @@ Cost Bubble reads your local chat logs and estimates costs using public USD API 
 
 ---
 
-[Release notes](docs/release-3.1.1.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)
+[Release notes](docs/release-3.1.2.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)
