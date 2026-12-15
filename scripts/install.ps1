@@ -56,7 +56,14 @@ try {
         throw "Checksum entry not found for $asset in SHA256SUMS.txt."
     }
 
-    $actual = (Get-FileHash -Path $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    # Windows PowerShell launched from pwsh can lack the Get-FileHash function.
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $hasher.ComputeHash([IO.File]::ReadAllBytes($installerPath))
+        $actual = [BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $hasher.Dispose()
+    }
     if ($actual -ne $expected) {
         throw "Checksum mismatch for $asset (expected $expected, got $actual)."
     }
