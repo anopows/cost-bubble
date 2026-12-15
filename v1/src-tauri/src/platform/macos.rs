@@ -440,17 +440,20 @@ fn claude_notice(editor: &CfOwned) -> Option<CfOwned> {
 }
 
 // Ask the provider's own AX tree, so our floating window cannot hide the
-// underlying controls. Only inspect geometry, never the text of the title.
+// underlying controls. Only inspect geometry, never the text.
+fn ax_hit(app: &CfOwned, x: f64, y: f64) -> Option<CfOwned> {
+    let mut hit = std::ptr::null();
+    let err = unsafe { AXUIElementCopyElementAtPosition(app.as_ptr(), x as f32, y as f32, &mut hit) };
+    if err != K_AX_ERROR_SUCCESS || hit.is_null() {
+        return None;
+    }
+    Some(CfOwned(hit))
+}
+
 fn codex_header_gap(app: &CfOwned, frame: Rect, sidebar: f64) -> Option<Rect> {
     let mut last_hit: Option<(CfOwned, Rect)> = None;
     measure_header(frame, sidebar, |x, y| {
-        let mut hit = std::ptr::null();
-        let err =
-            unsafe { AXUIElementCopyElementAtPosition(app.as_ptr(), x as f32, y as f32, &mut hit) };
-        if err != K_AX_ERROR_SUCCESS || hit.is_null() {
-            return None;
-        }
-        let element = CfOwned(hit);
+        let element = ax_hit(app, x, y)?;
         // Consecutive hits in the same blank strip share their bounds.
         if let Some((previous, rect)) = &last_hit {
             if previous == &element {
@@ -1110,7 +1113,7 @@ impl DesktopPlatform for MacPlatform {
                         .unwrap_or_default();
                 }
                 if let Some(editor) = card {
-                    self.codex_footer.refresh_rows(editor, frame);
+                    self.codex_footer.refresh_rows(&ax, editor, frame);
                     let occupied = self.codex_footer.bounds(editor, frame);
                     codex_controls = occupied.y < editor.y - 3.0;
                     card = Some(occupied);

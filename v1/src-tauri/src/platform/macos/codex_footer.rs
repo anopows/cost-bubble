@@ -1,5 +1,5 @@
 //! Track the fixed controls above the editor without reading message text.
-use super::{ax_attr, ax_bounds, ax_children, ax_string, kCFBooleanTrue, CfOwned, Rect};
+use super::{ax_attr, ax_bounds, ax_children, ax_hit, ax_string, kCFBooleanTrue, CfOwned, Rect};
 
 #[derive(Default)]
 pub(super) struct Footer {
@@ -30,9 +30,45 @@ fn encloses_editor(frame: Rect, card: Rect, group: Rect) -> bool {
         && is_footer_region(frame, card, group)
 }
 
-fn spans_editor(card: Rect, row: Rect) -> bool {
+fn footer_row(card: Rect, row: Rect) -> bool {
     let overlap = row.max_x().min(card.max_x()) - row.x.max(card.x);
-    row.height >= 18.0 && overlap >= card.width * 0.55
+    // Questions and queues span the editor. A floating changes summary
+    // can be much narrower. Exclude the small scroll-to-bottom button
+    // and controls mostly outside the chat column.
+    let compact = row.width >= 96.0 && row.height >= 24.0 && overlap >= row.width * 0.8;
+    row.height >= 18.0 && (overlap >= card.width * 0.55 || compact)
+}
+
+fn centered_summary(card: Rect, row: Rect) -> bool {
+    let center = card.x + card.width / 2.0;
+    (96.0..=360.0).contains(&row.width)
+        && row.width <= card.width * 0.85
+        && (18.0..=52.0).contains(&row.height)
+        && (row.x + row.width / 2.0 - center).abs() <= 12.0
+        && row.max_y() <= card.y + 3.0
+}
+
+// The centered file summary can float outside the footer hierarchy. Probe
+// its lane in Codex itself and walk from an inner label to the whole pill.
+fn changes_summary(app: &CfOwned, card: Rect) -> Option<CfOwned> {
+    let x = card.x + card.width / 2.0;
+    let y = card.y - 22.0;
+    let mut node = ax_hit(app, x, y)?;
+    let mut summary = None;
+    for _ in 0..4 {
+        let Some(r) = ax_bounds(&node) else { break };
+        if r.height > 52.0 || r.width > 360.0 || !r.contains(x, y) {
+            break;
+        }
+        if centered_summary(card, r) {
+            summary = Some(node.clone());
+        }
+        let Some(parent) = ax_attr(&node, "AXParent") else {
+            break;
+        };
+        node = parent;
+    }
+    summary
 }
 
 fn include_rows(card: Rect, outer: Option<Rect>, mut rows: Vec<Rect>) -> Rect {
@@ -41,13 +77,23 @@ fn include_rows(card: Rect, outer: Option<Rect>, mut rows: Vec<Rect>) -> Rect {
     // not necessarily the visual order, especially during a queue reorder.
     rows.sort_by(|a, b| b.max_y().total_cmp(&a.max_y()));
     for row in rows {
-        if spans_editor(card, row)
+        // Allow a detached popup within the tallest strip's footprint
+        // (57 pt at maximum zoom, plus 10 pt clearance on either side).
+        // Higher rows must belong to the same stack.
+        let gap = if top == card.y { 77.0 } else { 24.0 };
+        if (footer_row(card, row) || centered_summary(card, row))
             && row.y < top
-            && row.max_y() >= top - 24.0
+            && row.max_y() >= top - gap
             && row.max_y() <= card.max_y() + 3.0
         {
             top = row.y;
         }
+    }
+    // A shallow AX wrapper may account for only the 32 pt pill or
+    // its inner label. Include its inset and border before the controller
+    // adds its normal 10 pt gap. Never pad a bare editor or a tall stack.
+    if (18.0..44.0).contains(&(card.y - top)) {
+        top = card.y - 44.0;
     }
     Rect {
         y: top,
@@ -101,26 +147,30 @@ impl Footer {
 
     // Check for added/removed siblings on normal layout ticks. The fast
     // position poll reuses cached elements for bounds and menu state.
-    pub(super) fn refresh_rows(&mut self, card: Rect, frame: Rect) {
+    pub(super) fn refresh_rows(&mut self, app: &CfOwned, card: Rect, frame: Rect) {
         self.rows.clear();
+        let mut consider = |child: CfOwned| {
+            if ax_bounds(&child).is_some_and(|r| {
+                r.y < card.y && footer_row(card, r) && is_footer_region(frame, card, r)
+            }) {
+                self.rows.push(child);
+            }
+        };
         for (container, editor_branch) in &self.containers {
             for child in ax_children(container).into_iter().rev().take(32) {
-                if child == *editor_branch {
-                    continue;
+                if child != *editor_branch {
+                    consider(child);
                 }
-                if let Some(r) = ax_bounds(&child) {
-                    if spans_editor(card, r) && is_footer_region(frame, card, r) && r.y < card.y {
-                        self.rows.push(child);
-                    }
-                }
+            }
+        }
+        if let Some(summary) = changes_summary(app, card) {
+            if !self.rows.contains(&summary) {
+                self.rows.push(summary);
             }
         }
     }
 
     pub(super) fn bounds(&self, card: Rect, frame: Rect) -> Rect {
-        if self.outer.is_none() {
-            return card;
-        }
         let outer = self
             .outer
             .as_ref()
@@ -158,6 +208,96 @@ mod tests {
         width: 2253.,
         height: 114.,
     };
+
+    #[test]
+    fn centered_changes_pill_has_clearance_even_with_only_the_inner_ax_frame() {
+        let pill = Rect {
+            x: EDITOR.x + (EDITOR.width - 160.) / 2.,
+            y: EDITOR.y - 42.,
+            width: 160.,
+            height: 32.,
+        };
+        let label = Rect {
+            x: pill.x + 12.,
+            y: pill.y + 9.,
+            width: 136.,
+            height: 18.,
+        };
+        let wrapper = Rect {
+            y: EDITOR.y - 32.,
+            height: FOOTER.height + 32.,
+            ..FOOTER
+        };
+        assert!(centered_summary(EDITOR, pill));
+        assert!(centered_summary(EDITOR, label));
+        assert!(!centered_summary(
+            EDITOR,
+            Rect {
+                width: 32.,
+                x: pill.x + 64.,
+                ..pill
+            }
+        ));
+        for rows in [vec![], vec![label], vec![pill]] {
+            let bounds = include_rows(EDITOR, Some(wrapper), rows);
+            assert!(bounds.y - 10. <= pill.y - 12.);
+            assert_eq!(bounds.max_y(), EDITOR.max_y());
+        }
+        assert_eq!(include_rows(EDITOR, None, vec![label]).y, EDITOR.y - 44.);
+        assert_eq!(include_rows(EDITOR, None, vec![]), EDITOR);
+    }
+
+    #[test]
+    fn compact_changes_card_reserves_its_full_height_and_releases_it_on_close() {
+        let summary = Rect {
+            x: EDITOR.x + 222.,
+            y: EDITOR.y - 52.,
+            width: 293.,
+            height: 40.,
+        };
+        let list = Rect {
+            y: summary.y - 188.,
+            height: 228.,
+            ..summary
+        };
+        for popup in [summary, list] {
+            let occupied = include_rows(EDITOR, Some(FOOTER), vec![popup]);
+            assert_eq!(occupied.y, popup.y);
+            assert_eq!((occupied.x, occupied.width), (EDITOR.x, EDITOR.width));
+            assert_eq!(occupied.max_y(), EDITOR.max_y());
+        }
+        assert_eq!(include_rows(EDITOR, Some(FOOTER), vec![]), EDITOR);
+    }
+
+    #[test]
+    fn floating_changes_clear_the_strip_even_when_detached_from_the_editor() {
+        let summary = Rect {
+            x: EDITOR.max_x() - 240.,
+            y: EDITOR.y - 84.,
+            width: 240.,
+            height: 40.,
+        };
+        let pane = Rect {
+            x: EDITOR.max_x() - 12.,
+            ..summary
+        };
+        let arrow = Rect {
+            width: 32.,
+            height: 32.,
+            ..summary
+        };
+        let zoomed = Rect {
+            y: EDITOR.y - 105.,
+            ..summary
+        };
+        let far = Rect {
+            y: EDITOR.y - 140.,
+            ..summary
+        };
+        assert_eq!(include_rows(EDITOR, None, vec![summary]).y, summary.y);
+        assert_eq!(include_rows(EDITOR, None, vec![zoomed]).y, zoomed.y);
+        assert_eq!(include_rows(EDITOR, None, vec![pane, arrow, far]), EDITOR);
+    }
 
     #[test]
     fn split_view_conversation_is_not_a_full_height_question() {

@@ -1,6 +1,12 @@
 # Cost Bubble 3.1.0
 
-## 15 December 2026
+## Local macOS spacing fix after 3.1.0, 15 December 2026
+
+On `main` in `v1/`, the macOS footer checks for compact changes cards and probes the center above the input for a floating file summary. A short control row reserves at least 44 pt before the strip’s 10 pt gap. The photo-based fixture leaves 12 pt above the visible pill. An empty editor keeps its usual gap.
+
+All 43 workspace tests passed, with one live update test ignored. Regression cases cover a reduced accessibility frame, an expanded list, dismissal and zoom. The Tauri build, Developer ID signature and bundled reader passed. The local Apple silicon build is installed at `~/Applications/Cost Bubble.app` with the login agent running and unchanged preferences. The original universal 3.1.0 is in `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261215-114736-before-codex-changes/` and the intermediate patch is in the sibling `20261215-115037-before-changes-spacing/`. This fix is local. With the Mac unlocked, recheck the live centered pill, hover expansion and dismissal in a Codex thread with file changes.
+
+## Published 3.1.0, 15 December 2026
 
 [GitHub v3.1.0](https://github.com/anopows/cost-bubble/releases/tag/v3.1.0) is published. The tag and `release/3.1.0` point to `d3361b5` on `main`. Continue in `v1/`. Keep each versioned Mac ZIP available for the CLI installer. See [release notes](../docs/release-3.1.0.md) and [signing instructions](../docs/signed-releases.md).
 
