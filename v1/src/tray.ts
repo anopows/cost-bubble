@@ -94,13 +94,22 @@ function render(snapshot: Snapshot) {
   $('.amount').textContent = data.amount;
   $('#count').textContent = count(data.groups.reduce((n, g) => n + g.rows.length, 0));
   data.groups.forEach((g, i) => {
-    const text = $('.app[data-id="' + i + '"] .price');
-    text.textContent = g.amount;
-    text.hidden = g.amount === '$0.00';
+    const row = $('.app[data-id="' + i + '"]');
+    row.querySelector('.price')!.textContent = g.amount;
+    row.hidden = g.amount === '$0.00';
   });
+  $('#app-divider').hidden = data.groups.every((g) => g.amount === '$0.00');
   plot(data.hours);
   if (selected !== null) details(selected);
 }
+
+// Fit the popover to the visible rows. Session lists scroll at that same height.
+new ResizeObserver(([entry]) => {
+  if (!entry.contentRect.height) return;
+  const style = getComputedStyle($('main'));
+  const height = Math.ceil(entry.contentRect.height + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom));
+  void invoke('tray_height', { height });
+}).observe($('#overview'));
 
 let pending = false;
 async function refresh() {

@@ -165,6 +165,17 @@ pub fn on_click(tray: &TrayIcon, event: TrayIconEvent) {
 }
 
 #[tauri::command]
+pub fn tray_height(app: AppHandle, height: u32) {
+    let _ = app.run_on_main_thread(move || {
+        POPOVER.with(|slot| {
+            if let Some(popup) = slot.get() {
+                popup.setContentSize(NSSize::new(WIDTH, f64::from(height.clamp(300, 480))));
+            }
+        });
+    });
+}
+
+#[tauri::command]
 pub fn tray_action(app: AppHandle, action: String) {
     if matches!(action.as_str(), "dismiss" | "open_accessibility" | "quit") {
         let _ = app.run_on_main_thread(dismiss);

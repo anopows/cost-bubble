@@ -4,7 +4,7 @@
 
 When a newer stable release is available, click the notice in the expanded bubble or tray to see what changed and download it. On macOS, look for an ↑ beside the daily total. Update checks send no chat content or usage data. You choose when to install.
 
-**Zero-cost apps** keep their place in the menu bar and tray without a $0.00 label. On macOS you can still click the app to see its sessions. Small positive amounts below one cent remain visible.
+**Zero-cost apps** disappear from the menu bar and tray lists until they have spend. The menu shrinks to fit. Small positive amounts below one cent and incomplete estimates remain visible.
 
 **The Codex model picker stays clear on macOS.** The bubble hides while the menu and model list are open and returns when you close them. This works in new and ongoing chats.
 

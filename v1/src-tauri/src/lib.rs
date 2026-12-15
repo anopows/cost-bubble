@@ -234,6 +234,8 @@ pub fn run() {
             tray::dropdown::tray_snapshot,
             #[cfg(target_os = "macos")]
             tray::dropdown::tray_action,
+            #[cfg(target_os = "macos")]
+            tray::dropdown::tray_height,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Cost Bubble");

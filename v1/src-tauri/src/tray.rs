@@ -86,7 +86,7 @@ pub fn build_tray_menu(
             ("info_agy", "  Antigravity", s.antigravity.as_ref()),
         ] {
             let text = match entry {
-                Some(e) if e.cost == Some(0.0) && !e.partial => label.to_owned(),
+                Some(e) if e.cost == Some(0.0) && !e.partial => continue,
                 Some(e) => format!("{label}: {}", e.display()),
                 None => format!("{label}: unavailable"),
             };
