@@ -96,7 +96,7 @@ function render(snapshot: Snapshot) {
   data.groups.forEach((g, i) => {
     const text = $('.app[data-id="' + i + '"] .price');
     text.textContent = g.amount;
-    text.classList.toggle('quiet', g.amount === '$0.00');
+    text.hidden = g.amount === '$0.00';
   });
   plot(data.hours);
   if (selected !== null) details(selected);

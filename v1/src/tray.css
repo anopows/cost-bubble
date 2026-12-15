@@ -140,9 +140,6 @@ main {
   font-weight: 540;
   white-space: nowrap;
 }
-.quiet {
-  color: var(--muted);
-}
 .chev {
   width: 7px;
   height: 12px;

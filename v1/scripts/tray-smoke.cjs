@@ -52,7 +52,7 @@ const { webkit, chromium } = require('playwright-core'),
                   amount: '$1.00',
                   rows: [{ title: 'One chat', amount: '$1.00', cost: 1 }],
                 },
-                { name: 'Antigravity', amount: '$0.00', rows: [] },
+                { name: 'Antigravity', amount: window.providerPrice ?? '$0.00', rows: [] },
               ],
             };
           if (cmd === 'hud_command' || cmd === 'tray_action') window.commands.push(o.cmd || o.action);
@@ -62,6 +62,18 @@ const { webkit, chromium } = require('playwright-core'),
     await p.goto('https://bubble.test/tray.html');
     await p.waitForSelector('#count:text("37 sessions")');
     assert(await p.isVisible('.graph'));
+    const prices = p.locator('.app .price');
+    assert.equal(await prices.first().innerText(), '$35.85');
+    assert(await prices.last().isHidden());
+    assert(await p.locator('.app .chev').last().isVisible());
+    for (const price of ['<$0.01', '—', '≥$0.00', '$0.00']) {
+      await p.evaluate((price) => {
+        window.providerPrice = price;
+        window.handlers['tray-open']({});
+      }, price);
+      await p.waitForFunction((v) => document.querySelector('.app[data-id="2"] .price').textContent === v, price);
+      assert.equal(await prices.last().isVisible(), price !== '$0.00');
+    }
     const quit = await p.locator('#quit').boundingBox();
     assert(quit.y + quit.height <= 433);
     assert.match(await p.innerText('#update'), /Up to date/);

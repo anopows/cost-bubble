@@ -85,8 +85,12 @@ pub fn build_tray_menu(
             ("info_claude", "  Claude Code", s.claude.as_ref()),
             ("info_agy", "  Antigravity", s.antigravity.as_ref()),
         ] {
-            let val = entry.map(|e| e.display()).unwrap_or_else(|| "unavailable".to_string());
-            let item = MenuItem::with_id(app, id, format!("{}: {}", label, val), false, None::<&str>)?;
+            let text = match entry {
+                Some(e) if e.cost == Some(0.0) && !e.partial => label.to_owned(),
+                Some(e) => format!("{label}: {}", e.display()),
+                None => format!("{label}: unavailable"),
+            };
+            let item = MenuItem::with_id(app, id, text, false, None::<&str>)?;
             menu.append(&item)?;
         }
         menu.append(&PredefinedMenuItem::separator(app)?)?;
