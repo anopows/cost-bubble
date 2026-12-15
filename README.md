@@ -54,11 +54,13 @@ Click **Top driver** to see today’s most expensive requests in this chat, alon
 
 ## Install
 
-On macOS 14+ with Node.js 18+, install the signed app and enable launch at login with this command.
+Use Node.js 18+ for the npm installer. **Versions through 3.1.1 support macOS only via npm.** Windows and Linux support starts with the next npm release. For earlier versions, use the downloads or shell installers below.
 
 ```sh
 npx cost-bubble@latest install
 ```
+
+The npm installer checks the download against the SHA-256 packaged for that version. On macOS it installs the signed app and enables launch at login. Windows uses the per-user installer. Linux uses a Debian package where `apt-get` is available (may prompt for sudo) and a per-user AppImage elsewhere. To choose the AppImage explicitly, run `npx cost-bubble@latest install --appimage`.
 
 | Platform | Download | Setup |
 | --- | --- | --- |
@@ -100,10 +102,10 @@ Cost Bubble reads your local chat logs and estimates costs using public USD API 
 - **Uninstall**
   - **macOS** — Quit Cost Bubble. If installed via CLI, run `launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"` and delete `~/Library/LaunchAgents/io.github.anopows.cost-bubble.plist`. Remove the app from `~/Applications` (or `/Applications`). Optional cache lives in `~/Library/Caches/io.github.anopows.cost-bubble/`.
   - **Windows** — Remove **Cost Bubble** in **Settings → Apps → Installed apps**.
-  - **Linux** — Run `sudo apt remove cost-bubble` for `.deb`, or delete the AppImage (`~/.local/bin/cost-bubble` and `~/.local/share/applications/cost-bubble.desktop` for the shell installer).
+  - **Linux** — Run `sudo apt remove cost-bubble` for `.deb`, or delete the AppImage (`~/.local/bin/cost-bubble` and `~/.local/share/applications/cost-bubble.desktop` for npm and the shell installer).
 
 </details>
 
 ---
 
-[Release notes](docs/release-3.1.1.md) · [Build and test](v1/README.md) · [macOS signing](docs/signed-releases.md) · [MIT license](LICENSE)
+[Release notes](docs/release-3.1.1.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)

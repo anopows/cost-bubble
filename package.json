@@ -1,7 +1,7 @@
 {
   "name": "cost-bubble",
   "version": "3.1.1",
-  "description": "Install Cost Bubble on macOS to see estimated chat costs and context usage in Codex, Claude Code and Antigravity.",
+  "description": "Install Cost Bubble on macOS, Windows and Linux to see estimated chat costs and context usage in Codex, Claude Code and Antigravity.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -9,7 +9,9 @@
   },
   "homepage": "https://github.com/anopows/cost-bubble",
   "os": [
-    "darwin"
+    "darwin",
+    "win32",
+    "linux"
   ],
   "engines": {
     "node": ">=18.0.0"
@@ -20,6 +22,9 @@
   "files": [
     "bin/",
     "install.sh",
+    "scripts/install.sh",
+    "scripts/install.ps1",
+    "scripts/SHA256SUMS.txt",
     "scripts/signed-release.cjs",
     "scripts/unpack-release.sh",
     "scripts/verify-release-app.sh",

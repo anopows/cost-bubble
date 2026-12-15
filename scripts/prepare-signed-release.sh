@@ -13,6 +13,8 @@ if [[ -f scripts/signed-release.json ]]; then
     previous_team=$(node -p 'require("./scripts/signed-release.json").teamID')
     [[ "$previous_team" == "$APPLE_TEAM_ID" ]] || { echo "The Apple Team ID differs from the last signed release." >&2; exit 1; }
 fi
+source_commit=$(git rev-parse HEAD)
+[[ -z "$(git status --porcelain)" ]] || { echo "Commit the release inputs before signing." >&2; exit 1; }
 mkdir -p "$out"
 app="$out/Cost Bubble.app"
 ./build.sh "$app" --release
@@ -35,4 +37,8 @@ const [version, teamID, archive, manifest] = process.argv.slice(2);
 const sha256 = createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
 fs.writeFileSync(manifest, JSON.stringify({version, teamID, sha256}, null, 2) + '\n');
 JS
+[[ "$(git rev-parse HEAD)" == "$source_commit" && -z "$(git status --porcelain)" ]] || {
+    echo "Checkout changed during signing." >&2; exit 1;
+}
+printf '%s\n' "$source_commit" > "$out/source-commit"
 echo "Prepared $archive and $out/signed-release.json"

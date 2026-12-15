@@ -1,5 +1,11 @@
 # Cost Bubble 3.1.1
 
+## Local release and installer changes on main, 15 December 2026
+
+No new publication. The public 3.1.1 npm package is Mac-only. The next npm package supports all three platforms and ships the versioned checksums in `scripts/SHA256SUMS.txt`. For the next authorized release follow [the updated steps](../docs/signed-releases.md). Push the versioned source to main, sign locally in parallel with the five native jobs, then use `scripts/assemble-release.cjs` with the matching successful run. Commit both manifests before tagging. No signing credentials or npm authorization moved to CI.
+
+In the 3.1.1 matrix Windows x64 took 10m55s. The new workflow uses one Tauri build per target and caches Rust dependencies across app-only version changes. The installer workflow runs on published releases. Both workflows passed actionlint. All 43 Rust tests passed under the release profile (one live test ignored). Node installer tests including Linux and PowerShell fixtures, Mac ad-hoc signature rejection and package checks passed. Reassembling the saved 3.1.1 artifacts reproduced all seven public files and SHA256SUMS.txt byte for byte. Next verify the hosted jobs, actual Windows and Linux npm installs and cold versus warm timings. No hosted run of these changes yet.
+
 ## Published on GitHub and npm, 15 December 2026
 
 [GitHub v3.1.1](https://github.com/anopows/cost-bubble/releases/tag/v3.1.1), `release/3.1.1` and the release commit on `main` point to `34767b2`. Continue in `v1/`. The [five-platform workflow](https://github.com/anopows/cost-bubble/actions/runs/49524691727) and [tag build](https://github.com/anopows/cost-bubble/actions/runs/49524691110) passed. All seven public installers matched SHA-256. The live feed returned 3.1.1 and the menu of the installed 3.1.0 build offered 3.1.1 after **Check again**.

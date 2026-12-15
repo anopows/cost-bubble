@@ -2,13 +2,19 @@
 # Usage:
 #   irm https://raw.githubusercontent.com/anopows/cost-bubble/main/scripts/install.ps1 | iex
 param(
-    [switch]$Interactive
+    [switch]$Interactive,
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')]
+    [string]$ReleaseVersion
 )
 
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $baseUrl = 'https://github.com/anopows/cost-bubble/releases/latest/download'
+
+if ($ReleaseVersion) {
+    $baseUrl = "https://github.com/anopows/cost-bubble/releases/download/v$ReleaseVersion"
+}
 
 $osArch = $null
 try {
@@ -31,12 +37,16 @@ try {
     $sumsPath = Join-Path $stage 'SHA256SUMS.txt'
     $installerPath = Join-Path $stage $asset
 
-    Write-Host "Downloading latest Cost Bubble ($asset)..."
-    Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/SHA256SUMS.txt" -OutFile $sumsPath
+    Write-Host "Downloading Cost Bubble ($asset)..."
+    if ($ReleaseVersion) {
+        $sumsPath = Join-Path $PSScriptRoot 'SHA256SUMS.txt'
+    } else {
+        Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/SHA256SUMS.txt" -OutFile $sumsPath
+    }
     Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/$asset" -OutFile $installerPath
 
     $expected = $null
-    foreach ($line in Get-Content -Path $sumsPath) {
+    foreach ($line in Get-Content -LiteralPath $sumsPath) {
         if ($line -match '^([0-9a-fA-F]{64})\s+(.+)$' -and $Matches[2].Trim() -eq $asset) {
             $expected = $Matches[1].ToLowerInvariant()
             break

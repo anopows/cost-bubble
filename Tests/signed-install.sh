@@ -7,7 +7,7 @@ temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 mkdir -p "$temp/package/scripts"
 cp -R bin package.json install.sh "$temp/package/"
-cp scripts/signed-release.cjs scripts/{unpack-release,verify-release-app}.sh "$temp/package/scripts/"
+cp scripts/install.sh scripts/install.ps1 scripts/signed-release.cjs scripts/{unpack-release,verify-release-app}.sh "$temp/package/scripts/"
 version=$(node -p 'require("./package.json").version')
 cd "$temp/package"
 expect_failure() {
@@ -26,9 +26,10 @@ sha=${sha%% *}
 echo "{\"teamID\":\"TESTTEAM01\",\"version\":\"0.0.0\",\"sha256\":\"$sha\"}" >scripts/signed-release.json
 expect_failure "different version" node scripts/signed-release.cjs
 echo "{\"teamID\":\"TESTTEAM01\",\"version\":\"$version\",\"sha256\":\"$sha\"}" >scripts/signed-release.json
+node -e 'for (const name of require("./scripts/signed-release.cjs").assetNames()) console.log(process.argv[1] + "  " + name)' "$sha" > scripts/SHA256SUMS.txt
 npm pack --quiet --pack-destination "$temp"
 tar -tzf "$temp/cost-bubble-$version.tgz" >"$temp/contents"
-for file in scripts/signed-release.json scripts/verify-release-app.sh scripts/unpack-release.sh bin/cost-bubble.cjs; do
+for file in scripts/install.sh scripts/install.ps1 scripts/SHA256SUMS.txt scripts/signed-release.json scripts/verify-release-app.sh scripts/unpack-release.sh bin/cost-bubble.cjs; do
     grep -Fx "package/$file" "$temp/contents" >/dev/null
 done
 expect_failure "checksum does not match" scripts/unpack-release.sh "$temp/archive.zip" "$temp/invalid" TESTTEAM01 "$version" wrong

@@ -1,0 +1,59 @@
+name: Verify release installers
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm, windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Pack the tagged npm installer
+        shell: bash
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+          npm pack --pack-destination "$RUNNER_TEMP"
+      - name: Verify signed Mac installation
+        if: runner.os == 'macOS'
+        run: |
+          archives=("$RUNNER_TEMP"/cost-bubble-*.tgz)
+          if ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+            version=$(node -p 'require("./package.json").version')
+            curl -fsSL --retry 3 "https://github.com/anopows/cost-bubble/releases/download/v$version/Cost-Bubble-macOS.zip" -o "$RUNNER_TEMP/release.zip"
+            scripts/unpack-release.sh "$RUNNER_TEMP/release.zip" "$RUNNER_TEMP/unpacked" \
+              "$(node -p 'require("./scripts/signed-release.json").teamID')" "$version" \
+              "$(node -p 'require("./scripts/signed-release.json").sha256')"
+            exit 0
+          fi
+          npm exec --yes --package="${archives[0]}" -- cost-bubble install
+          "$HOME/Applications/Cost Bubble.app/Contents/MacOS/cost-bubble" --check-bundle
+          launchctl print "gui/$(id -u)/io.github.anopows.cost-bubble"
+          launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"
+      - name: Verify both Linux installs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          archives=("$RUNNER_TEMP"/cost-bubble-*.tgz)
+          npm exec --yes --package="${archives[0]}" -- cost-bubble install
+          npm exec --yes --package="${archives[0]}" -- cost-bubble install --appimage
+          "$HOME/.local/bin/cost-bubble" --appimage-extract >/dev/null
+          squashfs-root/AppRun --check-bundle
+      - name: Verify Windows install
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Get-Item "$env:RUNNER_TEMP/cost-bubble-*.tgz"
+          npm exec --yes --package="$($archive.FullName)" -- cost-bubble install
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = Join-Path $env:LOCALAPPDATA 'Cost Bubble\cost-bubble.exe'
+          $check = Start-Process $exe -ArgumentList '--check-bundle' -PassThru -Wait
+          exit $check.ExitCode

@@ -1,9 +1,10 @@
 name: Cost Bubble Cross-Platform CI
 on:
   push:
-    branches: [main, v1-unified, windows-hud, release/1.0.0, release/2.0.0, release/3.0.0, release/3.0.1, release/3.1.0]
+    branches-ignore: ['release/**']
+    paths-ignore: ['**/*.md', 'scripts/signed-release.json', 'scripts/SHA256SUMS.txt']
   pull_request:
-    paths: ['v1/**', '.github/workflows/v1-ci.yml']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,7 +14,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.ref == 'refs/heads/windows-hud' && '["windows-latest","windows-11-arm"]' || '["macos-15","ubuntu-24.04","ubuntu-24.04-arm","windows-latest","windows-11-arm"]') }}
+        os: >-
+          ${{ fromJSON(
+            github.ref == 'refs/heads/windows-hud' && '["windows-latest","windows-11-arm"]' ||
+            (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/v1-unified') && '["macos-15"]' ||
+            '["macos-15","ubuntu-24.04","ubuntu-24.04-arm","windows-latest","windows-11-arm"]'
+          ) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -36,43 +42,76 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install and build frontend
-        working-directory: v1
+      - name: Identify compiler and locked third-party dependencies
+        id: rust
+        shell: bash
         run: |
-          npm ci
-          npm run build
+          echo "version=$(rustc -vV | awk '/^commit-hash:/ {print $2}')" >> "$GITHUB_OUTPUT"
+          echo "deps=$(grep '^checksum = ' v1/Cargo.lock | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Windows dependencies
-        if: runner.os == 'Windows'
+      - name: Cache release dependencies across app versions
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
-          key: windows-rust-${{ runner.arch }}-${{ hashFiles('v1/Cargo.lock') }}
+          key: rust-${{ matrix.os }}-${{ steps.rust.outputs.version }}-${{ steps.rust.outputs.deps }}
+          restore-keys: |
+            rust-${{ matrix.os }}-${{ steps.rust.outputs.version }}-
           path: |
             ~/.cargo/registry
             v1/target/release/deps
             v1/target/release/build
             v1/target/release/.fingerprint
 
-      - name: Run Rust core & workspace unit tests
+      - name: Check npm installer routing
+        run: node --test Tests/npm-install.cjs
+
+      - name: Build native installers and verify the binary
+        if: runner.os != 'macOS'
         working-directory: v1
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            cargo test --release --locked --workspace
-          else
-            cargo test --locked --workspace
-          fi
-
-      - name: Build native Cost Bubble binary and run --check-bundle
-        working-directory: v1
-        run: |
-          cargo build --locked --release --features tauri/custom-protocol --bin cost-bubble
-          if [ "$RUNNER_OS" = "Windows" ]; then
+          npm ci
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            npm run tauri -- build --ci --bundles nsis -- --locked
             ./target/release/cost-bubble.exe --check-bundle
           else
+            APPIMAGE_EXTRACT_AND_RUN=1 npm run tauri -- build --ci --bundles deb,appimage -- --locked
             ./target/release/cost-bubble --check-bundle
           fi
+
+      - name: Test session readers
+        if: runner.os == 'macOS'
+        run: PYTHONPATH=Sources/Readers /usr/bin/python3 -B -m unittest discover -s Tests/Readers -v
+      - name: Test shared AppKit presentation
         shell: bash
+        if: runner.os == 'macOS'
+        run: |
+          sources=()
+          for source in Sources/*.swift; do
+            [[ "$source" == Sources/main.swift ]] || sources+=("$source")
+          done
+          swiftc "${sources[@]}" Tests/main.swift -o "$RUNNER_TEMP/test-presentation"
+          "$RUNNER_TEMP/test-presentation"
+
+      - name: Build and verify the Mac app and installer
+        if: runner.os == 'macOS'
+        run: |
+          bash -n install.sh
+          bash -n scripts/install.sh
+          if launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+            ./install.sh
+            app="$HOME/Applications/Cost Bubble.app"
+            launchctl print "gui/$(id -u)/io.github.anopows.cost-bubble"
+            launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"
+          else
+            app="$RUNNER_TEMP/Cost Bubble.app"
+            ./build.sh "$app"
+          fi
+          "$app/Contents/MacOS/cost-bubble" --check-bundle
+          Tests/signed-install.sh "$app"
+
+      - name: Run workspace tests with the built release dependencies
+        working-directory: v1
+        run: cargo test --release --locked --workspace --features tauri/custom-protocol
 
       - name: Exercise X11 overlays and the native Wayland tray
         if: runner.os == 'Linux'
@@ -88,13 +127,12 @@ jobs:
           done
           dbus-run-session -- /usr/bin/python3 scripts/linux-wayland-smoke.py target/release/cost-bubble
 
-      - name: Package and verify Linux downloads
+      - name: Verify Linux downloads
         if: runner.os == 'Linux'
         working-directory: v1
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
-          npm run tauri -- build --ci --bundles deb,appimage
           sudo apt-get install -y ./target/release/bundle/deb/*.deb
           /usr/bin/cost-bubble --check-bundle
           target/release/bundle/appimage/*.AppImage --appimage-extract >/dev/null
@@ -110,13 +148,11 @@ jobs:
             v1/target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
 
-      - name: Build and install the Windows package
+      - name: Install the Windows package
         if: runner.os == 'Windows'
         working-directory: v1
         shell: pwsh
         run: |
-          npm run tauri -- build --ci --bundles nsis
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $setup = Get-Item 'target/release/bundle/nsis/*-setup.exe'
           $dest = Join-Path $env:RUNNER_TEMP 'CostBubbleInstalled'
           $p = Start-Process $setup.FullName -ArgumentList "/S /D=$dest" -PassThru -Wait

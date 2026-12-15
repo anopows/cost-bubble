@@ -11,6 +11,14 @@ team_id="4YJ6CF8CRP"
 label="io.github.anopows.cost-bubble"
 app_name="Cost Bubble"
 prefer_appimage=0
+release_version=""
+# The npm CLI ships the exact checksums for its own version.
+if [[ "${1:-}" == --release ]]; then
+    release_version=${2:?Missing version}
+    [[ "$release_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$(uname -s)" == Linux ]] || exit 1
+    base_url="https://github.com/$repo/releases/download/v$release_version"
+    shift 2
+fi
 
 for arg in "$@"; do
     case "$arg" in
@@ -199,11 +207,19 @@ install_linux() {
     trap 'exit 1' HUP INT TERM
 
     local sums="$stage/SHA256SUMS.txt"
-    download "$base_url/SHA256SUMS.txt" "$sums"
+    if [[ -n "$release_version" ]]; then
+        sums="$(dirname "${BASH_SOURCE[0]}")/SHA256SUMS.txt"
+    else
+        download "$base_url/SHA256SUMS.txt" "$sums"
+    fi
 
     local deb_asset=""
     if (( ! prefer_appimage )) && command -v apt-get >/dev/null 2>&1; then
-        deb_asset="$(awk -v suffix="_${deb_arch}.deb" '{ sub(/\r$/, "") } $2 ~ ("^cost-bubble_.*" suffix "$") { print $2; exit }' "$sums")"
+        if [[ -n "$release_version" ]]; then
+            deb_asset="cost-bubble_${release_version}_${deb_arch}.deb"
+        else
+            deb_asset="$(awk -v suffix="_${deb_arch}.deb" '{ sub(/\r$/, "") } $2 ~ ("^cost-bubble_.*" suffix "$") { print $2; exit }' "$sums")"
+        fi
     fi
 
     if [[ -n "$deb_asset" ]]; then
