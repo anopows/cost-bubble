@@ -1317,6 +1317,22 @@ impl HudController {
         }
     }
 
+    // A picker can open without moving the editor. Yield even on the fast
+    // position poll and prevent hover or measurement events from reopening
+    // the HUD until the picker closes. Retain the session and drag offset.
+    #[cfg(target_os = "macos")]
+    fn yield_to_composer_menu(&mut self, app: &AppHandle) -> bool {
+        if self.active_provider != Some(Provider::Codex) || !self.platform.composer_menu_open() {
+            return false;
+        }
+        self.hover_active = false;
+        self.collapse_deadline = None;
+        self.hide_panel(app);
+        self.sync_hotkeys(app, false);
+        self.sync_outside_monitor(app, false);
+        true
+    }
+
     pub fn poll(&mut self, app: &AppHandle) -> bool {
         // Keep the anchor and provider stable when the pointer moves into a submenu.
         if self.tracking_options {
@@ -1328,7 +1344,7 @@ impl HudController {
             if tracking && self.last_poll.elapsed() < Duration::from_millis(120) {
                 let card = self.last_surface.as_ref().and_then(|s| s.composer);
                 if card == self.platform.composer_bounds() {
-                    return true;
+                    return !self.yield_to_composer_menu(app);
                 }
             }
             self.last_poll = Instant::now();
@@ -1488,6 +1504,10 @@ impl HudController {
     }
 
     pub fn update_hover(&mut self, app: &AppHandle) {
+        #[cfg(target_os = "macos")]
+        if self.yield_to_composer_menu(app) {
+            return;
+        }
         let Some(provider) = self.active_provider else {
             self.sync_hotkeys(app, false);
             self.sync_outside_monitor(app, false);

@@ -10,8 +10,8 @@ use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, ClassType};
 use objc2_app_kit::{
     NSEvent, NSEventMask,
-    NSFloatingWindowLevel, NSPanel, NSScreen, NSWindow, NSWindowCollectionBehavior,
-    NSWindowStyleMask, NSWorkspace,
+    NSFloatingWindowLevel, NSPanel, NSScreen, NSWindow, NSWindowAnimationBehavior,
+    NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGSize};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
@@ -906,6 +906,10 @@ impl DesktopPlatform for MacPlatform {
             .spawn();
     }
 
+    fn composer_menu_open(&self) -> bool {
+        self.codex_footer.menu_open()
+    }
+
     fn composer_bounds(&self) -> Option<Rect> {
         let mut card = ax_bounds(self.composer.as_ref()?).filter(|r| !r.is_empty())?;
         if let Some(row) = self.editor_notice.as_ref().and_then(ax_bounds)
@@ -1361,7 +1365,16 @@ impl DesktopPlatform for MacPlatform {
         if let Ok(ns_win_ptr) = window.ns_window() {
             unsafe {
                 let ns_win = &*(ns_win_ptr as *const NSWindow);
-                ns_win.orderOut(None);
+                // AppKit otherwise leaves the strip fading over the first
+                // menu row. Keep normal transitions for unrelated hides.
+                if self.composer_menu_open() {
+                    let previous = ns_win.animationBehavior();
+                    ns_win.setAnimationBehavior(NSWindowAnimationBehavior::None);
+                    ns_win.orderOut(None);
+                    ns_win.setAnimationBehavior(previous);
+                } else {
+                    ns_win.orderOut(None);
+                }
             }
         } else {
             let _ = window.hide();

@@ -1,5 +1,5 @@
 //! Track the fixed controls above the editor without reading message text.
-use super::{ax_attr, ax_bounds, ax_children, CfOwned, Rect};
+use super::{ax_attr, ax_bounds, ax_children, ax_string, kCFBooleanTrue, CfOwned, Rect};
 
 #[derive(Default)]
 pub(super) struct Footer {
@@ -8,6 +8,7 @@ pub(super) struct Footer {
     // Queued items can instead be positioned above the group's layout box.
     containers: Vec<(CfOwned, CfOwned)>,
     rows: Vec<CfOwned>,
+    popups: Vec<CfOwned>,
 }
 
 // With the right pane open Codex offsets the entire conversation by 46 pt.
@@ -65,6 +66,13 @@ impl Footer {
         let Some(card) = ax_bounds(editor) else {
             return result;
         };
+        // The model list lives outside the footer. Its outer AX frame can
+        // keep the smaller first menu's bounds even after the list opens.
+        // Cache the triggers on the input card and follow their live state.
+        result.popups = ax_children(editor)
+            .into_iter()
+            .filter(|child| ax_string(child, "AXRole").as_deref() == Some("AXPopUpButton"))
+            .collect();
         let mut node = editor.clone();
         for _ in 0..10 {
             let Some(parent) = ax_attr(&node, "AXParent") else {
@@ -85,8 +93,14 @@ impl Footer {
         result
     }
 
+    pub(super) fn menu_open(&self) -> bool {
+        self.popups.iter().any(|button| {
+            ax_attr(button, "AXExpanded").is_some_and(|v| v.as_ptr() == unsafe { kCFBooleanTrue })
+        })
+    }
+
     // Check for added/removed siblings on normal layout ticks. The fast
-    // position poll only reads bounds from already identified elements.
+    // position poll reuses cached elements for bounds and menu state.
     pub(super) fn refresh_rows(&mut self, card: Rect, frame: Rect) {
         self.rows.clear();
         for (container, editor_branch) in &self.containers {

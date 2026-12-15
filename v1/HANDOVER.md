@@ -1,8 +1,16 @@
 # Cost Bubble 3.0.1
 
+## macOS Codex picker fix on main, 15 December 2026
+
+The local Apple silicon build in `~/Applications/Cost Bubble.app` now hides the HUD while a popup button directly on the Codex input card is expanded. The model list can retain the smaller menu’s outer frame. The macOS footer tracks `AXExpanded` on cached buttons through both stages, including on fast position polls. The panel skips the AppKit fade when yielding to the menu. Session data, custom placement and preferences survive dismissal.
+
+Live regression check on this Mac in a new chat and an ongoing thread — open the composer model menu, click the model row to reach the full list, hold it open over a one-second layout refresh, then press Escape. Before the fix the strip covered the model row and the new-chat total overlapped the list. With the fix the panel was absent from the first sample after the click through both menus. Escape restored the 112 × 26 total and 420 × 36 strip at their original coordinates. No model was changed.
+
+All 38 workspace tests, the Tauri app build, Developer ID signature verification and installed reader check passed. The login agent restarted and preferences matched. The original 3.0.1 app, preferences and login agent are under `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261215-005914-before-picker-fix/`. The intermediate build with the fade is in the sibling `20261215-010040-before-picker-fade-fix/` folder. GitHub and npm releases remain at 3.0.1. Recheck after Codex changes its composer hierarchy. The fullscreen Spaces follow-up below is separate.
+
 ## Published 13 December 2026
 
-[GitHub v3.0.1](https://github.com/anopows/cost-bubble/releases/tag/v3.0.1) and [npm 3.0.1](https://www.npmjs.com/package/cost-bubble/v/3.0.1) are latest. The tag, `release/3.0.1` and published `main` point to `79e9f38`. Continue in `v1/` on `main`. Keep the versioned Mac ZIP available for the installer. See the [patch notes](../docs/release-3.0.1.md) and [signing procedure](../docs/signed-releases.md).
+[GitHub v3.0.1](https://github.com/anopows/cost-bubble/releases/tag/v3.0.1) and [npm 3.0.1](https://www.npmjs.com/package/cost-bubble/v/3.0.1) are latest. The tag and `release/3.0.1` point to `79e9f38`, the release commit on `main`. Continue in `v1/` on `main`. Keep the versioned Mac ZIP available for the installer. See the [patch notes](../docs/release-3.0.1.md) and [signing procedure](../docs/signed-releases.md).
 
 The ≡ menu fix is in `f2dfd77`. A live sample of 3.0.0 showed AppKit calling the refresh timer inside the menu loop while the same thread held the controller mutex. The dispatcher now releases it before opening the menu. Polling and HUD hotkeys pause while the native popup tracks. The webview opens it on a completed click.
 
