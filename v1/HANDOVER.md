@@ -1,6 +1,22 @@
-# Cost Bubble 3.1.2
+# Cost Bubble 3.2.0
 
-## Local macOS Codex inline chip, 16 December 2026
+## Underline for Codex on macOS, 16 December 2026
+
+Continue on `main` in `/Users/abloechliger/work/cost-bubble/v1`. [GitHub v3.2.0](https://github.com/anopows/cost-bubble/releases/tag/v3.2.0) and `release/3.2.0` point to `d69db19`. All seven installers were built from `c0231f6`, including the final request for equal text sizes. The earlier `69677ce` build was superseded before publication. The [five-platform build](https://github.com/anopows/cost-bubble/actions/runs/49924609451) passed. The [release installer checks](https://github.com/anopows/cost-bubble/actions/runs/49926653770) passed on macOS, both Windows architectures and both Linux architectures. The seven public files and SHA256SUMS.txt matched the staged bytes, and the live update feed returned 3.2.0. See the [release notes](../docs/release-3.2.0.md) and [publishing guide](../docs/signed-releases.md).
+
+[npm 3.2.0](https://www.npmjs.com/package/cost-bubble/v/3.2.0) was verified as `latest` on 17 December. Its public archive exactly matched the 20-file package tested locally (SHA-256 `2b1695a975ed783095d13e12efd136cf8915644a5787d314fe6042ec231a64d9`). A fresh-cache `npx cost-bubble@latest install` installed that build on this Mac with a running login agent and unchanged preferences. Keep the GitHub assets available for versioned installs.
+
+The macOS Codex toolbar uses Underline for active sessions. All labels and values share one font size, with slightly heavier session cost. Context usage appears as a blue underline, amber with a triangle at 90% and red at the limit. A down arrow flags low reuse, and the moon keeps the last measured cache hit rate. The controller removes the native shadow and blur only for the collapsed active inline display. New chats, the expanded panel and floating layouts keep their backgrounds.
+
+All 45 local release-mode Rust tests passed, plus the separate live update test, 26 reader tests, AppKit, installer fixtures, and WebKit and Chromium checks. Offline regression coverage includes equal font sizes at 60, 139, 210 and 310 pt and simultaneous warnings. On this Mac the notarized build opened a 420 × 312 pt breakdown and collapsed at the same position at both 310 × 26 pt and 294 × 26 pt beside Side chat. The 139 pt layout was checked in browser fixtures. Recheck the measured gap, warning visibility and click behavior after Codex toolbar changes.
+
+Apple accepted the final universal Mac build. The extracted ZIP and installed app passed signature, Gatekeeper, ticket and reader checks. Installation from the packaged CLI preserved preferences and the running login agent. The prior 3.1.3 app, login agent and preferences are under `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261216-234443-before-3.2.0/`. The sibling `20261216-234848-before-3.2.0-uniform/` contains the first candidate.
+
+## Previous release 3.1.3, 16 December 2026
+
+[GitHub v3.1.3](https://github.com/anopows/cost-bubble/releases/tag/v3.1.3) and [npm 3.1.3](https://www.npmjs.com/package/cost-bubble/v/3.1.3) introduced the inline Mac chip and main chat tracking at `8fa75af`. The earlier local notes below predate publication.
+
+## Initial local macOS Codex inline chip, 16 December 2026
 
 On local `main` in `v1/`, `fec33f8` applies the supplied main-chat patch. The Mac now runs a Developer ID signed Apple silicon build with that fix and the inline design. The version stays at 3.1.2. No release, notarization or push. The previous universal app, preferences and login agent are under `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261216-231356-before-main-chat/`. The sibling `20261216-231951-before-inline-chip/` contains the intermediate build.
 
