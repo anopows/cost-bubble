@@ -506,6 +506,9 @@ const assert = require('node:assert');
         await check(['inline', w, used]);
         const chip = p.locator('.usage-chip');
         assert((await chip.innerText()).includes('$2.04'));
+        const sizes = await chip.locator('.strip-price, .used, .strip-cache span, small')
+          .evaluateAll(nodes => nodes.map(el => getComputedStyle(el).fontSize));
+        assert.equal(new Set(sizes).size, 1, 'Underline values and labels share one size');
         assert.equal(await chip.locator('.strip-tokens svg').isVisible(), used >= 918000);
         assert.equal(await chip.locator('.critical').isVisible(), used === 998000);
         assert.equal(await chip.locator('.strip-cache svg').isVisible(), used === 998000);

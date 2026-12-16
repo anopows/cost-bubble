@@ -357,7 +357,7 @@ body {
 }
 .inline .twin:hover { background: rgba(var(--fg-rgb), .06); }
 .inline .usage-chip > span { color: var(--ink); gap: .32em; }
-.inline .usage-chip .strip-price { font-size: 1.12em; font-weight: 650; }
+.inline .usage-chip .strip-price { font-weight: 600; }
 .inline .usage-chip > i {
   flex: none;
   width: 3px;
@@ -365,7 +365,7 @@ body {
   border-radius: 50%;
   background: rgba(var(--fg-rgb), .48);
 }
-.inline .usage-chip small { font-size: .96em; font-weight: 450; }
+.inline .usage-chip small { font-size: inherit; font-weight: 450; }
 .inline .usage-chip .strip-tokens {
   position: relative;
   padding: 0;
@@ -404,7 +404,6 @@ body {
   padding: 0;
 }
 .inline .usage-chip[data-size] > span { gap: .12em; }
-.inline .usage-chip[data-size] .strip-price { font-size: 1em; }
 .inline .usage-chip[data-size] svg { width: .94em; height: .94em; }
 .inline :is([data-size=mini], [data-size=tiny]) :is(.strip-cache:not(.caution), .strip-cache span),
 .inline [data-size=tiny] :is(.strip-tokens:not(.caution, .critical), .used),
