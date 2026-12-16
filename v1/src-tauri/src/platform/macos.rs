@@ -365,18 +365,30 @@ fn ax_app(pid: i32) -> Option<CfOwned> {
     Some(CfOwned(raw))
 }
 
+// Codex opens side chat to the right. AX order and focus can change
+// independently of the main conversation's URL.
+fn prefer_composer(provider: Provider, current: Option<Rect>, candidate: Rect) -> bool {
+    current.is_none_or(|old| provider == Provider::Codex && candidate.x < old.x)
+}
+
 // Follow the enclosing input card, not the text inside it. Split panes can
 // put the editor well left of the window center. Prune the sidebar, message
 // history and embedded browser trees before looking for a native text area.
-fn find_composer(web: &CfOwned, frame: Rect, provider: Provider) -> Option<CfOwned> {
+fn find_composer(
+    web: &CfOwned, frame: Rect, provider: Provider, cached: Option<(CfOwned, Rect)>,
+) -> Option<CfOwned> {
     // During the sidebar animation AX can report the entire chat pane as
     // the sidebar. The editor and its card are a stronger signal.
     let sidebar = frame.x;
+    // Keep a live main card if AX temporarily exposes only the side pane.
+    let (mut best, mut best_bounds) = cached.unzip();
     let mut stack = vec![web.clone()];
     for _ in 0..120 {
-        let node = stack.pop()?;
+        let Some(node) = stack.pop() else { break };
         let Some(r) = ax_bounds(&node) else { continue };
-        if r.width < 100.0 || r.max_x() <= sidebar + 120.0
+        // Once a card is found, skip panes entirely to its right.
+        if best_bounds.is_some_and(|b: Rect| r.x >= b.x)
+            || r.width < 100.0 || r.max_x() <= sidebar + 120.0
             || r.max_y() < frame.max_y() - 220.0 || r.y >= frame.max_y()
         {
             continue;
@@ -393,7 +405,14 @@ fn find_composer(web: &CfOwned, frame: Rect, provider: Provider) -> Option<CfOwn
                     break;
                 }
                 if is_composer(provider, frame, sidebar, bounds, r) {
-                    return Some(card);
+                    if provider != Provider::Codex {
+                        return Some(card);
+                    }
+                    if prefer_composer(provider, best_bounds, bounds) {
+                        best = Some(card);
+                        best_bounds = Some(bounds);
+                    }
+                    break;
                 }
                 ancestor = card;
             }
@@ -407,7 +426,7 @@ fn find_composer(web: &CfOwned, frame: Rect, provider: Provider) -> Option<CfOwn
             stack.push(child);
         }
     }
-    None
+    best
 }
 
 fn is_composer(provider: Provider, frame: Rect, sidebar: f64, card: Rect, field: Rect) -> bool {
@@ -1099,8 +1118,11 @@ impl DesktopPlatform for MacPlatform {
                 self.composer_bounds()
             };
             let rediscover = card.is_none() && (refresh || self.recent_card.is_some());
-            if rediscover {
-                self.composer = find_composer(web, frame, provider);
+            // A cached side editor can stay valid after the main editor
+            // remounts. Re-evaluate on the existing periodic layout scan.
+            if rediscover || (provider == Provider::Codex && refresh) {
+                let cached = self.composer.clone().zip(card);
+                self.composer = find_composer(web, frame, provider, cached);
                 self.editor_notice = None;
                 self.codex_footer = Default::default();
                 card = self.composer_bounds();
@@ -1493,6 +1515,16 @@ impl DesktopPlatform for MacPlatform {
 #[cfg(test)]
 mod header_tests {
     use super::*;
+
+    #[test]
+    fn codex_main_chat_wins_in_either_focus_order() {
+        let main = Rect { x: -1100., y: 716., width: 380., height: 100. };
+        let side = Rect { x: -680., width: 620., ..main };
+        assert!(prefer_composer(Provider::Codex, None, side));
+        assert!(prefer_composer(Provider::Codex, Some(side), main));
+        assert!(!prefer_composer(Provider::Codex, Some(main), side));
+        assert!(!prefer_composer(Provider::Claude, Some(side), main));
+    }
 
     #[test]
     fn distinguishes_editor_from_sidebar_and_message_text() {
