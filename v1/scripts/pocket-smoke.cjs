@@ -509,16 +509,45 @@ const assert = require('node:assert');
         assert.equal(await chip.locator('.strip-tokens svg').isVisible(), used >= 918000);
         assert.equal(await chip.locator('.critical').isVisible(), used === 998000);
         assert.equal(await chip.locator('.strip-cache svg').isVisible(), used === 998000);
-        if (used === 62000) {
-          assert.equal(await chip.locator('.limit').isVisible(), w === 310);
-          assert.equal(await chip.locator('.strip-cache').isVisible(), w >= 210);
-          assert.equal(await chip.locator('.used').isVisible(), w >= 139);
-          if (w >= 210) assert((await chip.innerText()).includes('Cache 98.8%'));
+        if (w >= 139) assert(await chip.locator('.used').isVisible());
+        assert.equal(await chip.locator('.strip-cache span').isVisible(), w >= 139);
+        assert.equal(await chip.locator('.strip-tokens small').isVisible(), w === 310);
+        assert.equal(await p.locator('.pill-shell').evaluate(e => getComputedStyle(e).backgroundColor),
+          'rgba(0, 0, 0, 0)');
+        if (w >= 139) {
+          const bar = await chip.locator('.strip-tokens').evaluate(e => ({
+            height: getComputedStyle(e, '::after').height,
+            fill: parseFloat(e.style.getPropertyValue('--fill')),
+          }));
+          assert.equal(bar.height, '2px');
+          assert(Math.abs(bar.fill - 100 * used / row.contextWindow) < .01);
+          assert.equal(await chip.locator('.strip-cache span').innerText(), used === 998000 ? '25%' : '98.8%');
         }
       }
     }
+    row.amount = '$17.88';
+    row.contextWindow = 258000;
+    row.contextTokens = 232200;
+    row.latest.cached = 11780;
+    row.cacheWarnPercent = 19;
+    for (const w of [139, 310]) {
+      await emit(w, 26);
+      const chip = p.locator('.usage-chip');
+      assert.equal(await chip.locator('.caution svg').count(), 2);
+      assert.equal(await chip.locator('.strip-cache span').innerText(), '19%');
+      assert.equal(await chip.locator('.used').innerText(), '232k');
+      assert((await chip.getAttribute('aria-label')).includes('258k (90%)'));
+      await check(['simultaneous warnings', w]);
+    }
+    row.contextWindow = null;
     row.cacheWarnPercent = null;
     row.cacheIdle = true;
+    row.latest.cached = 61690;
+    await emit(310, 26);
+    assert.equal(await p.locator('.strip-tokens').evaluate(e => getComputedStyle(e, '::after').content), 'none');
+    assert.equal(await p.locator('.strip-cache span').innerText(), '99.5%');
+    assert.equal(await p.locator('.strip-cache small').innerText(), 'Idle');
+    row.contextWindow = row.contextTokens = 998000;
     row.partial = true;
     row.amount = '$1001.24';
     state.appearance.theme = 'light';

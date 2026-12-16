@@ -457,6 +457,8 @@ pub struct HudController {
     // Visibility & geometry (top-left screen coords)
     panel_visible: bool,
     panel_expanded: bool,
+    #[cfg(target_os = "macos")]
+    panel_transparent: bool,
     detail_visible: bool,
     pill_frame: Rect,
     panel_frame: Rect,
@@ -560,6 +562,8 @@ impl HudController {
             navigation_ticket: 0,
             panel_visible: false,
             panel_expanded: false,
+            #[cfg(target_os = "macos")]
+            panel_transparent: false,
             detail_visible: false,
             pill_frame: zero,
             panel_frame: zero,
@@ -1881,6 +1885,17 @@ impl HudController {
                 y: y.min(visible.max_y() - height).max(visible.y).round(),
                 width, height,
             };
+            // Wait for the measured height before restoring the panel backdrop.
+            #[cfg(target_os = "macos")]
+            {
+                let transparent = slot.is_some() && !draft && !expanded;
+                if self.panel_transparent != transparent {
+                    if let Some(w) = app.get_webview_window("pill") {
+                        crate::platform::macos::set_inline_chrome(&w, transparent);
+                        self.panel_transparent = transparent;
+                    }
+                }
+            }
             if self.panel_frame != frame {
                 self.panel_frame = frame;
                 if let Some(w) = app.get_webview_window("pill") {

@@ -337,26 +337,53 @@ body {
   --alert: #975400;
   border-color: #b7bac0;
 }
-.inline:not(.expanded) { border-radius: 13px; }
+/* Only the active chat sits directly on the Codex toolbar. Keep the draft
+   total and the expanded breakdown on their existing panel backgrounds. */
+@media (max-height: 68px) {
+  .pill-shell.composer.inline:not(.draft) {
+    background: transparent;
+    border-color: transparent;
+    border-radius: 13px;
+  }
+}
 .inline .twin {
-  font-size: clamp(11px, calc(12px * var(--z)), 13px);
-  font-weight: 450;
-  gap: .45em;
-  padding: 0 .7em;
+  font-size: clamp(11px, calc(12.5px * var(--z)), 13px);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  gap: .96em;
+  padding: 0 .24em;
   justify-content: center;
   border-radius: 12px;
 }
 .inline .twin:hover { background: rgba(var(--fg-rgb), .06); }
-.inline .usage-chip > span { color: var(--ink); gap: .42em; }
-.inline .usage-chip .strip-price { font-weight: 520; }
-.inline .usage-chip .strip-tokens {
-  padding: 0 .8em;
-  border-color: rgba(var(--fg-rgb), .28);
+.inline .usage-chip > span { color: var(--ink); gap: .32em; }
+.inline .usage-chip .strip-price { font-size: 1.12em; font-weight: 650; }
+.inline .usage-chip > i {
+  flex: none;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: rgba(var(--fg-rgb), .48);
 }
-.inline .strip-tokens i { width: 1.1em; height: 1.1em; }
+.inline .usage-chip small { font-size: .96em; font-weight: 450; }
+.inline .usage-chip .strip-tokens {
+  position: relative;
+  padding: 0;
+  border: none;
+  --meter: #93d5ff;
+}
+:root[data-theme='light'] .inline .usage-chip .strip-tokens { --meter: #166995; }
+.inline .usage-chip .strip-tokens[style]::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 -4px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--meter) var(--fill), rgba(var(--fg-rgb), .18) var(--fill));
+}
 .inline .usage-chip svg {
-  width: 1.2em;
-  height: 1.2em;
+  width: 1.12em;
+  height: 1.12em;
   flex: none;
   fill: none;
   stroke: currentColor;
@@ -364,24 +391,24 @@ body {
   stroke-linejoin: round;
   stroke-linecap: round;
 }
-.inline .usage-chip .chevron { width: 1em; color: var(--quiet); }
-.inline.expanded .chevron { transform: rotate(180deg); }
 .inline .usage-chip .caution { color: var(--alert); }
 .inline .usage-chip .critical { color: var(--red); }
-.inline .twin[data-size] { gap: .4em; padding: 0 .5em; }
-.inline [data-size] :is(.limit, .chevron, small),
-.inline :is([data-size=mini], [data-size=tiny]) :is(.strip-cache:not(.caution), .strip-cache span),
-.inline [data-size=tiny] .used { display: none; }
-.inline .usage-chip[data-size] .strip-tokens { padding: 0 .55em; }
-.inline .usage-chip:is([data-size=mini], [data-size=tiny]) .strip-tokens {
-  border: none;
+.inline .usage-chip :is(.caution, .critical) { font-weight: 640; }
+.inline .usage-chip :is(.caution, .critical) small { color: inherit; }
+.inline .usage-chip .strip-tokens:is(.caution, .critical)::after { --meter: currentColor; }
+.inline .twin[data-size] { gap: .65em; padding: 0 .18em; }
+.inline [data-size] :is(small, i) { display: none; }
+.inline .twin:is([data-size=compact], [data-size=mini], [data-size=tiny]) {
+  font-size: 11px;
+  gap: .42em;
   padding: 0;
 }
-@media (max-height: 68px) {
-  /* The panel is measured before its window grows around the chip. */
-  .inline.expanded { border-radius: 13px; }
-  .inline.expanded .chevron { transform: none; }
-}
+.inline .usage-chip[data-size] > span { gap: .12em; }
+.inline .usage-chip[data-size] .strip-price { font-size: 1em; }
+.inline .usage-chip[data-size] svg { width: .94em; height: .94em; }
+.inline :is([data-size=mini], [data-size=tiny]) :is(.strip-cache:not(.caution), .strip-cache span),
+.inline [data-size=tiny] :is(.strip-tokens:not(.caution, .critical), .used),
+.inline [data-size=tiny] .strip-tokens::after { display: none; }
 
 .panel-title {
   display: flex;

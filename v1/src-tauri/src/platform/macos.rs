@@ -898,6 +898,28 @@ impl Drop for MacPlatform {
     }
 }
 
+// The WebKit background alone cannot hide the native HUD blur and shadow.
+// Called on the main thread when the compact toolbar or panel is laid out.
+pub fn set_inline_chrome(window: &WebviewWindow, transparent: bool) {
+    let Ok(ptr) = window.ns_window() else { return };
+    let ns_win = unsafe { &*(ptr as *const NSWindow) };
+    if transparent {
+        let _ = window_vibrancy::clear_vibrancy(window);
+    } else {
+        apply_hud_blur(window);
+    }
+    ns_win.setHasShadow(!transparent);
+}
+
+fn apply_hud_blur(window: &WebviewWindow) {
+    let _ = apply_vibrancy(
+        window,
+        NSVisualEffectMaterial::HudWindow,
+        Some(NSVisualEffectState::Active),
+        Some(12.0),
+    );
+}
+
 impl DesktopPlatform for MacPlatform {
     fn is_accessibility_trusted(&self) -> bool {
         unsafe { AXIsProcessTrusted() }
@@ -1337,12 +1359,7 @@ impl DesktopPlatform for MacPlatform {
 
     fn configure_hud_window(&self, window: &WebviewWindow) {
         let _ = window.set_focusable(false);
-        let _ = apply_vibrancy(
-            window,
-            NSVisualEffectMaterial::HudWindow,
-            Some(NSVisualEffectState::Active),
-            Some(12.0),
-        );
+        apply_hud_blur(window);
         if let Ok(ns_win_ptr) = window.ns_window() {
             unsafe {
                 let obj = ns_win_ptr as *mut AnyObject;

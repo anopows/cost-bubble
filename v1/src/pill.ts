@@ -60,24 +60,25 @@ function hit(row: DisplayRow) {
   const last = row.latest;
   return last && last.input > 0 ? Number(((100 * last.cached) / last.input).toFixed(1)) + '%' : '—';
 }
-function usageChip(row: DisplayRow, s: PillState, fraction: number | null, cache: string) {
+function usageChip(row: DisplayRow, s: PillState, fraction: number | null) {
   const used = metric(row.contextTokens);
-  const limit = metric(row.contextWindow);
-  const pct = fraction === null ? '' : Math.round(fraction * 100) + '%';
-  const fill = Math.max(0, Math.min(100, (fraction ?? 0) * 100));
-  const tone = fill >= 100 ? 'critical' : fill >= 90 ? 'caution' : '';
+  const pct = fraction === null ? '' : ' of ' + metric(row.contextWindow) + ' (' + Math.round(fraction * 100) + '%)';
+  const fill = fraction === null ? '' : ` style="--fill:${Math.max(0, Math.min(100, fraction * 100))}%"`;
+  const tone = fraction === null ? '' : fraction >= 1 ? 'critical' : fraction >= 0.9 ? 'caution' : '';
   const alert = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6 15 14H1Z M8 6v3m0 2.3v.2"/></svg>';
-  const ring = `<i style="--fill:${fill}%" aria-hidden="true"></i>`;
-  const amount = cost(row.amount, row.partial);
-  const label = `${amount}, ${used} of ${limit} tokens ${pct}, ${cache}`;
   const idle = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M14 10A6.5 6.5 0 0 1 6 2a6.5 6.5 0 1 0 8 8Z"/></svg>';
-  const warning = row.cacheIdle || row.cacheWarnPercent !== null;
+  const low = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3"/><path d="M8 4.7v6.5m-2.6-2.6L8 11.2l2.6-2.6"/></svg>';
+  const warning = row.cacheIdle ? idle : row.cacheWarnPercent !== null ? low : '';
+  const rate = !row.latest && row.cacheWarnPercent !== null ? row.cacheWarnPercent + '%' : hit(row);
+  const cache = row.cacheIdle ? 'Cache idle, last hit rate' : warning ? 'Low cache reuse' : 'Cache';
+  const amount = cost(row.amount, row.partial);
   return `<button class="twin usage-chip" data-row-id="${esc(row.id)}" data-part="title"
-      aria-label="${label}. Toggle usage breakdown" aria-expanded="${s.expanded}">
+      aria-label="Session ${amount}, ${used} tokens${pct}, ${cache} ${rate}. Toggle usage breakdown" aria-expanded="${s.expanded}">
     <span class="strip-price">${amount}</span>
-    <span class="strip-tokens ${tone}">${tone ? alert : ring}<span class="used">${used}<span class="limit">${pct ? ' / ' + limit + ' · ' + pct : ''}</span></span></span>
-    <span class="strip-cache${warning ? ' caution' : ''}">${row.cacheIdle ? idle : warning ? alert : ''}<span>${cache}</span></span>
-    <svg class="chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg>
+    <i aria-hidden="true"></i>
+    <span class="strip-tokens ${tone}"${fill}>${tone ? alert : ''}<span class="used">${used}</span><small>tokens</small></span>
+    <i aria-hidden="true"></i>
+    <span class="strip-cache${warning ? ' caution' : ''}">${warning}<small>${row.cacheIdle ? 'Idle' : 'Cache'}</small><span>${rate}</span></span>
   </button>`;
 }
 
@@ -88,7 +89,7 @@ function fitChip(chip: HTMLElement) {
   chip.removeAttribute('data-size');
   // Align left while measuring so overflow on both sides is counted.
   chip.style.justifyContent = 'flex-start';
-  for (const size of ['narrow', 'mini', 'tiny']) {
+  for (const size of ['narrow', 'compact', 'mini', 'tiny']) {
     if (chip.scrollWidth <= chip.clientWidth) break;
     chip.dataset.size = size;
   }
@@ -125,7 +126,7 @@ function twin(row: DisplayRow, s: PillState) {
     const percent = fraction === null ? '' : Math.round(fraction * 100) + '%';
     const fill = Math.max(0, Math.min(100, 100 * (fraction ?? 0)));
     const cache = warning || 'Cache ' + hit(row);
-    if (s.inline) return usageChip(row, s, fraction, cache);
+    if (s.inline) return usageChip(row, s, fraction);
     const moon = row.cacheIdle
       ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 14A9 9 0 0 1 10 3.4 9 9 0 1 0 20.6 14Z"/></svg>'
       : '';

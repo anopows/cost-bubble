@@ -4,33 +4,33 @@ See how much your AI chat is costing, how full your context is, and whether prom
 
 [Install](#install) · [Warnings](#warnings) · [Cost breakdown](#cost-breakdown) · [How estimates work](#how-estimates-work)
 
-<p><img src="docs/readme/codex.webp" width="800" alt="Codex for Mac with the usage chip between approval and model controls, showing $6.40, 142k of 258k tokens, 55% context and 96% cache hits."></p>
+<p><img src="docs/readme/codex.webp" width="800" alt="Codex for Mac with the usage chip between approval and model controls, showing $6.40, 142k tokens with an underline showing 55% context usage and 96% cache hits."></p>
 
-In **Codex on macOS**, click the chip inside the input bar to see the breakdown. It stays with the main conversation when you open Side chat. In narrow layouts, the chip shortens labels and keeps warning icons visible. If there’s no room between controls, it hides until space returns.
+In **Codex on macOS**, the input bar shows **session cost**, **context tokens** and the **latest cache hit rate**. The underline grows as the context fills. Click the numbers to see the limit, percentage used and cost breakdown. The display stays with the main conversation when you open Side chat. In narrow layouts, the chip shortens labels and keeps warning icons visible. If there’s no room between controls, it hides until space returns.
 
 The examples use sample data and an illustrated composer. In other layouts, hover over the floating bubble for details. Windows and Linux X11 use a two-line bubble.
 
 ## Warnings
 
-Look for an amber triangle, cache percentage, or moon before sending your next prompt.
+Look for an amber triangle, down arrow or moon before sending your next prompt.
 
 ### Context nearly full
 
-<p><img src="docs/readme/warning-context.webp" width="360" alt="Usage chip showing an amber context warning and 238k / 258k (92%)."></p>
+<p><img src="docs/readme/warning-context.webp" width="360" alt="Usage chip showing an amber triangle and underline at 238k tokens."></p>
 
-At **90%**, an amber triangle replaces the context ring. It turns red when you reach the limit. Click the chip and choose **Context** to see how many tokens are left.
+At **90%**, the underline turns amber and a triangle appears beside the token count. Both turn red when you reach the limit. Click the chip and choose **Context** to see how many tokens are left.
 
 ### Low cache reuse
 
 <p><img src="docs/readme/warning-low-cache.webp" width="360" alt="Usage chip showing Cache 19% in amber."></p>
 
-The cache percentage turns amber when the latest main request has at least **50,000 input tokens** and reuses less than **60%** of them. A large new file can explain a sudden drop.
+A down arrow appears and the cache percentage turns amber when the latest main request has at least **50,000 input tokens** and reuses less than **60%** of them. A large new file can explain a sudden drop.
 
 ### Cache idle
 
-<p><img src="docs/readme/warning-cache-idle.webp" width="360" alt="Usage chip showing an amber crescent moon and Cache idle."></p>
+<p><img src="docs/readme/warning-cache-idle.webp" width="360" alt="Usage chip showing an amber crescent moon and the last cache hit rate of 96%."></p>
 
-The moon appears after **30 minutes** of inactivity if losing the cached input could cost at least **$0.01** extra. Open the breakdown to see the estimate. Idle time alone can’t confirm expiry.
+The moon appears after **30 minutes** of inactivity if losing the cached input could cost at least **$0.01** extra. Open the breakdown to see the estimate. The percentage is the last measured hit rate. Idle time alone can’t confirm expiry.
 
 ## Cost breakdown
 
@@ -110,4 +110,4 @@ Cost Bubble reads your local chat logs and estimates costs using public USD API 
 
 ---
 
-[Release notes](docs/release-3.1.3.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)
+[Release notes](docs/release-3.2.0.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)
