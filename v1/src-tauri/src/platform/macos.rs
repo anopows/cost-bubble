@@ -662,20 +662,19 @@ fn conversation_picker(pid: i32) -> Option<CfOwned> {
 }
 
 fn parse_url_parts(raw: &str) -> Option<(String, String, Vec<String>)> {
-    let (scheme, rest) = raw.split_once("://")?;
-    let without_query = rest.split(['?', '#']).next().unwrap_or("");
-    let (host_port, path_part) = match without_query.find('/') {
-        Some(idx) => (&without_query[..idx], &without_query[idx..]),
-        None => (without_query, "/"),
-    };
-    let host = host_port.split(':').next().unwrap_or("").to_lowercase();
-    let mut comps = vec!["/".to_string()];
-    for seg in path_part.split('/').skip(1) {
-        if !seg.is_empty() {
-            comps.push(seg.to_string());
-        }
+    let url = tauri::Url::parse(raw).ok()?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
     }
-    Some((scheme.to_lowercase(), host, comps))
+    let mut parts = vec!["/".to_string()];
+    parts.extend(url.path_segments()?.filter(|s| !s.is_empty()).map(str::to_owned));
+    Some((url.scheme().into(), url.host_str().unwrap_or_default().into(), parts))
+}
+
+// Antigravity desktop can serve its embedded UI over HTTP or HTTPS.
+// The window still has to belong to the app and use its loopback host.
+fn antigravity_origin(scheme: &str, host: &str) -> bool {
+    matches!(scheme, "http" | "https") && host == "127.0.0.1"
 }
 
 fn primary_screen_height() -> f64 {
@@ -1039,8 +1038,7 @@ impl DesktopPlatform for MacPlatform {
                     match bundle_ref {
                         BUNDLE_CODEX => scheme == "app",
                         BUNDLE_AGY => {
-                            scheme == "https"
-                                && host == "127.0.0.1"
+                            antigravity_origin(&scheme, &host)
                                 && ax_string(e, "AXTitle")
                                     .unwrap_or_default()
                                     .contains("Antigravity")
@@ -1093,7 +1091,7 @@ impl DesktopPlatform for MacPlatform {
         let (scheme, host, path) = parse_url_parts(&raw_url)?;
 
         let mut route: Option<String> = None;
-        if provider == Provider::Antigravity && host == "127.0.0.1" && scheme == "https" {
+        if provider == Provider::Antigravity && antigravity_origin(&scheme, &host) {
             if path.len() == 3 && path[1] == "c" {
                 if let Ok(u) = Uuid::parse_str(&path[2]) {
                     route = Some(u.to_string());
@@ -1256,7 +1254,7 @@ impl DesktopPlatform for MacPlatform {
             };
             if let Some((scheme, host, comps)) = parse_url_parts(&raw) {
                 let reconstructed = format!("/{}", comps[1..].join("/"));
-                return scheme == "https" && host == "127.0.0.1" && reconstructed == target_path;
+                return antigravity_origin(&scheme, &host) && reconstructed == target_path;
             }
             false
         });
@@ -1539,6 +1537,20 @@ impl DesktopPlatform for MacPlatform {
 #[cfg(test)]
 mod header_tests {
     use super::*;
+
+    #[test]
+    fn antigravity_accepts_both_local_transports_only() {
+        for scheme in ["http", "https"] {
+            let raw = format!("{scheme}://127.0.0.1:4567/c/session?view=1#anchor");
+            let (scheme, host, parts) = parse_url_parts(&raw).unwrap();
+            assert!(antigravity_origin(&scheme, &host));
+            assert_eq!(parts, ["/", "c", "session"]);
+        }
+        assert!(!antigravity_origin("http", "example.com"));
+        assert!(!antigravity_origin("file", "127.0.0.1"));
+        assert!(parse_url_parts("http://127.0.0.1:4567@example.com/c/session").is_none());
+        assert_eq!(parse_url_parts("app://-/local/session").unwrap().2, ["/", "local", "session"]);
+    }
 
     #[test]
     fn codex_main_chat_wins_in_either_focus_order() {
