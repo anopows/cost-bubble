@@ -128,7 +128,7 @@ const assert = require('node:assert');
       }
     };
     // Check the command emitted on release, then mirror the native detail selection.
-    const select = async (selector, id, part) => {
+    const select = async (selector, id, part, panelWidth = state.width) => {
       await p.evaluate(() => { window.commands.length = 0; });
       await p.locator(selector).click();
       assert.deepEqual(await p.evaluate(() => commands.find(([c]) => c === 'click_row')),
@@ -136,7 +136,7 @@ const assert = require('node:assert');
       state.activeDetailRowId = id;
       state.activeDetailPart = part;
       state.expanded = true;
-      await emit(state.width, 300);
+      await emit(panelWidth, 300);
     };
     const check = async (label) => {
       const overflow = await p.evaluate(() =>
@@ -487,7 +487,8 @@ const assert = require('node:assert');
     state.zoom = 1;
     await emit(420, 36);
     assert(await p.locator('.strip-tokens').isVisible());
-    // The macOS Codex toolbar changes width independently of the panel.
+    // Composer controls can change width independently of the panel.
+    state.provider = 'codex';
     state.inline = true;
     state.activeDetailRowId = state.activeDetailPart = null;
     state.breakdown = b;
@@ -529,6 +530,37 @@ const assert = require('node:assert');
       }
     }
     row.amount = '$17.88';
+    for (const [provider, width] of [['claude', 234], ['antigravity', 310]]) {
+      state.provider = provider;
+      row.contextWindow = 200000;
+      row.latest.input = 200000;
+      const chip = p.locator('.usage-chip');
+      for (const warn of [false, true]) {
+        row.contextTokens = warn ? 188000 : 128000;
+        row.latest.cached = warn ? 38000 : 199000;
+        row.cacheWarnPercent = warn ? 19 : null;
+        await emit(width, 26);
+        await check([provider, width, warn]);
+        assert.equal(await chip.locator('.used').innerText(), warn ? '188k' : '128k');
+        assert.equal(await chip.locator('.strip-cache span').innerText(), warn ? '19%' : '99.5%');
+        assert.equal(await chip.locator('.caution svg').count(), warn ? 2 : 0);
+        if (!warn) {
+          assert(await chip.locator('.strip-cache small').isVisible(), provider);
+          assert.equal(await chip.locator('.strip-tokens small').isVisible(), provider !== 'claude');
+        }
+      }
+      state.stripOffset = (420 - width) / 2;
+      await select('.usage-chip', 'a', 'title', 420);
+      await check([provider, 'expanded']);
+      const detail = await p.locator('#natural').innerText();
+      assert(detail.includes('Context is nearly full.'));
+      assert(!detail.includes('Codex may compact'));
+      state.expanded = false;
+      state.stripOffset = 0;
+      state.activeDetailRowId = state.activeDetailPart = null;
+    }
+    state.provider = 'codex';
+    row.latest.input = 62000;
     row.contextWindow = 258000;
     row.contextTokens = 232200;
     row.latest.cached = 11780;

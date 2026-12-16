@@ -22,6 +22,7 @@ use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectStat
 use super::{DesktopPlatform, HotkeyAction, PickerStepOutcome, Provider, Rect, Surface};
 
 mod codex_footer;
+mod toolbar;
 
 const BUNDLE_CODEX: &str = "com.openai.codex";
 const BUNDLE_AGY: &str = "com.google.antigravity";
@@ -432,9 +433,9 @@ fn find_composer(
 fn is_composer(provider: Provider, frame: Rect, sidebar: f64, card: Rect, field: Rect) -> bool {
     let padding = card.width - field.width;
     let controls = match provider {
-        // Claude Code flanks the editor with buttons on the same row.
-        Provider::Claude => card.height >= 40.0 && (65.0..=240.0).contains(&padding)
-            && field.x >= card.x + 20.0 && card.max_x() >= field.max_x() + 20.0
+        // Claude's text area can extend behind the send controls to the right inset.
+        Provider::Claude => card.height >= 40.0 && (40.0..=240.0).contains(&padding)
+            && field.x >= card.x + 20.0 && card.max_x() >= field.max_x() + 6.0
             && field.y >= card.y + 4.0 && card.max_y() >= field.max_y() + 4.0,
         // Codex and Antigravity put their controls below the text.
         _ => card.height >= 60.0 && field.width >= 180.0 && padding <= 100.0
@@ -805,6 +806,7 @@ pub struct MacPlatform {
     composer: Option<CfOwned>,
     editor_notice: Option<CfOwned>,
     codex_footer: codex_footer::Footer,
+    toolbar: toolbar::Toolbar,
     recent_card: Option<(Rect, bool, Instant)>,
     layout_key: Option<(f64, String)>,
     last_frame: Rect,
@@ -829,6 +831,7 @@ impl MacPlatform {
             composer: None,
             editor_notice: None,
             codex_footer: Default::default(),
+            toolbar: Default::default(),
             recent_card: None,
             layout_key: None,
             last_frame: Rect {
@@ -951,7 +954,7 @@ impl DesktopPlatform for MacPlatform {
     }
 
     fn composer_menu_open(&self) -> bool {
-        self.codex_footer.menu_open()
+        self.toolbar.menu_open()
     }
 
     fn composer_bounds(&self) -> Option<Rect> {
@@ -1131,7 +1134,8 @@ impl DesktopPlatform for MacPlatform {
 
         let mut card = None;
         let mut codex_controls = false;
-        let mut codex_slot = None;
+        let mut toolbar_slot = None;
+        self.toolbar = Default::default();
         if route.is_some() {
             let key = (sidebar_edge, raw_url);
             let refresh = self.layout_key.as_ref() != Some(&key);
@@ -1158,9 +1162,6 @@ impl DesktopPlatform for MacPlatform {
                         .unwrap_or_default();
                 }
                 if let Some(editor) = card {
-                    if let Some(input) = self.composer.as_ref() {
-                        codex_slot = self.codex_footer.toolbar(input, editor);
-                    }
                     self.codex_footer.refresh_rows(&ax, editor, frame);
                     let occupied = self.codex_footer.bounds(editor, frame);
                     codex_controls = occupied.y < editor.y - 3.0;
@@ -1172,6 +1173,7 @@ impl DesktopPlatform for MacPlatform {
                 card = self.composer_bounds();
             }
             if let Some(bounds) = card {
+                toolbar_slot = self.composer.as_ref().and_then(|input| self.toolbar.measure(provider, input));
                 self.recent_card = Some((bounds, codex_controls, Instant::now()));
             } else if let Some((last, had_controls, seen)) = self.recent_card {
                 // The card can be detached and recreated between frames.
@@ -1203,7 +1205,7 @@ impl DesktopPlatform for MacPlatform {
         Some(Surface {
             codex_header_gap: self.header_gap,
             codex_controls,
-            codex_slot,
+            toolbar_slot,
             composer: card,
             provider,
             app_id: bundle_id,
@@ -1567,6 +1569,9 @@ mod header_tests {
         assert!(is_composer(Provider::Claude, frame, 460., card, field));
         assert!(!is_composer(Provider::Claude, frame, 460., field, field));
         assert!(!is_composer(Provider::Antigravity, frame, 460., card, field));
+        let compact = Rect { x: 495., y: 863., width: 590., height: 50. };
+        let wide_field = Rect { x: 543., y: 876., width: 533., height: 24. };
+        assert!(is_composer(Provider::Claude, Rect { height: 926., ..frame }, 460., compact, wide_field));
         let row = Rect { y: 1264., height: 85., ..card };
         assert!(attached_to_editor(card, row));
         assert!(!attached_to_editor(card, Rect { y: 1150., ..row }));

@@ -323,7 +323,7 @@ body {
   .composer:not(.opens-up) .twin-line { top: 0; }
   .composer:not(.opens-up) .return-slot { top: var(--edge-height); padding-block: 0.6em 0.3em; }
 }
-/* In the Codex toolbar the chip shares one line with native controls. */
+/* In the composer toolbar the chip shares one line with native controls. */
 .pill-shell.composer.inline {
   --strip-bg: #232427;
   --quiet: #c5c7cc;
@@ -337,7 +337,7 @@ body {
   --alert: #975400;
   border-color: #b7bac0;
 }
-/* Only the active chat sits directly on the Codex toolbar. Keep the draft
+/* Only the active chat sits directly on the toolbar. Keep the draft
    total and the expanded breakdown on their existing panel backgrounds. */
 @media (max-height: 68px) {
   .pill-shell.composer.inline:not(.draft) {
@@ -396,6 +396,9 @@ body {
 .inline .usage-chip :is(.caution, .critical) { font-weight: 640; }
 .inline .usage-chip :is(.caution, .critical) small { color: inherit; }
 .inline .usage-chip .strip-tokens:is(.caution, .critical)::after { --meter: currentColor; }
+/* Claude's footer has a shorter gap between the environment and model. */
+.inline .usage-chip[data-provider=claude] .strip-tokens small { display: none; }
+.inline .usage-chip[data-provider=claude]:not([data-size]) { gap: .56em; }
 .inline .twin[data-size] { gap: .65em; padding: 0 .18em; }
 .inline [data-size] :is(small, i) { display: none; }
 .inline .twin:is([data-size=compact], [data-size=mini], [data-size=tiny]) {

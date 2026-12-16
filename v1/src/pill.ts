@@ -72,7 +72,7 @@ function usageChip(row: DisplayRow, s: PillState, fraction: number | null) {
   const rate = !row.latest && row.cacheWarnPercent !== null ? row.cacheWarnPercent + '%' : hit(row);
   const cache = row.cacheIdle ? 'Cache idle, last hit rate' : warning ? 'Low cache reuse' : 'Cache';
   const amount = cost(row.amount, row.partial);
-  return `<button class="twin usage-chip" data-row-id="${esc(row.id)}" data-part="title"
+  return `<button class="twin usage-chip" data-provider="${s.provider}" data-row-id="${esc(row.id)}" data-part="title"
       aria-label="Session ${amount}, ${used} tokens${pct}, ${cache} ${rate}. Toggle usage breakdown" aria-expanded="${s.expanded}">
     <span class="strip-price">${amount}</span>
     <i aria-hidden="true"></i>
@@ -395,7 +395,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
     mix +
     (s.composer ? contextLink(row) : '') +
     (s.inline && row.contextWindow && row.contextTokens != null && row.contextTokens >= row.contextWindow * 0.9
-      ? '<p>Context is nearly full. Codex may compact earlier messages.</p>' : '') +
+      ? `<p>Context is nearly full.${s.provider === 'codex' ? ' Codex may compact earlier messages.' : ''}</p>` : '') +
     (s.inline && row.cacheWarnPercent !== null
       ? '<p>Less than 60% of the latest large input was cached.</p>' : '') +
     cache +

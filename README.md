@@ -4,11 +4,21 @@ See how much your AI chat is costing, how full your context is, and whether prom
 
 [Install](#install) · [Warnings](#warnings) · [Cost breakdown](#cost-breakdown) · [How estimates work](#how-estimates-work)
 
-<p><img src="docs/readme/codex.webp" width="800" alt="Codex for Mac with the usage chip between approval and model controls, showing $6.40, 142k tokens with an underline showing 55% context usage and 96% cache hits."></p>
+On macOS, the numbers beside your input show **session cost**, **context tokens** and the **latest cache hit rate**. The blue underline grows as the context fills. Click the numbers to see the limit, percentage used and cost breakdown.
 
-In **Codex on macOS**, the input bar shows **session cost**, **context tokens** and the **latest cache hit rate**. The underline grows as the context fills. Click the numbers to see the limit, percentage used and cost breakdown. The display stays with the main conversation when you open Side chat. In narrow layouts, the chip shortens labels and keeps warning icons visible. If there’s no room between controls, it hides until space returns.
+**Codex** keeps the numbers in the main input bar, even when Side chat is open.
 
-The examples use sample data and an illustrated composer. In other layouts, hover over the floating bubble for details. Windows and Linux X11 use a two-line bubble.
+<p><img src="docs/readme/codex.webp" width="800" alt="Codex input bar showing $6.40, 142k tokens, 55% context usage underlined and 96% cache hits."></p>
+
+**Claude Code** shows the shorter token count between Local and the model selector, just below the input.
+
+<p><img src="docs/readme/claude.webp" width="800" alt="Claude Code footer showing $6.40, 128k tokens, 64% context usage underlined and 96% cache hits."></p>
+
+**Antigravity** shows the full labels inside the input bar, between the model and permission controls.
+
+<p><img src="docs/readme/antigravity.webp" width="800" alt="Antigravity toolbar showing $6.40, 128k tokens, 13% context usage underlined and 96% cache hits."></p>
+
+These examples use sample data and illustrated composers. As space shrinks, labels disappear first and warning icons take priority. If the controls leave no room, Claude Code and Antigravity fall back to a floating bubble and Codex hides the numbers until space returns. Hover over a floating bubble for details. Windows and Linux X11 use a two-line bubble.
 
 ## Warnings
 
@@ -110,4 +120,4 @@ Cost Bubble reads your local chat logs and estimates costs using public USD API 
 
 ---
 
-[Release notes](docs/release-3.2.0.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)
+[Release notes](docs/release-3.3.0.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)

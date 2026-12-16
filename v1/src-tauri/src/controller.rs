@@ -1328,7 +1328,7 @@ impl HudController {
     // the HUD until the picker closes. Retain the session and drag offset.
     #[cfg(target_os = "macos")]
     fn yield_to_composer_menu(&mut self, app: &AppHandle) -> bool {
-        if self.active_provider != Some(Provider::Codex) || !self.platform.composer_menu_open() {
+        if self.active_provider.is_none() || !self.platform.composer_menu_open() {
             return false;
         }
         self.hover_active = false;
@@ -1532,10 +1532,12 @@ impl HudController {
         // Only expand it on click, so passing the pointer never covers them.
         #[cfg(target_os = "macos")]
         let slot = if let Some(s) = self.last_surface.as_ref().filter(|s| {
-            s.provider == Provider::Codex && uses_composer(s) && !self.dragging
-                && self.offset_for(s).is_none()
+            // Keep the floating placement when Claude or Antigravity has no
+            // usable toolbar. Codex must hide to clear its attached controls.
+            (s.provider == Provider::Codex || s.toolbar_slot.is_some())
+                && uses_composer(s) && !self.dragging && self.offset_for(s).is_none()
         }) {
-            let Some(slot) = s.codex_slot.filter(|r| r.x >= s.screen_visible.x
+            let Some(slot) = s.toolbar_slot.filter(|r| r.x >= s.screen_visible.x && r.y >= s.screen_visible.y
                 && r.max_x() <= s.screen_visible.max_x() && r.max_y() <= s.screen_visible.max_y())
             else {
                 self.hide_panel(app);
@@ -2584,7 +2586,7 @@ mod placement_tests {
             app_id: "com.openai.codex".into(),
             route: None,
             composer: None,
-            codex_slot: None,
+            toolbar_slot: None,
             codex_controls: false,
             codex_header_gap: Some(Rect {
                 x: 457.0,
