@@ -1,5 +1,15 @@
 # Cost Bubble 3.1.2
 
+## Local macOS Codex inline chip, 16 December 2026
+
+On local `main` in `v1/`, `fec33f8` applies the supplied main-chat patch. The Mac now runs a Developer ID signed Apple silicon build with that fix and the inline design. The version stays at 3.1.2. No release, notarization or push. The previous universal app, preferences and login agent are under `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261216-231356-before-main-chat/`. The sibling `20261216-231951-before-inline-chip/` contains the intermediate build.
+
+The default chip uses the measured space between the main input’s toolbar controls. Click it for the breakdown. With less space it drops the context limit, cache label and used count in stages, retaining warning icons. It yields to open pickers and hides if the controls leave less than 60 pt after insets. Explicit drag placements and other providers retain their existing behavior.
+
+All 45 local Rust tests passed with the live feed test skipped. WebKit and Chromium passed the offline pocket tests including warning combinations at 60–310 pt. The built and installed binaries matched and the signature, bundled reader, login agent and unchanged preferences were verified. In live Codex the chip measured 310 × 26 pt or 139 × 26 pt with Side chat open. It stayed inside the main toolbar while clicking both inputs even with the side editor first in accessibility order. Clicking expanded and collapsed the panel at both widths and the model picker hid it until Escape.
+
+One early live check found the panel offscreen in the window list despite valid bounds. Restarting the login agent restored it. Repeated chat switches, changes of pane width and picker tests then passed. If this recurs, compare AppKit window visibility and Space membership with controller visibility before restarting. Before release, update the public screenshots and hover instructions for Codex on Mac.
+
 ## Published on GitHub and npm, 15 December 2026
 
 [GitHub v3.1.2](https://github.com/anopows/cost-bubble/releases/tag/v3.1.2), `release/3.1.2` and the release commit on `main` point to `309c6b7`. Continue in `v1/`. All seven public files and SHA256SUMS.txt matched the staged bytes. The live update feed returned 3.1.2. The [release installer workflow](https://github.com/anopows/cost-bubble/actions/runs/49536186153) installed the packed CLI on macOS, Windows x64 and ARM64, and Linux x64 and ARM64 (both .deb and AppImage).

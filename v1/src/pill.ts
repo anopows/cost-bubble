@@ -60,6 +60,45 @@ function hit(row: DisplayRow) {
   const last = row.latest;
   return last && last.input > 0 ? Number(((100 * last.cached) / last.input).toFixed(1)) + '%' : '—';
 }
+function usageChip(row: DisplayRow, s: PillState, fraction: number | null, cache: string) {
+  const used = metric(row.contextTokens);
+  const limit = metric(row.contextWindow);
+  const pct = fraction === null ? '' : Math.round(fraction * 100) + '%';
+  const fill = Math.max(0, Math.min(100, (fraction ?? 0) * 100));
+  const tone = fill >= 100 ? 'critical' : fill >= 90 ? 'caution' : '';
+  const alert = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6 15 14H1Z M8 6v3m0 2.3v.2"/></svg>';
+  const ring = `<i style="--fill:${fill}%" aria-hidden="true"></i>`;
+  const amount = cost(row.amount, row.partial);
+  const label = `${amount}, ${used} of ${limit} tokens ${pct}, ${cache}`;
+  const idle = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M14 10A6.5 6.5 0 0 1 6 2a6.5 6.5 0 1 0 8 8Z"/></svg>';
+  const warning = row.cacheIdle || row.cacheWarnPercent !== null;
+  return `<button class="twin usage-chip" data-row-id="${esc(row.id)}" data-part="title"
+      aria-label="${label}. Toggle usage breakdown" aria-expanded="${s.expanded}">
+    <span class="strip-price">${amount}</span>
+    <span class="strip-tokens ${tone}">${tone ? alert : ring}<span class="used">${used}<span class="limit">${pct ? ' / ' + limit + ' · ' + pct : ''}</span></span></span>
+    <span class="strip-cache${warning ? ' caution' : ''}">${row.cacheIdle ? idle : warning ? alert : ''}<span>${cache}</span></span>
+    <svg class="chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg>
+  </button>`;
+}
+
+// Fit the actual glyphs, including partial prices, without changing panel zoom.
+// Keep both context and cache alerts when their labels no longer fit.
+function fitChip(chip: HTMLElement) {
+  chip.style.fontSize = '';
+  chip.removeAttribute('data-size');
+  // Align left while measuring so overflow on both sides is counted.
+  chip.style.justifyContent = 'flex-start';
+  for (const size of ['narrow', 'mini', 'tiny']) {
+    if (chip.scrollWidth <= chip.clientWidth) break;
+    chip.dataset.size = size;
+  }
+  if (chip.scrollWidth > chip.clientWidth) {
+    const px = parseFloat(getComputedStyle(chip).fontSize);
+    chip.style.fontSize = (px * (chip.clientWidth - 2) / chip.scrollWidth) + 'px';
+  }
+  chip.style.justifyContent = '';
+}
+
 function twin(row: DisplayRow, s: PillState) {
   const ratio =
     row.contextWindow && row.contextTokens !== null
@@ -86,6 +125,7 @@ function twin(row: DisplayRow, s: PillState) {
     const percent = fraction === null ? '' : Math.round(fraction * 100) + '%';
     const fill = Math.max(0, Math.min(100, 100 * (fraction ?? 0)));
     const cache = warning || 'Cache ' + hit(row);
+    if (s.inline) return usageChip(row, s, fraction, cache);
     const moon = row.cacheIdle
       ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 14A9 9 0 0 1 10 3.4 9 9 0 1 0 20.6 14Z"/></svg>'
       : '';
@@ -353,6 +393,10 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
     header +
     mix +
     (s.composer ? contextLink(row) : '') +
+    (s.inline && row.contextWindow && row.contextTokens != null && row.contextTokens >= row.contextWindow * 0.9
+      ? '<p>Context is nearly full. Codex may compact earlier messages.</p>' : '') +
+    (s.inline && row.cacheWarnPercent !== null
+      ? '<p>Less than 60% of the latest large input was cached.</p>' : '') +
     cache +
     (top
       ? button(
@@ -371,7 +415,13 @@ function escapePanel() {
 function navigate(target: string) {
   // The native selection also owns the breakdown data. Wait for its
   // replacement before showing the active chat's overview.
-  if (target === 'main' && state?.composer && state.activeDetailPart) {
+  if (target === 'main' && state?.inline && state.activeDetailPart && state.activeDetailPart !== 'title') {
+    const row = state.rows[0];
+    if (row.id === '__idle__') void invoke('hud_command', { cmd: 'close_list' });
+    else void invoke('click_row', { rowId: row.id, part: 'title' });
+    return;
+  }
+  if (target === 'main' && state?.composer && !state.inline && state.activeDetailPart) {
     void invoke('dismiss_detail');
     return;
   }
@@ -425,12 +475,13 @@ function render() {
   line.style.setProperty('--compact', s.compactWidth + 'px');
   shell.classList.toggle('expanded', s.expanded);
   shell.classList.toggle('composer', s.composer);
+  shell.classList.toggle('inline', s.inline);
   shell.classList.toggle('opens-up', s.opensUp);
   const draft = s.composer && current.id === '__idle__';
   shell.classList.toggle('draft', draft);
   shell.classList.toggle('minimized', s.minimized);
   line.style.setProperty('--offset', s.stripOffset == null ? 'auto' : s.stripOffset + 'px');
-  line.style.height = s.composer ? Math.round((draft ? 26 : s.minimized ? 30 : 36) * s.zoom) - 2 + 'px' : '';
+  line.style.height = s.inline ? '24px' : s.composer ? Math.round((draft ? 26 : s.minimized ? 30 : 36) * s.zoom) - 2 + 'px' : '';
   const detail = s.composer && s.expanded && page !== 'main';
   returnSlot.hidden = !detail;
   if (detail && !returnSlot.firstChild) {
@@ -452,7 +503,9 @@ function render() {
       el.setAttribute('aria-pressed', String(pages[el.dataset.part as RowPart] === selectedPage));
     }
   }
-  if (s.composer && !draft) {
+  if (s.inline) {
+    fitChip(line.querySelector<HTMLElement>('.twin')!);
+  } else if (s.composer && !draft) {
     // Wide totals or a narrow window can need a tighter fit. Keep the
     // breakdown at its preferred zoom and shrink only the compact strip.
     const strip = line.querySelector<HTMLElement>('.twin')!;
@@ -580,7 +633,9 @@ window.addEventListener('pointerup', (e) => {
   const hitEl = document.elementFromPoint(e.clientX, e.clientY);
   const released = findRowTarget(hitEl ?? e.target);
   if (pressedRow && released && pressedRow.id === released.id && pressedRow.part === released.part) {
-    if (state?.composer && pressedStrip && line.contains(hitEl) &&
+    if (state?.inline && pressedStrip && state.expanded)
+      void invoke('hud_command', { cmd: 'close_list' });
+    else if (state?.composer && pressedStrip && line.contains(hitEl) &&
         hitEl?.closest('[aria-pressed="true"]'))
       navigate('main');
     else if (pressedRow.id === state?.activeDetailRowId && pressedRow.part === state.activeDetailPart)

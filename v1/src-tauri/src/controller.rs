@@ -56,6 +56,7 @@ pub struct PillState {
     #[serde(rename = "compactWidth")]
     pub compact_width: f64,
     pub composer: bool,
+    pub inline: bool,
     pub minimized: bool,
     #[serde(rename = "stripOffset")]
     pub strip_offset: f64,
@@ -1523,6 +1524,27 @@ impl HudController {
             return;
         }
 
+        // A toolbar chip sits on the path to the model and send buttons.
+        // Only expand it on click, so passing the pointer never covers them.
+        #[cfg(target_os = "macos")]
+        let slot = if let Some(s) = self.last_surface.as_ref().filter(|s| {
+            s.provider == Provider::Codex && uses_composer(s) && !self.dragging
+                && self.offset_for(s).is_none()
+        }) {
+            let Some(slot) = s.codex_slot.filter(|r| r.x >= s.screen_visible.x
+                && r.max_x() <= s.screen_visible.max_x() && r.max_y() <= s.screen_visible.max_y())
+            else {
+                self.hide_panel(app);
+                self.sync_hotkeys(app, false);
+                self.sync_outside_monitor(app, false);
+                return;
+            };
+            Some(slot)
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "macos"))]
+        let slot: Option<Rect> = None;
         let inside = self.pointer_inside_hud();
         if inside {
             self.collapse_deadline = None;
@@ -1556,7 +1578,8 @@ impl HudController {
         }
         self.sync_outside_monitor(app, self.locked_detail.is_some());
 
-        let expanded = (inside || self.hover_active || self.pinned || self.locked_detail.is_some())
+        let expanded = (((inside || self.hover_active) && slot.is_none())
+            || self.pinned || self.locked_detail.is_some())
             && !self.suppress_hover
             && !self.dragging
             && self.panel_visible;
@@ -1773,7 +1796,15 @@ impl HudController {
             .filter(|_| composer && !draft)
             .map(|s| composer_strip(s, self.pill_frame.width, z))
             .unwrap_or((self.pill_frame.width, false));
-        let compact_width = if draft {
+        let minimized = minimized && slot.is_none();
+        let compact_width = if let Some(gap) = slot {
+            let target = if draft { draft_width(total, z.min(1.0)) } else { 310.0 };
+            let width = gap.width.min(target).min(self.pill_frame.width);
+            self.pill_frame.x = (gap.x + (gap.width - width) * 0.5).round();
+            self.pill_frame.y = gap.y;
+            self.pill_frame.height = gap.height;
+            width
+        } else if draft {
             draft_width(total, z).min(self.pill_frame.width).min(visible.width)
         } else if composer {
             strip_width.min(visible.width)
@@ -1781,7 +1812,7 @@ impl HudController {
             (twin_width(warning, total) * z).round().min(self.pill_frame.width).min(visible.width)
         };
         #[cfg(target_os = "macos")]
-        if !self.dragging && !self.resizing_left {
+        if slot.is_none() && !self.dragging && !self.resizing_left {
             if let Some(surface) = self.last_surface.as_ref() {
                 let offset = self.offset_for(surface);
                 let origin = if draft && !surface.codex_controls
@@ -1828,7 +1859,9 @@ impl HudController {
                 let bound = right.min(s.frame.max_x());
                 (s.frame.x.min(bound - width).max(left), bound)
             });
-        let x = if composer {
+        let x = if slot.is_some() {
+            self.pill_frame.x + (compact_width - width) * 0.5
+        } else if composer {
             self.pill_frame.x + compact_width - width
         } else {
             self.pill_frame.x
@@ -1893,6 +1926,7 @@ impl HudController {
             width,
             compact_width,
             composer,
+            inline: slot.is_some(),
             minimized,
             strip_offset,
             opens_up,
@@ -2093,7 +2127,9 @@ impl HudController {
         self.navigation_ticket += 1;
         let ticket = self.navigation_ticket;
 
-        if part != RowPart::Title {
+        let overview = self.last_pill_state.as_ref().is_some_and(|s| s.inline)
+            && self.scope.as_deref() == Some(chat.id.as_str());
+        if part != RowPart::Title || overview {
             self.suppress_hover = false;
             self.locked_detail = Some(RowTarget {
                 part,
@@ -2533,6 +2569,7 @@ mod placement_tests {
             app_id: "com.openai.codex".into(),
             route: None,
             composer: None,
+            codex_slot: None,
             codex_controls: false,
             codex_header_gap: Some(Rect {
                 x: 457.0,

@@ -11,6 +11,28 @@ pub(super) struct Footer {
     popups: Vec<CfOwned>,
 }
 
+// Codex owns the toolbar. Only use a measured gap between its controls,
+// including the small status icon just before the model picker.
+fn toolbar_slot(card: Rect, mut controls: Vec<Rect>) -> Option<Rect> {
+    let center = card.max_y() - 22.0;
+    controls.retain(|r| {
+        !r.is_empty() && r.y <= center && r.max_y() >= center
+            && r.max_x() > card.x && r.x < card.max_x()
+    });
+    controls.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let mut end = controls.first()?.max_x();
+    let mut best = None;
+    for r in &controls[1..] {
+        let left = end.ceil() + 5.0;
+        let width = r.x.floor() - 5.0 - left;
+        if width >= 60.0 && best.is_none_or(|b: Rect| width > b.width) {
+            best = Some(Rect { x: left, y: (center - 13.0).round(), width, height: 26.0 });
+        }
+        end = end.max(r.max_x());
+    }
+    best
+}
+
 // With the right pane open Codex offsets the entire conversation by 46 pt.
 // The conversation and its scrolling background both extend through the
 // editor. Neither is a footer, even if its top clears the window buttons.
@@ -112,13 +134,6 @@ impl Footer {
         let Some(card) = ax_bounds(editor) else {
             return result;
         };
-        // The model list lives outside the footer. Its outer AX frame can
-        // keep the smaller first menu's bounds even after the list opens.
-        // Cache the triggers on the input card and follow their live state.
-        result.popups = ax_children(editor)
-            .into_iter()
-            .filter(|child| ax_string(child, "AXRole").as_deref() == Some("AXPopUpButton"))
-            .collect();
         let mut node = editor.clone();
         for _ in 0..10 {
             let Some(parent) = ax_attr(&node, "AXParent") else {
@@ -137,6 +152,17 @@ impl Footer {
             result.outer = Some(node);
         }
         result
+    }
+
+    pub(super) fn toolbar(&mut self, editor: &CfOwned, card: Rect) -> Option<Rect> {
+        // Buttons can mount independently of the input, e.g. when a turn starts.
+        // Retain popup triggers for the fast menu check between layout polls.
+        let children = ax_children(editor);
+        let bounds = children.iter().filter_map(ax_bounds).collect();
+        self.popups = children.into_iter()
+            .filter(|child| ax_string(child, "AXRole").as_deref() == Some("AXPopUpButton"))
+            .collect();
+        toolbar_slot(card, bounds)
     }
 
     pub(super) fn menu_open(&self) -> bool {
@@ -189,6 +215,20 @@ impl Footer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_slot_clears_status_icon_and_both_button_groups() {
+        let card = Rect { x: 323., y: 842., width: 552., height: 98. };
+        let button = |x, width| Rect { x, y: 904., width, height: 28. };
+        let mut controls = vec![button(640., 155.), button(331., 28.), button(359., 112.),
+            button(803., 28.), button(839., 28.), Rect { x: 620., y: 910., width: 17., height: 16. },
+            Rect { x: 335., y: 856., width: 528., height: 40. }];
+        let slot = toolbar_slot(card, controls.clone()).unwrap();
+        assert_eq!(slot, Rect { x: 476., y: 905., width: 139., height: 26. });
+        controls.push(button(510., 90.));
+        assert!(toolbar_slot(card, controls).is_none());
+        assert!(toolbar_slot(card, vec![button(640., 155.)]).is_none());
+    }
 
     const FRAME: Rect = Rect {
         x: -2560.,

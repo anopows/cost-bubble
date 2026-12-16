@@ -1109,6 +1109,7 @@ impl DesktopPlatform for MacPlatform {
 
         let mut card = None;
         let mut codex_controls = false;
+        let mut codex_slot = None;
         if route.is_some() {
             let key = (sidebar_edge, raw_url);
             let refresh = self.layout_key.as_ref() != Some(&key);
@@ -1135,6 +1136,9 @@ impl DesktopPlatform for MacPlatform {
                         .unwrap_or_default();
                 }
                 if let Some(editor) = card {
+                    if let Some(input) = self.composer.as_ref() {
+                        codex_slot = self.codex_footer.toolbar(input, editor);
+                    }
                     self.codex_footer.refresh_rows(&ax, editor, frame);
                     let occupied = self.codex_footer.bounds(editor, frame);
                     codex_controls = occupied.y < editor.y - 3.0;
@@ -1177,6 +1181,7 @@ impl DesktopPlatform for MacPlatform {
         Some(Surface {
             codex_header_gap: self.header_gap,
             codex_controls,
+            codex_slot,
             composer: card,
             provider,
             app_id: bundle_id,

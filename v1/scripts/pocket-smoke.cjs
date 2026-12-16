@@ -73,6 +73,7 @@ const assert = require('node:assert');
     const state = {
       expanded: false,
       composer: false,
+      inline: false,
       minimized: false,
       stripOffset: 0,
       opensUp: false,
@@ -486,6 +487,58 @@ const assert = require('node:assert');
     state.zoom = 1;
     await emit(420, 36);
     assert(await p.locator('.strip-tokens').isVisible());
+    // The macOS Codex toolbar changes width independently of the panel.
+    state.inline = true;
+    state.activeDetailRowId = state.activeDetailPart = null;
+    state.breakdown = b;
+    state.stripOffset = 0;
+    row.amount = '$2.04';
+    row.partial = state.partial = false;
+    row.cacheIdle = false;
+    row.contextWindow = 998000;
+    row.latest = { input: 62000, cached: 61256, model: 'test', rewriteExtra: null };
+    for (const w of [310, 210, 139, 60]) {
+      for (const used of [62000, 918000, 998000]) {
+        row.contextTokens = used;
+        row.cacheWarnPercent = used === 998000 ? 25 : null;
+        row.latest.cached = used === 998000 ? 15500 : 61256;
+        await emit(w, 26);
+        await check(['inline', w, used]);
+        const chip = p.locator('.usage-chip');
+        assert((await chip.innerText()).includes('$2.04'));
+        assert.equal(await chip.locator('.strip-tokens svg').isVisible(), used >= 918000);
+        assert.equal(await chip.locator('.critical').isVisible(), used === 998000);
+        assert.equal(await chip.locator('.strip-cache svg').isVisible(), used === 998000);
+        if (used === 62000) {
+          assert.equal(await chip.locator('.limit').isVisible(), w === 310);
+          assert.equal(await chip.locator('.strip-cache').isVisible(), w >= 210);
+          assert.equal(await chip.locator('.used').isVisible(), w >= 139);
+          if (w >= 210) assert((await chip.innerText()).includes('Cache 98.8%'));
+        }
+      }
+    }
+    row.cacheWarnPercent = null;
+    row.cacheIdle = true;
+    row.partial = true;
+    row.amount = '$1001.24';
+    state.appearance.theme = 'light';
+    await emit(139, 26);
+    assert(await p.locator('.usage-chip .strip-cache svg').isVisible());
+    await check('inline cache idle');
+    await p.evaluate(() => { window.commands.length = 0; });
+    await p.locator('.usage-chip').click();
+    assert.deepEqual(await p.evaluate(() => commands.find(([c]) => c === 'click_row')),
+      ['click_row', { rowId: 'a', part: 'title' }]);
+    state.expanded = true;
+    state.activeDetailPart = 'title';
+    state.activeDetailRowId = row.id;
+    state.stripOffset = 141;
+    await emit(420, 300);
+    await check('inline expanded');
+    assert(await p.locator('.context-link').isVisible());
+    assert(await p.locator('.cache-info').isVisible());
+    await p.locator('.usage-chip').click();
+    assert(await p.evaluate(() => commands.some(([c, o]) => c === 'hud_command' && o.cmd === 'close_list')));
     assert.deepEqual(errors, []);
     console.log('PASS Twin stacks, Pocket, navigation, fallback and pricing states');
   } finally {
