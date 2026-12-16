@@ -2,53 +2,55 @@
 
 See how much your AI chat is costing, how full your context is, and whether prompt caching is working in **Codex**, **Claude Code**, and **Antigravity**. Runs locally on macOS, Windows, and Linux.
 
-[Install](#install) · [Warnings](#warnings) · [Hover breakdown](#hover-breakdown) · [How estimates work](#how-estimates-work)
+[Install](#install) · [Warnings](#warnings) · [Cost breakdown](#cost-breakdown) · [How estimates work](#how-estimates-work)
 
-<p><img src="docs/readme/codex.webp" width="800" alt="A Codex chat window with Cost Bubble docked above the composer. Callouts point to This chat ($6.40), Codex today ($28.90 today), Context window (142k / 258k, 55%), and Cache hit rate (Cache 96%)."></p>
+<p><img src="docs/readme/codex.webp" width="800" alt="Codex for Mac with the usage chip between approval and model controls, showing $6.40, 142k of 258k tokens, 55% context and 96% cache hits."></p>
 
-Cost Bubble follows your active chat. Hover for a breakdown or click a number for details. The screenshots show the macOS layout with sample data. Windows and Linux X11 use a floating two-line layout.
+In **Codex on macOS**, click the chip inside the input bar to see the breakdown. It stays with the main conversation when you open Side chat. In narrow layouts, the chip shortens labels and keeps warning icons visible. If there’s no room between controls, it hides until space returns.
+
+The examples use sample data and an illustrated composer. In other layouts, hover over the floating bubble for details. Windows and Linux X11 use a two-line bubble.
 
 ## Warnings
 
-Look for an amber ring, cache percentage, or moon before sending your next prompt.
+Look for an amber triangle, cache percentage, or moon before sending your next prompt.
 
 ### Context nearly full
 
-<p><img src="docs/readme/warning-context.webp" width="640" alt="Cost Bubble docked above the Codex composer showing an amber context ring and 238k / 258k (92%) with a callout: 90%+ context used."></p>
+<p><img src="docs/readme/warning-context.webp" width="360" alt="Usage chip showing an amber context warning and 238k / 258k (92%)."></p>
 
-The ring turns amber at **90%**. Click it to see how many tokens are left.
+At **90%**, an amber triangle replaces the context ring. It turns red when you reach the limit. Click the chip and choose **Context** to see how many tokens are left.
 
 ### Low cache reuse
 
-<p><img src="docs/readme/warning-low-cache.webp" width="640" alt="Cost Bubble docked above the Codex composer showing Cache 19% in amber with a callout: Under 60% cache hit."></p>
+<p><img src="docs/readme/warning-low-cache.webp" width="360" alt="Usage chip showing Cache 19% in amber."></p>
 
 The cache percentage turns amber when the latest main request has at least **50,000 input tokens** and reuses less than **60%** of them. A large new file can explain a sudden drop.
 
 ### Cache idle
 
-<p><img src="docs/readme/warning-cache-idle.webp" width="640" alt="Cost Bubble docked above the Codex composer showing an amber crescent moon and Cache idle with a callout: 30+ min idle, cache may be cold."></p>
+<p><img src="docs/readme/warning-cache-idle.webp" width="360" alt="Usage chip showing an amber crescent moon and Cache idle."></p>
 
-The moon appears after **30 minutes** of inactivity if losing the cached input could cost at least **$0.01** extra. Click it to see the estimate. Idle time alone can’t confirm expiry.
+The moon appears after **30 minutes** of inactivity if losing the cached input could cost at least **$0.01** extra. Open the breakdown to see the estimate. Idle time alone can’t confirm expiry.
 
-## Hover breakdown
+## Cost breakdown
 
-Hover over the bubble to see where the money went without leaving your chat. Click to keep it open.
+Click the inline chip or hover over the floating bubble to see where the money went without leaving your chat.
 
 ### Spend split and overview
 
-<p><img src="docs/readme/breakdown-overview.webp" width="800" alt="Expanded Cost Bubble above the Codex composer showing $6.40 of $28.90 today split into Uncached $2.24, Cached $1.96, Output $1.85, and Agents $0.35, with 95% today and 96% latest cache hits, $2.13 cache-miss cost, and Top driver Long output 12k Fast ($1.04)."></p>
+<p><img src="docs/readme/breakdown-overview.webp" width="490" alt="Cost Bubble breakdown showing $6.40 of $28.90 today split into Uncached $2.24, Cached $1.96, Output $1.85, and Agents $0.35, with 95% today and 96% latest cache hits, $2.13 cache-miss cost, and Top driver Long output 12k Fast ($1.04)."></p>
 
 The bar breaks today’s chat cost into **Uncached** input, **Cached** input, **Output**, and **Agents** (subagent work). Click **Agents** to inspect each helper, the daily total to compare chats, or **Thread details ›** for recent requests and lifetime spend.
 
 ### Low cache reuse and cache-miss cost
 
-<p><img src="docs/readme/breakdown-low-cache.webp" width="800" alt="Expanded Cost Bubble after a $2.14 cache miss, raising the chat total to $8.54. Uncached grew to $4.16, an amber Low cache reuse box shows 91% today vs 19% latest with $3.95 cache-miss cost, and Top driver shows Cache miss 120k fresh Fast ($2.14)."></p>
+<p><img src="docs/readme/breakdown-low-cache.webp" width="490" alt="Expanded Cost Bubble after a $2.14 cache miss, raising the chat total to $8.54. Uncached grew to $4.16, an amber Low cache reuse box shows 91% today vs 19% latest with $3.95 cache-miss cost, and Top driver shows Cache miss 120k fresh Fast ($2.14)."></p>
 
 The latest request reused **19%** of its input, even though today’s hit rate is **91%**. **Cache-miss cost** estimates how much extra uncached input cost compared with cache reads, and is already part of your total.
 
 ### Top drivers
 
-<p><img src="docs/readme/breakdown-top-drivers.webp" width="800" alt="Expanded Top driver list inside Cost Bubble showing three requests: 15:18 Cache miss 120k fresh Fast ($2.14), 14:42 Long output 12k Fast ($1.04), and 14:11 Fresh input 44k Fast ($0.78)."></p>
+<p><img src="docs/readme/breakdown-top-drivers.webp" width="490" alt="Expanded Top driver list inside Cost Bubble showing three requests: 15:18 Cache miss 120k fresh Fast ($2.14), 14:42 Long output 12k Fast ($1.04), and 14:11 Fresh input 44k Fast ($0.78)."></p>
 
 Click **Top driver** to see today’s most expensive requests in this chat, along with what drove each one (**Cache miss**, **Long output**, or **Fresh input**) and its total cost. On macOS, use **Back to overview** or press **Esc** to return.
 
@@ -96,7 +98,7 @@ Cost Bubble reads your local chat logs and estimates costs using public USD API 
 <details>
 <summary>Controls, custom log paths, updates, and uninstall</summary>
 
-- **Move and resize** — Drag the bubble to reposition it. Hover and click **−** or **+** to scale it. Click to pin the breakdown open, and click outside or **×** to close it.
+- **Move and resize** — Drag the bubble to reposition it. In the breakdown, click **−** or **+** to change the zoom. Click outside or select **×** to close it.
 - **Custom log directories** — Set `CODEX_HOME` or `CLAUDE_CONFIG_DIR` if your logs live outside the default locations.
 - **Updates** — Starting with 3.1.0, Cost Bubble checks GitHub for a stable release at launch and every 24 hours. Check again from the menu bar or system tray. When a new version is available, click the notice in the expanded bubble or tray to see release notes and downloads. On macOS an ↑ also appears beside the daily total. Run your installer again when you’re ready. The check sends no chat content or usage data.
 - **Uninstall**
@@ -108,4 +110,4 @@ Cost Bubble reads your local chat logs and estimates costs using public USD API 
 
 ---
 
-[Release notes](docs/release-3.1.2.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)
+[Release notes](docs/release-3.1.3.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)

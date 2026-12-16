@@ -37,6 +37,8 @@ npm --prefix v1 run tauri -- build --bundles app
 "v1/target/release/bundle/macos/Cost Bubble.app/Contents/MacOS/cost-bubble" --check-bundle
 ```
 
+On macOS, automatic placement in Codex puts the usage chip between the main composer controls. Click it to open or close the breakdown. The native host measures the available gap and yields if fewer than 60 points remain after padding. The WebKit view hides labels as the gap shrinks while retaining warnings. Other providers and custom positions keep the hover layout.
+
 ### Optional frontend smoke test
 
 After the frontend build, run the following from the repository root with a Chromium executable and a separate install of `playwright-core`. The script serves compiled files locally through a synthetic Tauri bridge and blocks requests to other hosts.
@@ -49,7 +51,7 @@ For WebKit, replace `CHROMIUM_PATH` with `WEBKIT_PATH` pointing to the matching 
 
 ### Linux
 
-On Ubuntu 24.04, install the Debian package for your processor with `sudo apt install ./cost-bubble_3.1.2_amd64.deb` (or the `arm64` package). Launch **Cost Bubble** from the applications menu. The floating pill follows supported chat windows on X11. Hover over the bubble to see the cost breakdown. Click the bubble to keep it open. Click outside or select × to close it. On Wayland, the tray menu shows spend on desktops with StatusNotifier/AppIndicator support.
+On Ubuntu 24.04, install the Debian package for your processor with `sudo apt install ./cost-bubble_3.1.3_amd64.deb` (or the `arm64` package). Launch **Cost Bubble** from the applications menu. The floating pill follows supported chat windows on X11. Hover over the bubble to see the cost breakdown. Click the bubble to keep it open. Click outside or select × to close it. On Wayland, the tray menu shows spend on desktops with StatusNotifier/AppIndicator support.
 
 The pill and detail popups share an appearance. Choose **≡ → Appearance → Automatic, Light or Dark**. Automatic follows the system on macOS. On X11 it checks three pixels along the active provider’s top edge and uses the system preference when the result is ambiguous. A running X11 compositor supplies translucent surfaces. Without one, the HUD uses a solid fill with rounded corners.
 
