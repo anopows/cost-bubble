@@ -33,6 +33,21 @@ class CodexSessionTests(unittest.TestCase):
             stream.write("2026-01-01T00:02:00.000Z" + marker + "/home\n")
         self.assertIsNone(codex.selected_id(self.home, self.home))
 
+    def test_desktop_route_wins_over_stale_sidebar(self):
+        folder = self.home / date.today().strftime("%Y/%m/%d")
+        folder.mkdir(parents=True)
+        marker = " IAB_LIFECYCLE received browser sidebar owner sync ownerRoutePath="
+        (folder / "example-t0-current.log").write_text("2026-01-01T00:00:00.000Z" + marker + "/local/" + self.first)
+        self.assertEqual(codex.selected_id(self.home, self.home), self.first)
+        with sqlite3.connect(self.home / ".codex-global-state.sqlite") as conn:
+            conn.execute("CREATE TABLE settings(key TEXT, value TEXT)")
+            conn.execute("INSERT INTO settings VALUES ('desktop-last-route-v1', ?)", (json.dumps({"route": "/local/" + self.second}),))
+            conn.commit()
+            self.assertEqual(codex.selected_id(self.home, self.home), self.second)
+            conn.execute("UPDATE settings SET value=?", (json.dumps("/home"),))
+            conn.commit()
+            self.assertIsNone(codex.selected_id(self.home, self.home))
+
     def test_visible_chats_and_latest_measured_input(self):
         transcript = self.home / "example.jsonl"
         transcript.write_text(json.dumps({"type": "token_usage_record", "payload": {"usage": {"input_tokens": 100}}}) + "\n"

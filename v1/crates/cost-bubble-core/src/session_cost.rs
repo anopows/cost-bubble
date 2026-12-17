@@ -540,7 +540,7 @@ pub fn token_details(
 pub fn resolve_identity(paths: &AppPaths, provider: &str, route: &str) -> Option<SessionIdentity> {
     if provider == "codex" {
         let selected = if route == "current" {
-            codex_sessions::selected_from_logs(&paths.codex_home, paths.codex_log_roots())?
+            codex_sessions::selected_from_sources(&paths.codex_home, paths.codex_log_roots())?
         } else {
             route.to_string()
         };

@@ -15,7 +15,32 @@ def codex_home():
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
+def _desktop_setting(home, key):
+    db = home / ".codex-global-state.sqlite"
+    if not db.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as conn:
+            rows = conn.execute("SELECT value FROM settings WHERE key=? LIMIT 2", (key,)).fetchall()
+    except sqlite3.Error:
+        return None
+    if not rows:
+        return None
+    if len(rows) == 1:
+        try:
+            value = json.loads(rows[0][0])
+            if isinstance(value, (str, dict)):
+                return value
+        except (ValueError, TypeError):
+            pass
+    return {}
+
+
 def selected_id(home, logs):
+    saved = _desktop_setting(home, "desktop-last-route-v1")
+    if saved is not None:
+        return _local_thread(home, saved.get("route") if isinstance(saved, dict) else saved)
+
     marker = b"IAB_LIFECYCLE received browser sidebar owner sync "
     files = []
     days = {base - timedelta(days=i) for base in (date.today(), datetime.now(timezone.utc).date()) for i in range(3)}
@@ -53,13 +78,16 @@ def selected_id(home, logs):
                     end = pos
         except (OSError, ValueError):
             continue
-    if not latest or not latest[1].startswith("/local/"):
+    return _local_thread(home, latest[1]) if latest else None
+
+
+def _local_thread(home, route):
+    if not isinstance(route, str) or not route.startswith("/local/"):
         return None
-    key = unquote(latest[1][7:].split("?", 1)[0].split("/", 1)[0])
+    key = unquote(route[7:].split("?", 1)[0].split("/", 1)[0])
     if key.startswith("client-new-thread:"):
-        with closing(sqlite3.connect((home / ".codex-global-state.sqlite").as_uri() + "?mode=ro", uri=True)) as conn:
-            row = conn.execute("SELECT value FROM settings WHERE key='client-thread-bindings-v1'").fetchone()
-        key = json.loads(row[0]).get(key) if row else None
+        bindings = _desktop_setting(home, "client-thread-bindings-v1")
+        key = bindings.get(key) if isinstance(bindings, dict) else None
     try:
         return str(UUID(key)) if isinstance(key, str) else None
     except ValueError:

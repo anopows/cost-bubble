@@ -46,13 +46,19 @@ fn rfind_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 pub fn selected_id(codex_home: &Path, logs_dir: &Path) -> Option<String> {
-    selected_from_logs(codex_home, std::iter::once(logs_dir))
+    selected_from_sources(codex_home, std::iter::once(logs_dir))
 }
 
-pub(crate) fn selected_from_logs<'a>(
+pub(crate) fn selected_from_sources<'a>(
     codex_home: &Path,
     roots: impl Iterator<Item = &'a Path>,
 ) -> Option<String> {
+    // Modern Codex can stop emitting browser sidebar events entirely.
+    // A saved home/draft route also wins over an older chat in those logs.
+    if let Some(saved) = desktop_setting(codex_home, "desktop-last-route-v1") {
+        let route = saved.as_str().or_else(|| saved.get("route")?.as_str())?;
+        return local_thread(codex_home, route);
+    }
     let marker = b"IAB_LIFECYCLE received browser sidebar owner sync ";
     let mut days: BTreeSet<NaiveDate> = BTreeSet::new();
     let local_today = Local::now().date_naive();
@@ -150,27 +156,35 @@ pub(crate) fn selected_from_logs<'a>(
     }
 
     let (_, route) = latest?;
+    local_thread(codex_home, &route)
+}
+
+fn desktop_setting(home: &Path, key: &str) -> Option<Value> {
+    let db = home.join(".codex-global-state.sqlite");
+    if !db.is_file() {
+        return None;
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(sqlite_file_uri(&db, "mode=ro"), flags).ok()?;
+    conn.busy_timeout(Duration::from_millis(100)).ok()?;
+    let mut stmt = conn.prepare("SELECT value FROM settings WHERE key=?1 LIMIT 2").ok()?;
+    let mut rows = stmt.query([key]).ok()?;
+    let text: String = rows.next().ok()??.get(0).ok()?;
+    // Never attribute activity to an arbitrary account on a shared machine.
+    if rows.next().ok()?.is_some() {
+        return Some(Value::Null);
+    }
+    Some(serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+fn local_thread(codex_home: &Path, route: &str) -> Option<String> {
     let rest = route.strip_prefix("/local/")?;
     let raw_key = rest.split('?').next()?.split('/').next()?;
     let decoded = percent_decode_str(raw_key).decode_utf8().ok()?.into_owned();
     let key = if decoded.starts_with("client-new-thread:") {
-        let global_db = codex_home.join(".codex-global-state.sqlite");
-        if !global_db.is_file() {
-            return None;
-        }
-        let uri = sqlite_file_uri(&global_db, "mode=ro");
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_URI
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(&uri, flags).ok()?;
-        let val: String = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key='client-thread-bindings-v1'",
-                [],
-                |row| row.get(0),
-            )
-            .ok()?;
-        let map: Value = serde_json::from_str(&val).ok()?;
+        let map = desktop_setting(codex_home, "client-thread-bindings-v1")?;
         map.get(&decoded)?.as_str()?.to_string()
     } else {
         decoded
