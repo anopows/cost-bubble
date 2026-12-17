@@ -21,6 +21,13 @@ fn saved_selection_overrides_stale_sidebar_even_when_leaving_a_chat() {
     let db = Connection::open(home.join(".codex-global-state.sqlite")).unwrap();
     db.execute("CREATE TABLE settings(scope TEXT,key TEXT,value TEXT)", [])
         .unwrap();
+    // New chat removes the saved route. Old sidebar events still exist.
+    db.execute(
+        "INSERT INTO settings VALUES ('a','thread-workspace-draft-tabs-v1','{}')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(selected(), None);
     let save = |route: serde_json::Value| {
         db.execute("DELETE FROM settings WHERE key='desktop-last-route-v1'", [])
             .unwrap();

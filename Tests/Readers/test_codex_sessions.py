@@ -41,6 +41,9 @@ class CodexSessionTests(unittest.TestCase):
         self.assertEqual(codex.selected_id(self.home, self.home), self.first)
         with sqlite3.connect(self.home / ".codex-global-state.sqlite") as conn:
             conn.execute("CREATE TABLE settings(key TEXT, value TEXT)")
+            conn.execute("INSERT INTO settings VALUES ('thread-workspace-draft-tabs-v1', '{}')")
+            conn.commit()
+            self.assertIsNone(codex.selected_id(self.home, self.home))
             conn.execute("INSERT INTO settings VALUES ('desktop-last-route-v1', ?)", (json.dumps({"route": "/local/" + self.second}),))
             conn.commit()
             self.assertEqual(codex.selected_id(self.home, self.home), self.second)

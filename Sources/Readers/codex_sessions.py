@@ -41,6 +41,8 @@ def selected_id(home, logs):
     if saved is not None:
         return _local_thread(home, saved.get("route") if isinstance(saved, dict) else saved)
 
+    if _desktop_setting(home, "thread-workspace-draft-tabs-v1") is not None:
+        return None
     marker = b"IAB_LIFECYCLE received browser sidebar owner sync "
     files = []
     days = {base - timedelta(days=i) for base in (date.today(), datetime.now(timezone.utc).date()) for i in range(3)}

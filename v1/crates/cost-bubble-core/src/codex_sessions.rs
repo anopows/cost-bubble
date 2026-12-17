@@ -59,6 +59,11 @@ pub(crate) fn selected_from_sources<'a>(
         let route = saved.as_str().or_else(|| saved.get("route")?.as_str())?;
         return local_thread(codex_home, route);
     }
+    // On New chat, desktop builds with workspace drafts *remove* the
+    // route. Only older profiles should fall back to sidebar events.
+    if desktop_setting(codex_home, "thread-workspace-draft-tabs-v1").is_some() {
+        return None;
+    }
     let marker = b"IAB_LIFECYCLE received browser sidebar owner sync ";
     let mut days: BTreeSet<NaiveDate> = BTreeSet::new();
     let local_today = Local::now().date_naive();
