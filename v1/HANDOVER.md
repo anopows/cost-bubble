@@ -1,8 +1,8 @@
-# Cost Bubble 3.3.0
+# Cost Bubble 4.0.0
 
-## Unreleased changes on main, 17 December 2026
+## 4.0.0 release candidate, 17 December 2026
 
-Work in `~/work/cost-bubble/v1`. Version and installed app remain 3.3.0. No release or push. The local macOS inline toolbar now includes the selected Split overview and Signal loading states. The 17 December review’s Cost-Bubble-Split.html shows compiled WebKit captures with sample data.
+Work in `~/work/cost-bubble/v1`. Release inputs for [4.0.0](../docs/release-4.0.0.md) follow the [publishing guide](../docs/signed-releases.md). The local macOS inline toolbar now includes the selected Split overview and Signal loading states. The 17 December review’s Cost-Bubble-Split.html shows compiled WebKit captures with sample data.
 
 - The header links to today’s active provider total. Compare cache overhead with the same chat’s cost since local midnight, including agents. Omit the share on partial totals and first observations. The quiet lifetime figure covers the full chat. Full miss estimates in overview and details require the existing idle signal (30 min, at least one cent at risk, no active low-hit alert). Cost by model groups priced calls with agent input, reads and output assigned once. Open it for per-model details.
 - Pending totals use a ring after 400 ms. A chart opens today’s sessions and the first request uses a pulsing line while waiting for usage. Check live toolbar transitions and height changes on a signed test build. Run browser smoke tests sequentially. Concurrent runs showed intermittent compact screenshot differences. The final sequential WebKit and Chromium runs passed including active/idle, partial, many models, resize, startup and navigation. TypeScript, Vite, 56 offline Rust tests and the custom-protocol desktop build with bundle self-check passed.
