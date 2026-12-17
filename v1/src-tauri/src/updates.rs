@@ -127,7 +127,7 @@ pub fn install_update(app: AppHandle, version: String) {
     if !should_install { return; }
     notify(&app);
     thread::spawn(move || {
-        // On success exec replaces this process and preserves the launch agent.
+        // The new binary handles the fresh-process restart before AppKit starts.
         let error = mac_update::install(&version);
         {
             let state = app.state::<Mutex<Status>>();
@@ -153,6 +153,9 @@ impl Status {
 
 #[cfg(target_os = "macos")]
 mod mac_update;
+
+#[cfg(target_os = "macos")]
+pub use mac_update::restart_after_update;
 
 fn release_action(app: AppHandle) {
     thread::spawn(move || {

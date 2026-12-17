@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "cost-bubble"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "block2",
  "chrono",
@@ -440,6 +440,7 @@ dependencies = [
  "dirs 5.0.1",
  "gdk",
  "gtk",
+ "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
@@ -460,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "cost-bubble-core"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "chrono",
  "dirs 5.0.1",

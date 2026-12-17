@@ -127,6 +127,7 @@ fn replace(app: &Path, candidate: &Path) -> &'static str {
         return "Cannot replace app";
     }
     let mut command = Command::new(app.join("Contents/MacOS/cost-bubble"));
+    command.arg("--after-update");
     // Integration tests exercise the installed binary without opening another HUD.
     #[cfg(test)]
     command.arg("--check-bundle");
@@ -135,6 +136,62 @@ fn replace(app: &Path, candidate: &Path) -> &'static str {
         "Restart failed · Restored"
     } else {
         "Restart failed · Check backup"
+    }
+}
+
+// 4.0.0 execs the extracted binary without arguments. Its PID predates
+// extraction, unlike a normal launch. ditto preserves mtime but not ctime.
+fn legacy_handoff(exe: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(file) = exe.metadata() else {
+        return false;
+    };
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: proc_pidinfo fills the supplied struct for this process. Only
+    // read it when the kernel returned the complete fixed-size record.
+    let info = unsafe {
+        if libc::proc_pidinfo(
+            libc::getpid(),
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        ) != size
+        {
+            return false;
+        }
+        info.assume_init()
+    };
+    let start_us = info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec;
+    let change_us = file.ctime() * 1_000_000 + file.ctime_nsec() / 1_000;
+    // Ignore tiny clock differences and metadata changes at launch.
+    let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+        return false;
+    };
+    change_us > start_us as i64 + 250_000 && change_us <= now.as_micros() as i64
+}
+
+// A second AppKit session under the old PID can lose its status item.
+// Keep exec for rollback on a failed handoff, then start the GUI only
+// under a new PID. Both Mac installers set KeepAlive.SuccessfulExit=false.
+pub fn restart_after_update() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if !std::env::args_os().any(|a| a == "--after-update") && !legacy_handoff(&exe) {
+        return;
+    }
+    if std::env::var_os("XPC_SERVICE_NAME").as_deref()
+        == Some("io.github.anopows.cost-bubble".as_ref())
+        && unsafe { libc::getppid() } == 1
+    {
+        std::process::exit(libc::EXIT_FAILURE);
+    }
+    // Finder and direct launches have no supervising login agent. Do
+    // not propagate the one-shot flag. If spawning fails, keep running.
+    if Command::new(exe).spawn().is_ok() {
+        std::process::exit(0);
     }
 }
 
@@ -205,6 +262,16 @@ fn install_from(current: &str, version: &str) -> &'static str {
 mod tests {
     use super::*;
     #[test]
+    fn distinguishes_live_extraction_from_a_fresh_launch() {
+        assert!(!legacy_handoff(&std::env::current_exe().unwrap()));
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("replacement");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::fs::write(&exe, b"new").unwrap();
+        assert!(legacy_handoff(&exe));
+    }
+
+    #[test]
     fn exact_checksum_and_rollback() {
         let hash = "a".repeat(64);
         let line = format!("{hash}  {ARCHIVE}\n");
@@ -254,7 +321,7 @@ mod tests {
         if std::env::var_os("COST_BUBBLE_TEST_PACKAGE").is_some() {
             assert!(exe.starts_with(std::env::temp_dir().canonicalize().unwrap()));
             assert!(exe.ends_with("Fixture.app/Contents/MacOS/cost-bubble"));
-            panic!("{}", install_from("3.2.0", "3.3.0"));
+            panic!("{}", install_from("3.3.0", "4.0.0"));
         }
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("Fixture.app");

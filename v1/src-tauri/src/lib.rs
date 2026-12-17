@@ -173,6 +173,9 @@ pub fn run() {
         std::process::exit(if engine.check_bundle() { 0 } else { 1 });
     }
 
+    #[cfg(target_os = "macos")]
+    updates::restart_after_update();
+
     tauri::Builder::default()
         .manage(Mutex::new(updates::Status::default()))
         .on_menu_event(|app, event| {

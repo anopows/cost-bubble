@@ -1,6 +1,6 @@
 {
   "name": "cost-bubble",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "Install Cost Bubble on macOS, Windows and Linux to see estimated chat costs and context usage in Codex, Claude Code and Antigravity.",
   "license": "MIT",
   "repository": {
@@ -34,7 +34,7 @@
     "docs/readme/antigravity.webp",
     "docs/readme/warning-*.webp",
     "docs/readme/breakdown-*.webp",
-    "docs/release-4.0.0.md"
+    "docs/release-4.0.1.md"
   ],
   "scripts": {
     "prepack": "node scripts/signed-release.cjs"
