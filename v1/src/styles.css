@@ -1103,3 +1103,18 @@ body {
   gap: calc(6px * var(--z));
   margin-top: calc(6px * var(--z));
 }
+
+.inline .usage-chip .strip-fallback { display: none; }
+.inline .usage-chip[data-size=fallback] { font-size: 12px; padding: 0; }
+.inline .usage-chip[data-size=fallback] > :not(.strip-fallback) { display: none; }
+.inline .usage-chip[data-size=fallback] .strip-fallback { display: flex; align-items: center; gap: 4px; }
+.inline .usage-chip[data-size=fallback] .strip-fallback:has(svg) { color: var(--alert); }
+.pill-shell button:focus-visible { outline: 2px solid var(--metric-blue); outline-offset: -2px; }
+.period { display: flex; gap: 3px; padding: 3px; background: rgba(var(--fg-rgb), .06); border-radius: 8px; }
+.period button { flex: 1; min-height: 28px; justify-content: center; }
+.period .chosen { background: rgba(var(--fg-rgb), .15); border-radius: 6px; font-weight: 610; }
+
+.inline .usage-chip :is(.strip-short,.short-percent) { display: none; }
+.inline .usage-chip[data-size=alerts] { font-size: 11px; gap: .4em; padding: 0; }
+.inline .usage-chip[data-size=alerts] :is(.strip-price,.used) { display: none; }
+.inline .usage-chip[data-size=alerts] :is(.strip-short,.short-percent) { display: flex; font-weight: 600; }

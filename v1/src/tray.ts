@@ -87,7 +87,7 @@ const count = (n: number) => n + (n === 1 ? ' session' : ' sessions');
 function overview() {
   selected = null;
   $('#details').hidden = true;
-  $('#overview').hidden = false;
+  $('#overview').hidden = !$('#setup').hidden;
 }
 function render(snapshot: Snapshot) {
   data = snapshot;
@@ -104,12 +104,15 @@ function render(snapshot: Snapshot) {
 }
 
 // Fit the popover to the visible rows. Session lists scroll at that same height.
-new ResizeObserver(([entry]) => {
-  if (!entry.contentRect.height) return;
+const resize = new ResizeObserver((entries) => {
+  const entry = entries.find(e => e.contentRect.height > 0);
+  if (!entry) return;
   const style = getComputedStyle($('main'));
   const height = Math.ceil(entry.contentRect.height + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom));
   void invoke('tray_height', { height });
-}).observe($('#overview'));
+});
+resize.observe($('#overview'));
+resize.observe($('#setup'));
 
 let pending = false;
 async function refresh() {
@@ -133,21 +136,60 @@ document
   .querySelectorAll<HTMLButtonElement>('.app')
   .forEach((el, i) => (el.onclick = () => details(i)));
 button('#back').onclick = overview;
-button('#show').onclick = () => hud('toggle_hud_visible');
+let trusted = true;
+let requested = false;
+function setup(visible: boolean) {
+  $('#setup').hidden = !visible;
+  overview();
+}
+async function refreshAccess() {
+  const status = await invoke<[boolean, boolean, boolean]>('access_status');
+  if (!status) return;
+  const [allowed, hidden, visible] = status;
+  trusted = allowed;
+  $('#focus-chip').hidden = !allowed || hidden || !visible;
+  if (allowed || hidden) {
+    setup(false);
+    if (allowed) $('#access').setAttribute('aria-label', 'Accessibility allowed · Open settings');
+  } else if (!allowed && !hidden) setup(true);
+}
+button('#focus-chip').onclick = () => action('focus_chip');
+button('#show').onclick = () => {
+  if (!trusted && $('#show').getAttribute('aria-checked') === 'false') setup(true);
+  else void hud('toggle_hud_visible');
+};
+button('#enable').onclick = () => {
+  void action(requested ? 'retry_setup' : 'setup');
+  requested = true;
+  button('#enable').textContent = 'Open Accessibility Settings…';
+};
+button('#skip').onclick = () => {
+  void action('menu_only');
+  setup(false);
+  $('#show').setAttribute('aria-checked', 'false');
+};
+
 button('#minus').onclick = () => hud('zoom_step', -1);
 button('#plus').onclick = () => hud('zoom_step', 1);
 button('#scale').onclick = () => hud('zoom_reset');
-type Update = { available: string | null; checking: boolean; checked: boolean; failed: boolean };
+type Update = { available: string | null; checking: boolean; checked: boolean; failed: boolean; installing?: boolean; error?: string };
 function showUpdate(s: Update) {
   const el = button('#update');
-  el.disabled = s.checking && !s.available;
+  el.disabled = s.checking || !!s.installing;
+  el.dataset.version = s.available || '';
   el.classList.toggle('available', !!s.available);
-  $('#update-label').textContent = s.available ? 'Cost Bubble ' + s.available + ' available'
+  $('#update-label').textContent = s.installing ? 'Verifying update…'
+    : s.error ? s.error + ' · Retry'
+    : s.available ? 'Update & restart · ' + s.available
     : s.checking ? 'Checking for updates…' : s.failed ? 'Check failed · Retry'
     : s.checked ? 'Up to date · Check again' : 'Check for updates';
-  $('#update .tail').textContent = s.available ? 'View ↗' : '';
+  $('#update .tail').textContent = '';
 }
-button('#update').onclick = () => invoke('update_action');
+button('#update').onclick = () => {
+  const version = button('#update').dataset.version;
+  if (version) void invoke('install_update', { version });
+  else void invoke('update_action');
+};
 listen<Update>('update-status', ({ payload }) => showUpdate(payload))
   .then(() => invoke<Update>('update_status')).then(showUpdate);
 button('#access').onclick = () => action('open_accessibility');
@@ -171,5 +213,10 @@ document.addEventListener('pointerdown', () => document.body.classList.remove('k
 listen('tray-open', () => {
   document.body.classList.remove('keyboard');
   overview();
-  refresh();
-}).then(refresh);
+  void refreshAccess();
+  void refresh();
+}).then(async () => {
+  await refreshAccess();
+  await action('welcome');
+  await refresh();
+});

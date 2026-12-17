@@ -90,6 +90,14 @@ pub struct SubagentRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct CostBreakdown {
+    #[serde(rename = "lifetimeAgents")]
+    pub lifetime_agents: Vec<SubagentRow>,
+    #[serde(rename = "lifetimeExtra")]
+    pub lifetime_extra: Option<BreakdownMetric>,
+    #[serde(rename = "mainCost")]
+    pub main_cost: Option<f64>,
+    #[serde(rename = "lifetimeMain")]
+    pub lifetime_main: Option<f64>,
     pub title: String,
     pub total: String,
     pub model: Option<String>,
@@ -285,7 +293,7 @@ impl Usage {
             return self.clone();
         }
         let sum_i64 = |f: fn(&Usage) -> Option<i64>| -> Option<i64> {
-            let mut acc = f(self)?;
+            let mut acc = f(self).unwrap_or(0);
             for c in children {
                 if let Some(v) = f(c) {
                     acc += v;
@@ -297,7 +305,7 @@ impl Usage {
             .chain(children.iter())
             .filter_map(|u| u.cost)
             .collect();
-        let partial = known.len() < children.len() + 1
+        let partial = known.len() < children.len() + usize::from(self.calls.is_some() || self.cost.is_some())
             || std::iter::once(self)
                 .chain(children.iter())
                 .any(|u| u.partial_cost == Some(true));
@@ -324,6 +332,7 @@ impl Usage {
             .fold(None::<f64>, |acc, v| Some(acc.map_or(v, |p| p.max(v))));
 
         Usage {
+            agents: Vec::new(),
             latest: self.latest.clone(),
             cost: estimated,
             ended,
@@ -774,7 +783,7 @@ impl CostBreakdown {
 
         if let Some(st) = stats {
             content.cache_hit_percent = st.cache_hit_percent();
-            content.cache_warning = st.cache_warning_percent(context_tokens).is_some();
+            content.cache_warning = !st.latest.as_ref().is_some_and(|l| l.first) && st.cache_warning_percent(context_tokens).is_some();
             content.cache_miss_overhead = st.cache_miss_overhead;
 
             let unc = st.uncached_cost.unwrap_or(0.0);
@@ -906,7 +915,7 @@ impl CostBreakdown {
 // only a reminder about a previously cached prefix, never an expiry claim.
 impl crate::local_usage::LatestPrompt {
     pub fn low_hit(&self) -> Option<i64> {
-        if self.input < 50_000 { return None; }
+        if self.first || self.input < 50_000 { return None; }
         let rate = self.cached as f64 * 100.0 / self.input as f64;
         (rate < 60.0).then_some(rate.floor() as i64)
     }

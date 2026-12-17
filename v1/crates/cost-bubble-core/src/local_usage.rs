@@ -31,6 +31,8 @@ const REVIEWER_ROLES: &[&str] = &[
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LatestPrompt {
+    #[serde(default)]
+    pub first: bool,
     pub ts: Option<f64>,
     pub input: i64,
     pub cached: i64,
@@ -61,7 +63,7 @@ impl LatestPrompt {
         } else {
             None
         };
-        Self { ts: c.ts, input, cached: c.cr, rewrite_extra, model: c.model.clone(), window: c.window }
+        Self { first: false, ts: c.ts, input, cached: c.cr, rewrite_extra, model: c.model.clone(), window: c.window }
     }
 }
 
@@ -91,6 +93,9 @@ pub struct CallRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Usage {
+    // Keep the helper rows from the same snapshot as the aggregate.
+    #[serde(skip)]
+    pub agents: Vec<SessionHelper>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest: Option<LatestPrompt>,
     pub cost: Option<f64>,
@@ -995,6 +1000,28 @@ fn collect_agent_jsonl_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+// Only collapse byte-identical copies. Same session ID alone is insufficient.
+pub(crate) fn collapse_copies(files: &mut Vec<PathBuf>) {
+    use std::io::Read;
+    fn same(a: &Path, b: &Path) -> std::io::Result<bool> {
+        let (mut a, mut b) = (File::open(a)?, File::open(b)?);
+        let mut left = [0; 16384];
+        let mut right = [0; 16384];
+        loop {
+            let n = a.read(&mut left)?;
+            if n == 0 { return Ok(b.read(&mut right)? == 0); }
+            b.read_exact(&mut right[..n])?;
+            if left[..n] != right[..n] { return Ok(false); }
+        }
+    }
+    if files.len() > 1 {
+        files.sort();
+        if files[1..].iter().all(|p| same(&files[0], p).unwrap_or(false)) {
+            files.truncate(1);
+        }
+    }
+}
+
 pub fn claude_session_files(
     paths: &AppPaths,
 ) -> (HashMap<String, Vec<PathBuf>>, HashMap<String, Vec<PathBuf>>) {
@@ -1028,6 +1055,19 @@ pub fn claude_session_files(
                 }
             }
         }
+    }
+    for files in main_files.values_mut() {
+        collapse_copies(files);
+    }
+    for files in subagents.values_mut() {
+        // A copied project can also include the helper transcripts.
+        files.sort_by_key(|p| (p.file_name().map(|n| n.to_owned()), p.clone()));
+        files.dedup_by(|a, b| {
+            if a.file_name() != b.file_name() { return false; }
+            let mut copies = vec![a.clone(), b.clone()];
+            collapse_copies(&mut copies);
+            copies.len() == 1
+        });
     }
     (main_files, subagents)
 }
@@ -1078,9 +1118,7 @@ pub fn classify_call_driver(
     let threshold = pricing::model_tier_info(Some(&call.model), catalog).map(|t| t.threshold);
 
     let (kind, label) = if unc_cost >= out_cost && unc_cost >= cac_cost {
-        let lbl = if prompt >= 50_000 && (cr as f64) < (prompt as f64) * 0.5 {
-            format!("Cache miss · {} fresh{}", fmt_compact_tokens(fresh), spd)
-        } else if threshold.is_some_and(|th| prompt > th) {
+        let lbl = if threshold.is_some_and(|th| prompt > th) {
             format!(
                 ">{}k tier · {} fresh{}",
                 threshold.unwrap() / 1000,
@@ -1320,7 +1358,13 @@ fn summarize_calls(
     }
     let partial = priced_calls > 0 && priced_calls < total_calls;
     Some(Usage {
-        latest: latest.map(|call| LatestPrompt::from_call(call, catalog, provider)),
+        agents: Vec::new(),
+        latest: latest.map(|call| {
+            let mut prompt = LatestPrompt::from_call(call, catalog, provider);
+            // Count the chat's main requests across midnight, excluding helpers.
+            prompt.first = calls.iter().filter(|c| !c.estimated).nth(1).is_none();
+            prompt
+        }),
         cost: if priced_calls > 0 { Some(total_cost) } else { None },
         ended: latest_ts,
         calls: Some(total_calls),
@@ -1401,8 +1445,11 @@ pub(crate) fn session_report_with_hours(
         let empty = Vec::new();
         let file_list = main_files.get(&sid).unwrap_or(&empty);
         if file_list.len() > 1 {
+            // A conflict is unknown usage, never a verified empty day.
+            report.insert(sid, Usage::default());
             continue;
         }
+        let mut agents = Vec::new();
         let mut main_calls = Vec::new();
         let mut sub_calls = Vec::new();
         if file_list.len() == 1 {
@@ -1424,11 +1471,22 @@ pub(crate) fn session_report_with_hours(
                 });
                 dirty |= changed;
                 if let Some(e) = entry {
+                    if let Some(usage) = summarize_calls(provider, &e.calls, catalog, day_start, None, None) {
+                        agents.push(SessionHelper {
+                            id: sub.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+                            role: claude_helper_role(sub),
+                            model: usage.latest.map(|l| l.model),
+                            reviewer: false,
+                            calls: usage.calls,
+                            cost: usage.cost,
+                        });
+                    }
                     sub_calls.extend(e.calls);
                 }
             }
         }
-        if let Some(summary) = summarize_calls(provider, &main_calls, catalog, day_start, Some(&sub_calls), hours.as_deref_mut()) {
+        if let Some(mut summary) = summarize_calls(provider, &main_calls, catalog, day_start, Some(&sub_calls), hours.as_deref_mut()) {
+            summary.agents = agents;
             report.insert(sid, summary);
         }
     }
@@ -1493,7 +1551,7 @@ pub fn daily_summary(
         }
     }
 
-    let overall = if any_known {
+    let overall = if any_known && !(any_unpriced && total_cost == 0.0) {
         DailyTotal {
             cost: Some(total_cost),
             partial: any_partial || any_unpriced,

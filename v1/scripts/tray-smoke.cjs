@@ -29,7 +29,8 @@ const { webkit, chromium } = require('playwright-core'),
           if (cmd === 'plugin:event|listen') window.handlers[o.event] = o.handler;
           if (cmd === 'update_status') return { checked: true };
           if (cmd === 'tray_height') window.trayHeight = o.height;
-          if (cmd === 'update_action') window.commands.push(cmd);
+          if (cmd === 'update_action' || cmd === 'install_update') window.commands.push(o?.version || cmd);
+          if (cmd === 'access_status') return [!window.denied, false, false];
           if (cmd === 'tray_snapshot')
             return {
               hidden: false,
@@ -89,7 +90,7 @@ const { webkit, chromium } = require('playwright-core'),
     assert.match(await p.innerText('#update'), /Retry/);
     await p.click('#update');
     await update({ available: '3.2.0' });
-    assert.match(await p.innerText('#update'), /3\.2\.0 available/);
+    assert.match(await p.innerText('#update'), /Update & restart · 3\.2\.0/);
     await p.click('#update');
     if (process.env.PREVIEW) await p.screenshot({ path: process.env.PREVIEW });
     await p.emulateMedia({ colorScheme: 'light' });
@@ -135,8 +136,9 @@ const { webkit, chromium } = require('playwright-core'),
     await p.keyboard.press('Escape');
     await p.click('#quit');
     assert.deepEqual(await p.evaluate(() => window.commands), [
+      'welcome',
       'update_action',
-      'update_action',
+      '3.2.0',
       'toggle_hud_visible',
       'zoom_step',
       'zoom_step',
@@ -145,6 +147,17 @@ const { webkit, chromium } = require('playwright-core'),
       'dismiss',
       'quit',
     ]);
+    await update({ available: '3.4.0', installing: true });
+    assert(await p.isDisabled('#update'));
+    await update({ available: '3.4.0', error: 'Download failed' });
+    assert.match(await p.innerText('#update'), /Retry/);
+    await p.evaluate(() => { window.denied = true; window.handlers['tray-open']({}); });
+    await p.waitForSelector('#setup:visible');
+    await p.click('#enable');
+    assert.equal(await p.evaluate(() => commands.at(-1)), 'setup');
+    await p.click('#skip');
+    assert.equal(await p.evaluate(() => commands.at(-1)), 'menu_only');
+    assert(await p.isVisible('#overview'));
     assert.deepEqual(errors, []);
     console.log('Tray passed');
   } finally {

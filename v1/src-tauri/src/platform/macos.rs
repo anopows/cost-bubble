@@ -735,7 +735,7 @@ define_class!(
     impl CostBubbleHudPanel {
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_become_key_window(&self) -> bool {
-            false
+            KEY_REQUEST.get()
         }
 
         #[unsafe(method(canBecomeMainWindow))]
@@ -744,6 +744,40 @@ define_class!(
         }
     }
 );
+
+thread_local! {
+    static KEY_REQUEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// A keyboard user explicitly selected the chip from the menu. Normal mouse
+// interaction must never take focus away from the host editor.
+pub(crate) fn focus_chip(window: &WebviewWindow) {
+    use tauri::Emitter;
+    let w = window.clone();
+    let _ = window.with_webview(move |webview| {
+        // SAFETY: Tauri owns the live WKWebView for this main-thread callback.
+        unsafe {
+            let view = webview.inner() as *mut AnyObject;
+            let win: *mut AnyObject = msg_send![view, window];
+            if win.is_null() { return; }
+            KEY_REQUEST.set(true);
+            let _: () = msg_send![win, makeKeyWindow];
+            let _: bool = msg_send![win, makeFirstResponder: view];
+            KEY_REQUEST.set(false);
+        }
+        let _ = w.emit("pill-focus", ());
+    });
+}
+
+pub(crate) fn release_chip_focus(window: &WebviewWindow) {
+    if let Ok(ptr) = window.ns_window() {
+        // SAFETY: called on the AppKit thread with the live pill window.
+        let panel = unsafe { &*(ptr as *const NSWindow) };
+        if panel.isKeyWindow() {
+            panel.resignKeyWindow();
+        }
+    }
+}
 
 fn hud_panel_class() -> &'static objc2::runtime::AnyClass {
     CostBubbleHudPanel::class()

@@ -5,6 +5,7 @@ export type RowPart = 'title' | 'tokens' | 'price' | 'today' | 'cache';
 
 export interface DisplayRow {
   latest: {
+    first?: boolean;
     ts: number | null;
     input: number;
     cached: number;
@@ -137,6 +138,10 @@ export interface CostBreakdown {
   drivers: CostDriver[];
   rates: BreakdownMetric[];
   subagents: SubagentRow[];
+  lifetimeAgents: SubagentRow[];
+  lifetimeExtra: BreakdownMetric | null;
+  mainCost: number | null;
+  lifetimeMain: number | null;
   extraSubagents: BreakdownMetric | null;
   reviewSummary: BreakdownMetric | null;
   helpers: BreakdownMetric[];

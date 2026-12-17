@@ -276,3 +276,12 @@ button:disabled {
 button:focus-visible {
   outline-offset: -2px;
 }
+
+#setup { padding: 12px; font-size: 13px; line-height: 1.45; }
+#setup h2 { font-size: 18px; margin: 10px 0; }
+#setup .example { text-align: center; padding: 11px 0; background: var(--fill); border-radius: 9px; }
+#setup u { text-underline-offset: 4px; text-decoration-color: var(--accent); }
+#setup button { width: 100%; justify-content: center; padding: 9px; font-weight: 550; }
+#enable { background: var(--accent); color: #22232e; }
+@media (prefers-color-scheme: light) { #enable { color: white; } }
+#skip, #focus-chip { color: var(--accent); }

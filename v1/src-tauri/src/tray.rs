@@ -55,8 +55,18 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
 }
 
 #[cfg(target_os = "macos")]
-fn status_price(cost: Option<f64>) -> String {
+fn status_price(cost: Option<f64>, partial: bool) -> String {
+    if partial {
+        // A lower bound must never round up, including sub-dollar totals.
+        return match cost {
+            Some(v) if v >= 1.0 => format!("≥${:.0}", v.floor()),
+            Some(v) if v >= 0.01 => format!("≥${:.2}", (v * 100.0).floor() / 100.0),
+            Some(v) if v > 0.0 => ">$0".into(),
+            _ => "—".into(),
+        };
+    }
     match cost {
+        Some(value) if value > 0.0 && value < 1.0 => "<$1".into(),
         Some(value) => format!("${:.0}", value.round()),
         None => "—".to_owned(),
     }
@@ -155,7 +165,7 @@ pub fn update_tray(
     #[cfg(target_os = "macos")]
     {
         use tauri::Emitter;
-        let mut title = summary.map_or_else(String::new, |s| format!(" {}", status_price(s.total.cost)));
+        let mut title = summary.map_or_else(String::new, |s| format!(" {}", status_price(s.total.cost, s.total.partial)));
         if update.available.is_some() {
             title.push_str(" ↑");
         }
@@ -279,10 +289,19 @@ pub fn handle_tray_menu_event(app: &AppHandle, id: &str) {
 #[cfg(all(test, target_os = "macos"))]
 #[test]
 fn status_price_rounds_to_whole_dollars() {
-    assert_eq!(status_price(None), "—");
-    assert_eq!(status_price(Some(0.0)), "$0");
-    assert_eq!(status_price(Some(0.49)), "$0");
-    assert_eq!(status_price(Some(88.30)), "$88");
-    assert_eq!(status_price(Some(88.50)), "$89");
-    assert_eq!(status_price(Some(99.99)), "$100");
+    assert_eq!(status_price(None, false), "—");
+    assert_eq!(status_price(Some(0.0), false), "$0");
+    assert_eq!(status_price(Some(0.49), false), "<$1");
+    assert_eq!(status_price(Some(88.30), false), "$88");
+    assert_eq!(status_price(Some(88.50), false), "$89");
+    assert_eq!(status_price(Some(99.99), false), "$100");
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn partial_status_never_rounds_up() {
+    assert_eq!(status_price(Some(0.0), true), "—");
+    assert_eq!(status_price(Some(0.008), true), ">$0");
+    assert_eq!(status_price(Some(0.498), true), "≥$0.49");
+    assert_eq!(status_price(Some(88.99), true), "≥$88");
 }

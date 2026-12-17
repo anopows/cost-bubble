@@ -58,7 +58,9 @@ const button = (target: string, body: string, cls = 'kv') =>
 const back = () => state?.composer ? '' : button('main', '‹ Overview', 'back');
 function hit(row: DisplayRow) {
   const last = row.latest;
-  return last && last.input > 0 ? Number(((100 * last.cached) / last.input).toFixed(1)) + '%' : '—';
+  if (!last || last.input <= 0) return '—';
+  const rate = Number(((100 * last.cached) / last.input).toFixed(1));
+  return rate === 60 && last.cached * 100 < last.input * 60 ? '&lt;60%' : rate + '%';
 }
 function usageChip(row: DisplayRow, s: PillState, fraction: number | null) {
   const used = metric(row.contextTokens);
@@ -72,11 +74,17 @@ function usageChip(row: DisplayRow, s: PillState, fraction: number | null) {
   const rate = !row.latest && row.cacheWarnPercent !== null ? row.cacheWarnPercent + '%' : hit(row);
   const cache = row.cacheIdle ? 'Cache idle, last hit rate' : warning ? 'Low cache reuse' : 'Cache';
   const amount = cost(row.amount, row.partial);
+  // Only shorten positive prices. Rounding down preserves a lower bound.
+  const short = row.partial && row.amount.match(/^\$(\d{3,})\.\d{2}$/);
+  const compact = short && fraction !== null && tone && warning
+    ? '<span class="strip-short">' + cost('$' + short[1], row.partial) + '</span>'
+    : '';
   return `<button class="twin usage-chip" data-provider="${s.provider}" data-row-id="${esc(row.id)}" data-part="title"
-      aria-label="Session ${amount}, ${used} tokens${pct}, ${cache} ${rate}. Toggle usage breakdown" aria-expanded="${s.expanded}">
-    <span class="strip-price">${amount}</span>
+      aria-label="This chat today, API estimate ${amount}, ${used} tokens${pct}, ${cache} ${rate}. Toggle usage breakdown" aria-expanded="${s.expanded}">
+    <span class="strip-price">${amount}</span>${compact}
+    <span class="strip-fallback">${tone || warning ? alert + (Number(!!tone) + Number(!!warning)) : 'Usage'}</span>
     <i aria-hidden="true"></i>
-    <span class="strip-tokens ${tone}"${fill}>${tone ? alert : ''}<span class="used">${used}</span><small>tokens</small></span>
+    <span class="strip-tokens ${tone}"${fill}>${tone ? alert : ''}<span class="used">${used}</span>${compact ? '<span class="short-percent">' + Math.floor(fraction! * 100) + '%</span>' : ''}<small>tokens</small></span>
     <i aria-hidden="true"></i>
     <span class="strip-cache${warning ? ' caution' : ''}">${warning}<small>${row.cacheIdle ? 'Idle' : 'Cache'}</small><span>${rate}</span></span>
   </button>`;
@@ -89,13 +97,14 @@ function fitChip(chip: HTMLElement) {
   chip.removeAttribute('data-size');
   // Align left while measuring so overflow on both sides is counted.
   chip.style.justifyContent = 'flex-start';
-  for (const size of ['narrow', 'compact', 'mini', 'tiny']) {
+  for (const size of ['narrow', 'compact', 'alerts', 'mini', 'tiny']) {
+    if (size === 'alerts' && !chip.querySelector('.strip-short')) continue;
     if (chip.scrollWidth <= chip.clientWidth) break;
     chip.dataset.size = size;
   }
-  if (chip.scrollWidth > chip.clientWidth) {
-    const px = parseFloat(getComputedStyle(chip).fontSize);
-    chip.style.fontSize = (px * (chip.clientWidth - 2) / chip.scrollWidth) + 'px';
+  if (chip.scrollWidth > chip.clientWidth ||
+      (chip.clientWidth <= 62 && chip.querySelector('.strip-fallback')?.textContent === '2')) {
+    chip.dataset.size = 'fallback';
   }
   chip.style.justifyContent = '';
 }
@@ -161,7 +170,7 @@ function twin(row: DisplayRow, s: PillState) {
 }
 const panelNames: Record<string, string> = {
   mix: 'Chat cost', threads: 'Today', tokens: 'Context', cache: 'Cache',
-  drivers: 'Top requests', history: 'Thread details', agents: 'Agents',
+  drivers: 'Top requests', history: 'Thread details', agents: 'Agents', lifetimeAgents: 'Agents',
 };
 function panelTitle(s: PillState, row: DisplayRow) {
   if (page === 'main') return '<b>Cost Bubble</b>';
@@ -256,7 +265,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
     `<span>${esc(b.model || latest?.model || labels[s.provider])} · ${esc(b.calls || '—')}</span><span>Thread details ›</span>`,
     'kv foot',
   );
-  const overhead = pair('Cache-miss cost', money(b.cacheMissOverhead));
+  const overhead = pair(latest?.first ? 'Extra vs. all cache reads' : 'Cache-miss cost', money(b.cacheMissOverhead));
   const miss = latest?.rewriteExtra ?? null;
   const drivers = b.drivers;
   const split = b.costSplit;
@@ -321,7 +330,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
             .map((n, i) => pair(i ? 'Earlier' : 'Latest', money(n)))
             .join('')
         : '') +
-      (b.subagents.length || b.reviewSummary ? button('agents', 'Subagents ›') : '')
+      (b.subagents.length || b.lifetimeAgents?.length || b.reviewSummary ? button('agents', 'Subagents ›') : '')
     );
   if (page === 'drivers')
     return (
@@ -329,19 +338,26 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
       (drivers.map((d) => pair((fmtClock(d.ts) || '') + ' · ' + d.label, money(d.cost))).join('') ||
         '<p>No priced calls today</p>')
     );
-  if (page === 'agents')
+  if (page === 'agents' || page === 'lifetimeAgents') {
+    const all = page === 'lifetimeAgents';
+    const agents = all ? b.lifetimeAgents : b.subagents;
+    const extra = all ? b.lifetimeExtra : b.extraSubagents;
     return (
       back() +
-      pair('Agents today', money(split?.subagents ?? null)) +
-      b.subagents
+      '<div class="period">' + button('agents', 'Today', all ? '' : 'chosen') +
+      button('lifetimeAgents', 'All time', all ? 'chosen' : '') + '</div>' +
+      pair('Main chat', money((all ? b.lifetimeMain : b.mainCost) ?? null)) +
+      agents
         .map(
           (a) =>
             `<button class="kv" ${a.clickable ? 'data-helper="' + esc(a.id) + '"' : 'disabled'}><span>${esc(a.role)} ${esc(a.model || '')}</span><span>${esc(a.detail)}</span></button>`,
         )
         .join('') +
-      (b.extraSubagents ? pair(b.extraSubagents.label, esc(b.extraSubagents.value)) : '') +
-      (b.reviewSummary ? pair(b.reviewSummary.label, esc(b.reviewSummary.value)) : '')
+      (extra ? pair(extra.label, esc(extra.value)) : '') +
+      pair(all ? 'All time · API estimate' : 'Today · API estimate', all ? esc(b.lifetime || '—') : cost(b.total, row.partial)) +
+      (all && b.reviewSummary ? pair(b.reviewSummary.label, esc(b.reviewSummary.value)) : '')
     );
+  }
   const sum = segments.reduce((total, [, v]) => total + v, 0);
   const bar = sum > 0 ? `<div class="spendbar">${segments
     .filter(([, v]) => v > 0)
@@ -386,7 +402,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
   const cache = button(
     'cache',
     `<span class="kv"><span>${row.cacheIdle ? 'Cache idle' : warning ? 'Low cache reuse' : 'Cache hits'}</span><b>${hitToday} today <small> · ${hit(row)} latest</small></b></span>
- ${row.cacheIdle && miss !== null ? pair('Full miss estimate', money(miss)) : ''}${overhead}`,
+ ${row.cacheIdle && miss !== null ? pair('Full miss estimate', money(miss)) : ''}${latest?.first ? '<span class="kv"><small>First recorded request · No previous comparison</small></span>' : overhead}`,
     warning ? 'cache-info warning' : 'cache-info',
   );
   const top = drivers[0];
@@ -469,6 +485,8 @@ function render() {
   if (!state || !state.rows.length) return;
   const s = state;
   applyAppearance(s.appearance);
+  const focused = document.activeElement;
+  const restore = focused instanceof HTMLButtonElement && focused.matches(':focus-visible') && shell.contains(focused);
   const current = s.rows[0];
   const row = s.rows.find((r) => r.id === s.activeDetailRowId) ?? current;
   document.documentElement.style.setProperty('--z', String(s.zoom));
@@ -532,6 +550,11 @@ function render() {
     if (scroll) pocket.querySelector('.thread-list')?.scrollTo(0, scroll);
     lastBody = body;
   }
+  if (restore && !focused.isConnected) {
+    const match = Array.from(shell.querySelectorAll('button')).find(el =>
+      el.outerHTML === focused.outerHTML || (focused.classList.contains('usage-chip') && el.classList.contains('usage-chip')));
+    (match ?? pocket.querySelector<HTMLButtonElement>('button:not([disabled])') ?? line.querySelector('button'))?.focus({ preventScroll: true });
+  }
   if (!s.expanded) shell.scrollTop = 0;
   reportBreakdownHeight();
 }
@@ -568,6 +591,20 @@ window.addEventListener('pointermove', (e) => {
 
 // Finish the webview click before native menu tracking takes over mouse events.
 appEl.addEventListener('click', (e) => {
+  const el = (e.target as Element | null)?.closest<HTMLButtonElement>('button');
+  if (e.detail === 0 && el && !el.disabled) {
+    // Keyboard and accessibility actions fire click without pointerdown/up.
+    const { page: target, helper, cmd } = el.dataset;
+    if (target) { navigate(target); return; }
+    if (helper) { void invoke('click_subagent', { subId: helper }); return; }
+    if (cmd && cmd !== 'menu' && cmd !== 'update') {
+      if (cmd === 'zoom_in' || cmd === 'zoom_out') void invoke('hud_command', { cmd: 'zoom_step', value: cmd === 'zoom_in' ? 1 : -1 });
+      else void invoke('hud_command', { cmd });
+      return;
+    }
+    const row = findRowTarget(el);
+    if (row) { activateRow(row, line.contains(el), el); return; }
+  }
   if ((e.target as Element | null)?.closest('[data-cmd="update"]')) {
     void invoke('update_action');
   } else if ((e.target as Element | null)?.closest('[data-cmd="menu"]')) {
@@ -616,6 +653,16 @@ appEl.addEventListener('pointerdown', (e) => {
   appEl.setPointerCapture(e.pointerId);
 });
 
+function activateRow(row: {id: string; part: RowPart}, strip: boolean, target: Element | null) {
+  if (state?.inline && strip && state.expanded)
+    void invoke('hud_command', { cmd: 'close_list' });
+  else if (state?.composer && strip && target?.closest('[aria-pressed="true"]'))
+    navigate('main');
+  else if (row.id === state?.activeDetailRowId && row.part === state.activeDetailPart)
+    navigate(pages[row.part]);
+  else void invoke('click_row', { rowId: row.id, part: row.part });
+}
+
 window.addEventListener('pointerup', (e) => {
   if (resizing) {
     resizing = false;
@@ -634,14 +681,7 @@ window.addEventListener('pointerup', (e) => {
   const hitEl = document.elementFromPoint(e.clientX, e.clientY);
   const released = findRowTarget(hitEl ?? e.target);
   if (pressedRow && released && pressedRow.id === released.id && pressedRow.part === released.part) {
-    if (state?.inline && pressedStrip && state.expanded)
-      void invoke('hud_command', { cmd: 'close_list' });
-    else if (state?.composer && pressedStrip && line.contains(hitEl) &&
-        hitEl?.closest('[aria-pressed="true"]'))
-      navigate('main');
-    else if (pressedRow.id === state?.activeDetailRowId && pressedRow.part === state.activeDetailPart)
-      navigate(pages[pressedRow.part]);
-    else void invoke('click_row', { rowId: pressedRow.id, part: pressedRow.part });
+    activateRow(pressedRow, pressedStrip && line.contains(hitEl), hitEl);
   }
   pressedRow = null;
 });
@@ -680,6 +720,7 @@ window.addEventListener('keydown', (e) => {
 async function init() {
   document.fonts.addEventListener('loadingdone', reportBreakdownHeight);
   await listen('pill-escape', escapePanel);
+  await listen('pill-focus', () => line.querySelector<HTMLButtonElement>('button')?.focus());
   await listen<PillState>('pill-state', (event) => {
     const next = event.payload;
     if (

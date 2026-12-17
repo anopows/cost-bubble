@@ -1,4 +1,4 @@
-//! Check the public release feed off the HUD thread. Never execute a download.
+//! Check the public release feed off the HUD thread. Installation requires an explicit click.
 use std::{io::Read, sync::Mutex, thread, time::Duration};
 
 use semver::Version;
@@ -7,8 +7,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const FEED: &str = "https://api.github.com/repos/anopows/cost-bubble/releases/latest";
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-const RETRY: Duration = Duration::from_secs(60 * 60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Deserialize)]
 struct Release {
@@ -38,6 +37,8 @@ pub struct Status {
     pub checking: bool,
     failed: bool,
     checked: bool,
+    installing: bool,
+    error: Option<String>,
 }
 
 impl Status {
@@ -46,6 +47,9 @@ impl Status {
         self.failed = latest.is_none();
         if let Some(latest) = latest {
             self.checked = true;
+            if self.available.as_deref() != Some(&latest.to_string()) {
+                self.error = None;
+            }
             self.available =
                 (latest > Version::parse(CURRENT).unwrap()).then(|| latest.to_string());
         }
@@ -85,28 +89,72 @@ fn check(app: &AppHandle) -> Duration {
     {
         let state = app.state::<Mutex<Status>>();
         let mut s = state.lock().unwrap();
-        if s.checking {
-            return RETRY;
+        if s.checking || s.installing {
+            return HOUR;
         }
         s.checking = true;
     }
     notify(app);
     let latest = fetch();
-    let delay = if latest.is_some() { DAY } else { RETRY };
     app.state::<Mutex<Status>>().lock().unwrap().finish(latest);
     notify(app);
-    delay
+    HOUR
 }
 
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     thread::spawn(move || loop {
-        thread::sleep(check(&app));
+        let started = std::time::Instant::now();
+        thread::sleep(check(&app).saturating_sub(started.elapsed()));
     });
 }
 
 #[tauri::command]
 pub fn update_action(app: AppHandle) {
+    release_action(app);
+}
+
+// Keep the in-panel “View” action a release notes link. Only the Mac
+// menu's explicit Update & Restart action is allowed to install.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn install_update(app: AppHandle, version: String) {
+    let should_install = {
+        let state = app.state::<Mutex<Status>>();
+        let mut s = state.lock().unwrap();
+        s.begin_install(&version)
+    };
+    if !should_install { return; }
+    notify(&app);
+    thread::spawn(move || {
+        // On success exec replaces this process and preserves the launch agent.
+        let error = mac_update::install(&version);
+        {
+            let state = app.state::<Mutex<Status>>();
+            let mut s = state.lock().unwrap();
+            s.installing = false;
+            s.error = Some(error.into());
+        }
+        notify(&app);
+    });
+}
+
+impl Status {
+    #[cfg(target_os = "macos")]
+    fn begin_install(&mut self, version: &str) -> bool {
+        if self.checking || self.installing || self.available.as_deref() != Some(version) {
+            return false;
+        }
+        self.installing = true;
+        self.error = None;
+        true
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac_update;
+
+fn release_action(app: AppHandle) {
     thread::spawn(move || {
         if let Some(version) = status(&app).available {
             // Construct the destination locally from a parsed stable version.
@@ -150,6 +198,18 @@ pub fn update_action(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installs_only_the_offered_version_once() {
+        assert_eq!(HOUR.as_secs(), 3600);
+        let mut status = Status::default();
+        assert!(!status.begin_install("99.0.0"));
+        status.finish(Some(Version::new(99, 0, 0)));
+        assert!(!status.begin_install("99.0.1"));
+        assert!(status.begin_install("99.0.0"));
+        assert!(!status.begin_install("99.0.0"));
+    }
 
     #[test]
     fn accepts_only_stable_version_tags() {

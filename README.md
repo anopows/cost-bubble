@@ -4,7 +4,7 @@ See how much your AI chat is costing, how full your context is, and whether prom
 
 [Install](#install) · [Warnings](#warnings) · [Cost breakdown](#cost-breakdown) · [How estimates work](#how-estimates-work)
 
-On macOS, the numbers beside your input show **session cost**, **context tokens** and the **latest cache hit rate**. The blue underline grows as the context fills. Click the numbers to see the limit, percentage used and cost breakdown.
+On macOS, the numbers beside your input show **today’s estimated API cost for this chat**, **context tokens** and the **latest cache hit rate**. The blue underline grows as the context fills. Click the numbers to see the limit, percentage used and cost breakdown.
 
 **Codex** keeps the numbers in the main input bar, even when Side chat is open.
 
@@ -34,7 +34,7 @@ At **90%**, the underline turns amber and a triangle appears beside the token co
 
 <p><img src="docs/readme/warning-low-cache.webp" width="360" alt="Usage chip showing Cache 19% in amber."></p>
 
-A down arrow appears and the cache percentage turns amber when the latest main request has at least **50,000 input tokens** and reuses less than **60%** of them. A large new file can explain a sudden drop.
+A down arrow appears and the cache percentage turns amber when the latest main request has at least **50,000 input tokens** and reuses less than **60%** of them. A large new file can explain a sudden drop. In the development build the first recorded main request has no previous comparison and gets no low-reuse warning.
 
 ### Cache idle
 
@@ -102,7 +102,7 @@ irm https://raw.githubusercontent.com/anopows/cost-bubble/main/scripts/install.p
 Cost Bubble reads your local chat logs and estimates costs using public USD API prices from [LiteLLM](https://github.com/BerriAI/litellm) (with a built-in offline copy). Your chats stay on your machine. Subscription plans and actual bills may differ from API estimates.
 
 - **Daily totals** include usage recorded for the active app since local midnight, including CLI sessions in the same logs.
-- **Subagents** count once under the parent chat. The free Codex automatic reviewer is excluded.
+- **Subagents** count once under the parent chat. The free Codex automatic reviewer is excluded. The development build adds **Today** and **All time** to the Agents view so the main chat, helpers and total cover the same period.
 - **≥** marks a partial total when a model price is missing. A dash means a value is unavailable.
 
 <details>
@@ -110,7 +110,9 @@ Cost Bubble reads your local chat logs and estimates costs using public USD API 
 
 - **Move and resize** — Drag the bubble to reposition it. In the breakdown, click **−** or **+** to change the zoom. Click outside or select **×** to close it.
 - **Custom log directories** — Set `CODEX_HOME` or `CLAUDE_CONFIG_DIR` if your logs live outside the default locations.
-- **Updates** — Starting with 3.1.0, Cost Bubble checks GitHub for a stable release at launch and every 24 hours. Check again from the menu bar or system tray. When a new version is available, click the notice in the expanded bubble or tray to see release notes and downloads. On macOS an ↑ also appears beside the daily total. Run your installer again when you’re ready. The check sends no chat content or usage data.
+- **Updates** — Versions 3.1.0 through 3.3.0 check GitHub at launch and daily. Run the installer again to upgrade from those versions. The development build checks at launch and hourly, and you can still check manually. Checks send no chat content or usage data.
+  - **macOS development build** — When an update is available, choose **Update & restart** in the menu bar. Cost Bubble verifies the download and signature, then replaces the app in its current folder. That folder must be writable. The previous app stays in a hidden `.cost-bubble-backup-*` folder beside the app. The **View** link inside the bubble opens release notes.
+  - **Windows and Linux** — Use the tray link to open the release page and download the installer.
 - **Uninstall**
   - **macOS** — Quit Cost Bubble. If installed via CLI, run `launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"` and delete `~/Library/LaunchAgents/io.github.anopows.cost-bubble.plist`. Remove the app from `~/Applications` (or `/Applications`). Optional cache lives in `~/Library/Caches/io.github.anopows.cost-bubble/`.
   - **Windows** — Remove **Cost Bubble** in **Settings → Apps → Installed apps**.

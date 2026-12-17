@@ -15,7 +15,7 @@ use objc2_app_kit::{NSPopover, NSPopoverBehavior, NSView, NSViewController};
 use objc2_foundation::{MainThreadMarker, NSRect, NSRectEdge, NSSize};
 use serde::Serialize;
 use tauri::tray::{MouseButtonState, TrayIcon, TrayIconEvent};
-use tauri::{AppHandle, Emitter, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::SharedController;
 
@@ -134,6 +134,10 @@ pub fn on_click(tray: &TrayIcon, event: TrayIconEvent) {
     ) {
         return;
     }
+    show(tray, true);
+}
+
+fn show(tray: &TrayIcon, toggle: bool) {
     let app = tray.app_handle().clone();
     let _ = tray.with_inner_tray_icon(move |inner| {
         let Some(mtm) = MainThreadMarker::new() else {
@@ -145,7 +149,9 @@ pub fn on_click(tray: &TrayIcon, event: TrayIconEvent) {
         POPOVER.with(|slot| {
             let Some(popup) = slot.get() else { return };
             if popup.isShown() {
-                popup.close();
+                if toggle {
+                    popup.close();
+                }
             } else {
                 let _ = app.emit_to("tray", "tray-open", ());
                 popup.showRelativeToRect_ofView_preferredEdge(
@@ -177,6 +183,44 @@ pub fn tray_height(app: AppHandle, height: u32) {
 
 #[tauri::command]
 pub fn tray_action(app: AppHandle, action: String) {
+    if matches!(action.as_str(), "welcome" | "setup" | "retry_setup" | "menu_only" | "focus_chip") {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let state = handle.state::<SharedController>();
+            let Ok(mut ctrl) = state.0.lock() else { return };
+            if action == "welcome" {
+                if ctrl.prefs.did_request_accessibility || ctrl.prefs.hud_hidden || ctrl.platform.is_accessibility_trusted() { return; }
+                ctrl.prefs.did_request_accessibility = true;
+                ctrl.prefs.save();
+                drop(ctrl);
+                if let Some(tray) = handle.tray_by_id(super::TRAY_ID) {
+                    show(&tray, false);
+                }
+                return;
+            }
+            if action == "focus_chip" {
+                drop(ctrl);
+                dismiss();
+                if let Some(w) = handle.get_webview_window("pill") {
+                    crate::platform::macos::focus_chip(&w);
+                }
+                return;
+            }
+            let hide = action == "menu_only";
+            if hide != ctrl.prefs.hud_hidden { ctrl.toggle_hud_visible(&handle); }
+            if !hide && !ctrl.platform.is_accessibility_trusted() {
+                drop(ctrl);
+                dismiss();
+                let request = if action == "retry_setup" {
+                    crate::HudAction::OpenAccessibility
+                } else {
+                    crate::HudAction::RequestAccessibility
+                };
+                crate::dispatch_action(&handle, request);
+            }
+        });
+        return;
+    }
     if matches!(action.as_str(), "dismiss" | "open_accessibility" | "quit") {
         let _ = app.run_on_main_thread(dismiss);
         super::handle_tray_menu_event(&app, &action);
@@ -322,12 +366,22 @@ fn snapshot(engine: &mut SessionEngine, hidden: bool, zoom: f64) -> Snapshot {
         totals.push(total);
     }
     Snapshot {
-        amount: amount(&sum(totals.into_iter())),
+        amount: {
+            let mut total = sum(totals.into_iter());
+            if total.partial && total.cost == Some(0.0) { total = DailyTotal { cost: None, partial: false }; }
+            amount(&total)
+        },
         groups,
         hours: hours[..=now.hour() as usize].to_vec(),
         hidden,
         zoom,
     }
+}
+
+#[tauri::command]
+pub fn access_status(state: tauri::State<'_, SharedController>) -> Result<(bool, bool, bool), String> {
+    let ctrl = state.0.lock().map_err(|_| "Controller unavailable")?;
+    Ok((ctrl.platform.is_accessibility_trusted(), ctrl.prefs.hud_hidden, ctrl.panel_visible))
 }
 
 #[tauri::command]

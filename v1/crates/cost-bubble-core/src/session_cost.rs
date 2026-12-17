@@ -353,6 +353,7 @@ pub fn claude_detail(paths: &AppPaths, session: &str) -> Option<TokenDetail> {
             }
         }
     }
+    local_usage::collapse_copies(&mut matches);
     if matches.len() != 1 {
         return None;
     }

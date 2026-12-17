@@ -151,10 +151,11 @@ fn agy_neon_cli_sqlite_to_pocket() {
     let usage = &report["example"];
     assert!(usage.cost.unwrap() > 0.0);
     let last = usage.latest.as_ref().unwrap();
-    assert_eq!(last.low_hit(), Some(8));
+    assert!(last.first);
+    assert_eq!(last.low_hit(), None);
     assert_eq!(last.window, Some(1_000_000));
     assert!(last.rewrite_extra.unwrap() > 0.0);
-    assert!(!last.idle(last.ts.unwrap() + 3600.0));
+    assert!(last.idle(last.ts.unwrap() + 3600.0));
     let detail = local_usage::antigravity_detail("example", &paths, None).unwrap();
     assert_eq!(detail.context, Some(100000));
 }
@@ -204,4 +205,65 @@ fn resumed_metadata_does_not_reclassify_previous_calls() {
     let calls = local_usage::scan_codex_file(&path, None, None).unwrap().1;
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].rid.as_deref(), Some("r1"));
+}
+
+#[test]
+fn duplicated_project_and_cross_midnight_helper_reconcile() {
+    let temp = TempDir::new().unwrap();
+    let paths = AppPaths::for_test_home(temp.path());
+    let prices = pricing::load_bundled_snapshot();
+    let today = chrono::Local::now().date_naive().and_hms_opt(12, 0, 0).unwrap()
+        .and_local_timezone(chrono::Local).unwrap();
+    let yesterday = today - chrono::Duration::days(1);
+    let request = |id, ts: chrono::DateTime<chrono::Local>, tokens| {
+        json!({"type":"assistant","requestId":id,"sessionId":"chat","timestamp":ts.to_rfc3339(),
+             "message":{"model":"claude-opus-4-6","usage":{"input_tokens":tokens,"output_tokens":0}}})
+    };
+    let main = request("main", today, 10000);
+    let one = request("one", yesterday, 100000);
+    let two = request("two", today, 20000);
+    let three = request("three", today, 20000);
+    let now = Some(today.timestamp() as f64);
+    let report = |period| local_usage::session_report("claude", &paths, period, now, &prices, None);
+    for project in ["a", "b"] {
+        let dir = paths.claude_projects_dir().join(project);
+        fs::create_dir_all(dir.join("chat/subagents")).unwrap();
+        fs::write(dir.join("chat.jsonl"), format!("{main}\n")).unwrap();
+        fs::write(dir.join("chat/subagents/agent-one.jsonl"), format!("{one}\n{two}\n{three}\n")).unwrap();
+        for (scope, calls, agent, total) in [("today", 2, 0.20, 0.25), ("lifetime", 3, 0.70, 0.75)] {
+            let usage = &report(scope)["chat"];
+            assert_eq!(usage.agents.len(), 1);
+            assert_eq!(usage.agents[0].calls, Some(calls));
+            assert!((usage.agents[0].cost.unwrap() - agent).abs() < 1e-9);
+            assert!((usage.cost.unwrap() - total).abs() < 1e-9);
+        }
+        assert_eq!(local_usage::daily_summary(&paths, now, &prices, None).total.cost, Some(0.25));
+        assert_eq!(cost_bubble_core::session_cost::claude_detail(&paths, "chat").unwrap().context, Some(10000));
+    }
+    fs::write(paths.claude_projects_dir().join("b/chat.jsonl"), format!("{two}\n")).unwrap();
+    assert_eq!(report("today")["chat"].cost, None);
+    assert_eq!(local_usage::daily_summary(&paths, now, &prices, None).total.cost, None);
+}
+
+#[test]
+fn first_large_input_is_a_baseline_and_second_can_warn() {
+    let temp = TempDir::new().unwrap();
+    let paths = AppPaths::for_test_home(temp.path());
+    let prices = pricing::load_bundled_snapshot();
+    let dir = paths.claude_projects_dir().join("a");
+    fs::create_dir_all(&dir).unwrap();
+    let mut lines = String::new();
+    for n in 1..=2 {
+        let call = json!({"type":"assistant","requestId":n.to_string(),"sessionId":"chat",
+            "timestamp":"2026-12-11T12:00:00Z",
+            "message":{"model":"claude-opus-4-6","usage":{"input_tokens":100000,"output_tokens":0}}});
+        lines.push_str(&format!("{call}\n"));
+        fs::write(dir.join("chat.jsonl"), &lines).unwrap();
+        let report = local_usage::session_report("claude", &paths, "lifetime", None, &prices, None);
+        let latest = report["chat"].latest.as_ref().unwrap();
+        assert_eq!(latest.first, n == 1);
+        assert_eq!(latest.low_hit(), (n == 2).then_some(0));
+        let spend = local_usage::claude_spend("chat", &paths, None, &prices, None);
+        assert!(spend.drivers.unwrap()[0].label.starts_with("Fresh input"));
+    }
 }

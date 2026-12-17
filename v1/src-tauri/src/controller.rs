@@ -455,7 +455,7 @@ pub struct HudController {
     navigation_ticket: u64,
 
     // Visibility & geometry (top-left screen coords)
-    panel_visible: bool,
+    pub(crate) panel_visible: bool,
     panel_expanded: bool,
     #[cfg(target_os = "macos")]
     panel_transparent: bool,
@@ -522,12 +522,10 @@ impl HudController {
     pub fn new(platform: Box<dyn DesktopPlatform>) -> Self {
         let mut prefs = Prefs::load();
         let trusted = platform.is_accessibility_trusted();
-        let previously_trusted = prefs.accessibility_available;
-        prefs.accessibility_available = trusted;
-        if !trusted && (previously_trusted || !prefs.did_request_accessibility) {
-            prefs.did_request_accessibility = true;
-            platform.prompt_accessibility();
+        if trusted != prefs.accessibility_available {
+            prefs.did_request_accessibility = trusted;
         }
+        prefs.accessibility_available = trusted;
         prefs.save();
 
         let paths = AppPaths::system();
@@ -799,7 +797,12 @@ impl HudController {
                 continue;
             }
             let own = raw.get(parent).cloned().unwrap_or_default();
-            result.insert(parent.clone(), own.including(&children));
+            let mut combined = own.including(&children);
+            combined.agents = detail.helpers.iter().flatten().filter_map(|helper| {
+                let usage = raw.get(&helper.id)?;
+                Some(SessionHelper { calls: usage.calls, cost: usage.cost, ..helper.clone() })
+            }).collect();
+            result.insert(parent.clone(), combined);
         }
         result
     }
@@ -877,7 +880,7 @@ impl HudController {
             let known: Vec<f64> = entries.iter().filter_map(|e| e.and_then(|t| t.cost)).collect();
             let any_missing = entries.iter().any(|e| e.is_none_or(|t| t.cost.is_none()));
             let any_partial = entries.iter().any(|e| e.is_some_and(|t| t.partial));
-            summary.total = if known.is_empty() {
+            summary.total = if known.is_empty() || (any_missing && known.iter().all(|v| *v == 0.0)) {
                 DailyTotal {
                     cost: None,
                     partial: false,
@@ -2102,6 +2105,15 @@ impl HudController {
             (now_unix() / 60.0).floor() * 60.0,
             is_pinned,
         );
+        let agent_rows = |stats: Option<&Usage>| {
+            let agents = stats.map_or(&[][..], |s| s.agents.as_slice());
+            presentation::subagent_rows(agents, provider == Provider::Codex)
+        };
+        let main_cost = |u: &Usage| u.cost.map(|c| (c - u.subagent_cost.unwrap_or_default()).max(0.0));
+        result.main_cost = today_stats.as_ref().and_then(main_cost);
+        result.lifetime_main = lifetime_stats.as_ref().and_then(main_cost);
+        (result.subagents, result.extra_subagents) = agent_rows(today_stats.as_ref());
+        (result.lifetime_agents, result.lifetime_extra) = agent_rows(lifetime_stats.as_ref());
         // Pocket shows the top priced call even for low-cost sessions.
         // Never substitute a historic driver in today's overview.
         result.drivers = spend.as_ref().and_then(|s| s.drivers.as_ref())
@@ -2370,6 +2382,10 @@ impl HudController {
     }
 
     pub fn close_list(&mut self, app: &AppHandle) {
+        #[cfg(target_os = "macos")]
+        if let Some(w) = app.get_webview_window("pill") {
+            crate::platform::macos::release_chip_focus(&w);
+        }
         self.pinned = false;
         self.locked_detail = None;
         self.detail_measured_height = None;

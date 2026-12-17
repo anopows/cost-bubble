@@ -1,5 +1,15 @@
 # Cost Bubble 3.3.0
 
+## Unreleased changes on main, 17 December 2026
+
+Work in `~/work/cost-bubble/v1`. Version and installed app remain 3.3.0. No release or push. The cache-first overview and larger/lower Underline alternatives are separate design studies in the 17 December Cost Bubble review outputs. Neither is in the app.
+
+- Identical Claude transcript copies count once. Conflicting main transcripts produce unknown usage. Agents separate today from all time. Small and partial menu totals retain their meaning. The first recorded main request no longer flags low reuse.
+- First-run Mac menu offers in-chat setup or menu only. Explicit keyboard focus, Enter/Space, compact warning counts and shorter percentages cover narrow readouts.
+- Startup and hourly update checks. The Mac menu installs the offered stable version only on click. Verifies SHA-256, Developer ID, bundle ID, version, universal architectures, Gatekeeper and self-check before atomic exchange and exec. Retains the old bundle in a sibling hidden backup. Exec failure triggers rollback. A crash after successful exec requires manual recovery. 3.3.0 users need the normal installer once.
+- Passed 55 offline Rust tests, TypeScript, Vite, tray and pocket checks in WebKit and Chromium, custom-protocol desktop build and `--check-bundle`. Also ran `cargo test --locked --offline -p cost-bubble updates:: -- --ignored --nocapture` with network access for the feed and disposable Mac upgrade. This installs signed 3.3.0 over a test executable simulating 3.2.0 and runs the replacement in self-check mode.
+- Before release, test first-run consent, keyboard focus and dismissal in real host apps, then update a signed test installation through the menu and confirm GUI relaunch and login agent behavior. Repeat cross-platform checks for the next release.
+
 ## Underline in Claude Code and Antigravity, 17 December 2026
 
 Continue on `main` in `~/work/cost-bubble/v1`. [GitHub v3.3.0](https://github.com/anopows/cost-bubble/releases/tag/v3.3.0) and `release/3.3.0` point to `03fd3d5`. All seven installers came from `8394c64`. The [five-platform build](https://github.com/anopows/cost-bubble/actions/runs/49929537770) and [release installer checks](https://github.com/anopows/cost-bubble/actions/runs/49930839779) passed. Verified the eight public downloads against the staged files and the live update feed against 3.3.0. See [release notes](../docs/release-3.3.0.md) and [publishing guide](../docs/signed-releases.md).

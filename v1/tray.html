@@ -20,6 +20,15 @@
       </defs>
     </svg>
     <main>
+      <section id="setup" hidden>
+        <div class="eyebrow">Cost Bubble · In-chat display</div>
+        <h2>See usage beside your input</h2>
+        <div class="example" aria-label="Sample usage">$10.67　·　<u>166k tokens</u>　·　Cache 98.9%</div>
+        <p>Cost Bubble reads local usage logs to estimate API costs. Your chats stay on this Mac.</p>
+        <p>Allow Accessibility to follow the selected chat and place the display beside its input.</p>
+        <button id="enable">Set up in-chat display</button>
+        <button id="skip">Use menu bar only</button>
+      </section>
       <section id="overview">
         <button class="hero">
           <span class="eyebrow">Today across apps</span>
@@ -183,7 +192,7 @@
             >
               <rect x="2" y="4" width="16" height="12" rx="4" />
               <path d="M6 10h8" /></svg></span
-          >Floating bubble<span class="toggle"></span>
+          >Show in chat<span class="toggle"></span>
         </button>
         <div class="line setting">
           <span class="icon"
@@ -214,6 +223,7 @@
           <span id="update-label" aria-live="polite">Check for updates</span>
           <span class="tail"></span>
         </button>
+        <button class="line util" id="focus-chip" hidden>Focus in-chat display</button>
         <button class="line util" id="access">
           <span class="icon"
             ><svg

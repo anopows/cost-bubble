@@ -506,6 +506,11 @@ const assert = require('node:assert');
         await emit(w, 26);
         await check(['inline', w, used]);
         const chip = p.locator('.usage-chip');
+        if (w === 60 && used === 998000) {
+          assert.equal(await chip.locator('.strip-fallback').innerText(), '2');
+          assert(await chip.evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 11));
+          continue;
+        }
         assert((await chip.innerText()).includes('$2.04'));
         const sizes = await chip.locator('.strip-price, .used, .strip-cache span, small')
           .evaluateAll(nodes => nodes.map(el => getComputedStyle(el).fontSize));
@@ -574,6 +579,13 @@ const assert = require('node:assert');
       assert((await chip.getAttribute('aria-label')).includes('258k (90%)'));
       await check(['simultaneous warnings', w]);
     }
+    row.partial = true;
+    row.amount = '$123.45';
+    await emit(139, 26);
+    assert(await p.locator('.strip-cache span').isVisible());
+    assert(await p.locator('.short-percent').isVisible());
+    await emit(60, 26);
+    assert.equal(await p.locator('.strip-fallback').innerText(), '2');
     row.contextWindow = null;
     row.cacheWarnPercent = null;
     row.cacheIdle = true;
@@ -590,6 +602,12 @@ const assert = require('node:assert');
     assert(await p.locator('.usage-chip .strip-cache svg').isVisible());
     await check('inline cache idle');
     await p.evaluate(() => { window.commands.length = 0; });
+    await p.locator('.usage-chip').focus();
+    for (const key of ['Enter', 'Space']) {
+      await p.keyboard.press(key);
+      assert.equal(await p.evaluate(() => commands.filter(([c]) => c === 'click_row').length), 1);
+      await p.evaluate(() => { window.commands.length = 0; });
+    }
     await p.locator('.usage-chip').click();
     assert.deepEqual(await p.evaluate(() => commands.find(([c]) => c === 'click_row')),
       ['click_row', { rowId: 'a', part: 'title' }]);
@@ -603,6 +621,31 @@ const assert = require('node:assert');
     assert(await p.locator('.cache-info').isVisible());
     await p.locator('.usage-chip').click();
     assert(await p.evaluate(() => commands.some(([c, o]) => c === 'hud_command' && o.cmd === 'close_list')));
+    Object.assign(b, {
+      total: '$0.25', lifetime: '$0.75', mainCost: .05, lifetimeMain: .05,
+      subagents: [{ id:'one', role:'Agent', detail:'2 calls · $0.20' }],
+      lifetimeAgents: [{ id:'one', role:'Agent', detail:'3 calls · $0.70' }],
+      costSplit: { uncached:.05, cached:0, output:0, subagents:.20 },
+    });
+    row.amount = state.headerTotal = '$0.25';
+    row.partial = state.partial = false;
+    row.latest = { input:100000, cached:0, first:true, rewriteExtra:null };
+    row.cacheIdle = false;
+    row.contextTokens = 100000;
+    await emit(420,300);
+    assert.match(await p.innerText('.cache-info'), /First recorded request/);
+    assert(!(await p.innerText('.cache-info')).includes('Cache-miss cost'));
+    await p.locator('[data-page=agents]').first().focus();
+    await p.keyboard.press('Enter');
+    assert.match(await p.innerText('.pocket'), /2 calls · .0.20/);
+    await p.locator('[data-page=lifetimeAgents]').click();
+    assert.match(await p.innerText('.pocket'), /3 calls · .0.70/);
+    assert((await p.innerText('.pocket')).includes('$0.75'));
+    await p.keyboard.press('Escape');
+    row.latest = {input:50000,cached:29999,rewriteExtra:null};
+    row.cacheWarnPercent = 59;
+    await emit(420,300);
+    assert((await p.innerText('.cache-info')).includes('<60%'));
     assert.deepEqual(errors, []);
     console.log('PASS Twin stacks, Pocket, navigation, fallback and pricing states');
   } finally {

@@ -39,6 +39,7 @@ pub enum HudAction {
     CloseList,
     Escape,
     OpenAccessibility,
+    RequestAccessibility,
     StartDrag,
     MoveDrag,
     EndDrag,
@@ -91,6 +92,7 @@ pub fn dispatch_action(app: &AppHandle, action: HudAction) {
             }
             HudAction::CloseList => ctrl.close_list(&handle),
             HudAction::Escape => ctrl.handle_escape(&handle),
+            HudAction::RequestAccessibility => ctrl.platform.prompt_accessibility(),
             HudAction::OpenAccessibility => ctrl.platform.open_accessibility_settings(),
             HudAction::StartDrag => ctrl.start_drag(&handle),
             HudAction::MoveDrag => ctrl.move_drag(&handle),
@@ -183,10 +185,9 @@ pub fn run() {
             let platform = platform::create_platform();
             let ctrl = HudController::new(platform);
             ctrl.configure_windows(app.handle());
-            let _ = tray::build_tray(app.handle())?;
-
             let shared = Arc::new(Mutex::new(ctrl));
             app.manage(SharedController(Arc::clone(&shared)));
+            let _ = tray::build_tray(app.handle())?;
             updates::start(app.handle());
 
             // Keep full reads at 120 ms. While tracking a composer,
@@ -229,9 +230,13 @@ pub fn run() {
             hud_command,
             check_bundle,
             updates::update_action,
+            #[cfg(target_os = "macos")]
+            updates::install_update,
             updates::update_status,
             #[cfg(target_os = "macos")]
             tray::dropdown::tray_snapshot,
+            #[cfg(target_os = "macos")]
+            tray::dropdown::access_status,
             #[cfg(target_os = "macos")]
             tray::dropdown::tray_action,
             #[cfg(target_os = "macos")]
