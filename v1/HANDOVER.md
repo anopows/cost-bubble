@@ -2,7 +2,9 @@
 
 ## Unreleased changes on main, 17 December 2026
 
-Work in `~/work/cost-bubble/v1`. Version and installed app remain 3.3.0. No release or push. The cache-first overview and larger/lower Underline alternatives are separate design studies in the 17 December Cost Bubble review outputs. Neither is in the app.
+Work in `~/work/cost-bubble/v1`. Version and installed app remain 3.3.0. No release or push. The overview and startup/new-chat options in the 17 December review’s Cost-Bubble-Choices.html remain design studies.
+
+- Implemented Underline C for active chats in all three Mac toolbars. The 28 pt slot keeps the original top, moving the center down 1 pt. Default text is 13.5 px with a 3 px gap before the 2 px token bar. Obstruction detection includes both extra points. Draft totals retain 26 pt height. Missing-data behavior is unchanged. Passed 55 offline Rust tests, TypeScript, Vite, the desktop build with embedded assets, `--check-bundle` and WebKit/Chromium pocket checks including alignment and bottom clearance at 80%, 100% and 140% zoom. Check actual host alignment and menu clearance in a signed build before release.
 
 - Identical Claude transcript copies count once. Conflicting main transcripts produce unknown usage. Agents separate today from all time. Small and partial menu totals retain their meaning. The first recorded main request no longer flags low reuse.
 - First-run Mac menu offers in-chat setup or menu only. Explicit keyboard focus, Enter/Space, compact warning counts and shorter percentages cover narrow readouts.

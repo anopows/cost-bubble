@@ -500,7 +500,7 @@ function render() {
   shell.classList.toggle('draft', draft);
   shell.classList.toggle('minimized', s.minimized);
   line.style.setProperty('--offset', s.stripOffset == null ? 'auto' : s.stripOffset + 'px');
-  line.style.height = s.inline ? '24px' : s.composer ? Math.round((draft ? 26 : s.minimized ? 30 : 36) * s.zoom) - 2 + 'px' : '';
+  line.style.height = s.inline ? (draft ? '24px' : '26px') : s.composer ? Math.round((draft ? 26 : s.minimized ? 30 : 36) * s.zoom) - 2 + 'px' : '';
   const detail = s.composer && s.expanded && page !== 'main';
   returnSlot.hidden = !detail;
   if (detail && !returnSlot.firstChild) {

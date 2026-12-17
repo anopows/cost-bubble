@@ -356,6 +356,10 @@ body {
   border-radius: 12px;
 }
 .inline .twin:hover { background: rgba(var(--fg-rgb), .06); }
+.inline .usage-chip {
+  font-size: clamp(11px, calc(13.5px * var(--z)), 13.5px);
+  line-height: 1.15;
+}
 .inline .usage-chip > span { color: var(--ink); gap: .32em; }
 .inline .usage-chip .strip-price { font-weight: 600; }
 .inline .usage-chip > i {
@@ -376,7 +380,7 @@ body {
 .inline .usage-chip .strip-tokens[style]::after {
   content: '';
   position: absolute;
-  inset: auto 0 -4px;
+  inset: auto 0 -5px;
   height: 2px;
   border-radius: 2px;
   background: linear-gradient(to right, var(--meter) var(--fill), rgba(var(--fg-rgb), .18) var(--fill));

@@ -1811,7 +1811,7 @@ impl HudController {
             let width = gap.width.min(target).min(self.pill_frame.width);
             self.pill_frame.x = (gap.x + (gap.width - width) * 0.5).round();
             self.pill_frame.y = gap.y;
-            self.pill_frame.height = gap.height;
+            self.pill_frame.height = if draft { 26.0 } else { gap.height };
             width
         } else if draft {
             draft_width(total, z).min(self.pill_frame.width).min(visible.width)

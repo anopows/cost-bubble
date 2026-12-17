@@ -31,9 +31,12 @@ fn control_center(provider: Provider, card: Rect, popup: Rect) -> Option<f64> {
 }
 
 fn toolbar_slot(card: Rect, center: f64, mut controls: Vec<Rect>) -> Option<Rect> {
+    // Keep the top anchored. Two extra points below lower the label center
+    // by one point and leave room for the context underline.
     let y = (center - 13.0).round();
+    let height = 28.0;
     controls.retain(|r| {
-        !r.is_empty() && r.y < y + 26.0 && r.max_y() > y && r.max_x() > card.x && r.x < card.max_x()
+        !r.is_empty() && r.y < y + height && r.max_y() > y && r.max_x() > card.x && r.x < card.max_x()
     });
     controls.sort_by(|a, b| a.x.total_cmp(&b.x));
     let mut end = controls.first()?.max_x();
@@ -46,7 +49,7 @@ fn toolbar_slot(card: Rect, center: f64, mut controls: Vec<Rect>) -> Option<Rect
                 x: left,
                 y,
                 width,
-                height: 26.0,
+                height,
             });
         }
         end = end.max(r.max_x());
@@ -144,7 +147,7 @@ mod tests {
                 x: 687.,
                 y: 921.,
                 width: 234.,
-                height: 26.
+                height: 28.
             })
         );
     }
@@ -185,7 +188,7 @@ mod tests {
                     x: 663.,
                     y: 889.,
                     width: 505.,
-                    height: 26.
+                    height: 28.
                 })
             );
         }
@@ -208,7 +211,7 @@ mod tests {
         let right = Rect { x: 220., ..left };
         let badge = Rect {
             x: 150.,
-            y: 86.,
+            y: 90.,
             width: 24.,
             height: 12.,
         };
@@ -255,7 +258,7 @@ mod tests {
                 x: 476.,
                 y: 905.,
                 width: 139.,
-                height: 26.
+                height: 28.
             }
         );
         controls.push(button(510., 90.));

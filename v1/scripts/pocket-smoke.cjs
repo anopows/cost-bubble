@@ -498,12 +498,36 @@ const assert = require('node:assert');
     row.cacheIdle = false;
     row.contextWindow = 998000;
     row.latest = { input: 62000, cached: 61256, model: 'test', rewriteExtra: null };
+    // The editor toolbar center is 13 pt below the window's top edge.
+    for (const [provider, width] of [['codex', 310], ['claude', 233], ['antigravity', 310]]) {
+      state.provider = provider;
+      for (const zoom of [1, 0.8, 1.4]) {
+        state.zoom = zoom;
+        await emit(width, 28);
+        const layout = await p.locator('.strip-tokens').evaluate(el => {
+          const box = el.getBoundingClientRect();
+          const bar = getComputedStyle(el, '::after');
+          return {
+            size: parseFloat(getComputedStyle(el).fontSize),
+            center: box.y + box.height / 2,
+            bottom: box.bottom - parseFloat(bar.bottom),
+            gap: -parseFloat(bar.bottom) - parseFloat(bar.height),
+          };
+        });
+        if (zoom === 1) assert.equal(layout.size, 13.5);
+        assert(Math.abs(layout.center - 14) < 0.1);
+        assert.equal(layout.gap, 3);
+        assert(layout.bottom <= 27, JSON.stringify(layout));
+      }
+    }
+    state.zoom = 1;
+    state.provider = 'codex';
     for (const w of [310, 210, 139, 60]) {
       for (const used of [62000, 918000, 998000]) {
         row.contextTokens = used;
         row.cacheWarnPercent = used === 998000 ? 25 : null;
         row.latest.cached = used === 998000 ? 15500 : 61256;
-        await emit(w, 26);
+        await emit(w, 28);
         await check(['inline', w, used]);
         const chip = p.locator('.usage-chip');
         if (w === 60 && used === 998000) {
@@ -544,7 +568,7 @@ const assert = require('node:assert');
         row.contextTokens = warn ? 188000 : 128000;
         row.latest.cached = warn ? 38000 : 199000;
         row.cacheWarnPercent = warn ? 19 : null;
-        await emit(width, 26);
+        await emit(width, 28);
         await check([provider, width, warn]);
         assert.equal(await chip.locator('.used').innerText(), warn ? '188k' : '128k');
         assert.equal(await chip.locator('.strip-cache span').innerText(), warn ? '19%' : '99.5%');
@@ -571,7 +595,7 @@ const assert = require('node:assert');
     row.latest.cached = 11780;
     row.cacheWarnPercent = 19;
     for (const w of [139, 310]) {
-      await emit(w, 26);
+      await emit(w, 28);
       const chip = p.locator('.usage-chip');
       assert.equal(await chip.locator('.caution svg').count(), 2);
       assert.equal(await chip.locator('.strip-cache span').innerText(), '19%');
@@ -581,16 +605,16 @@ const assert = require('node:assert');
     }
     row.partial = true;
     row.amount = '$123.45';
-    await emit(139, 26);
+    await emit(139, 28);
     assert(await p.locator('.strip-cache span').isVisible());
     assert(await p.locator('.short-percent').isVisible());
-    await emit(60, 26);
+    await emit(60, 28);
     assert.equal(await p.locator('.strip-fallback').innerText(), '2');
     row.contextWindow = null;
     row.cacheWarnPercent = null;
     row.cacheIdle = true;
     row.latest.cached = 61690;
-    await emit(310, 26);
+    await emit(310, 28);
     assert.equal(await p.locator('.strip-tokens').evaluate(e => getComputedStyle(e, '::after').content), 'none');
     assert.equal(await p.locator('.strip-cache span').innerText(), '99.5%');
     assert.equal(await p.locator('.strip-cache small').innerText(), 'Idle');
@@ -598,7 +622,7 @@ const assert = require('node:assert');
     row.partial = true;
     row.amount = '$1001.24';
     state.appearance.theme = 'light';
-    await emit(139, 26);
+    await emit(139, 28);
     assert(await p.locator('.usage-chip .strip-cache svg').isVisible());
     await check('inline cache idle');
     await p.evaluate(() => { window.commands.length = 0; });
