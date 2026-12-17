@@ -113,6 +113,7 @@ export interface SubagentRow {
 }
 
 export interface CostBreakdown {
+  models: Record<string, Pick<CostSplit, 'uncached' | 'cached' | 'output'>>;
   title: string;
   total: string;
   model: string | null;

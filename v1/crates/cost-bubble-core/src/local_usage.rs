@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -92,7 +92,17 @@ pub struct CallRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct ModelCost {
+    pub uncached: f64,
+    pub cached: f64,
+    pub output: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Usage {
+    // Per-model and per-agent views are two ways to group the same calls.
+    #[serde(skip)]
+    pub models: BTreeMap<String, ModelCost>,
     // Keep the helper rows from the same snapshot as the aggregate.
     #[serde(skip)]
     pub agents: Vec<SessionHelper>,
@@ -1276,6 +1286,7 @@ fn summarize_calls(
     let mut output_cost = 0.0;
     let mut subagent_cost = 0.0;
     let mut cache_miss_overhead = 0.0;
+    let mut models = BTreeMap::<String, ModelCost>::new();
     let mut priced_calls: i64 = 0;
     let mut total_calls: i64 = 0;
     let mut in_sum: i64 = 0;
@@ -1322,6 +1333,12 @@ fn summarize_calls(
                 catalog,
             ) {
                 total_cost += split.0;
+                if split.0 > 0.0 {
+                    let model = models.entry(call.model.clone()).or_default();
+                    model.uncached += split.1;
+                    model.cached += split.2;
+                    model.output += split.3;
+                }
                 if let (Some(buckets), Some(ts)) = (hours.as_deref_mut(), call.ts) {
                     if let Some(time) = Local.timestamp_opt(ts as i64, 0).single() {
                         buckets[time.hour() as usize] += split.0;
@@ -1358,6 +1375,7 @@ fn summarize_calls(
     }
     let partial = priced_calls > 0 && priced_calls < total_calls;
     Some(Usage {
+        models,
         agents: Vec::new(),
         latest: latest.map(|call| {
             let mut prompt = LatestPrompt::from_call(call, catalog, provider);

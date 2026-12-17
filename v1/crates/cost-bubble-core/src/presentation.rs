@@ -90,6 +90,8 @@ pub struct SubagentRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct CostBreakdown {
+    #[serde(default)]
+    pub models: std::collections::BTreeMap<String, crate::local_usage::ModelCost>,
     #[serde(rename = "lifetimeAgents")]
     pub lifetime_agents: Vec<SubagentRow>,
     #[serde(rename = "lifetimeExtra")]
@@ -331,7 +333,17 @@ impl Usage {
             .filter_map(|u| u.ended)
             .fold(None::<f64>, |acc, v| Some(acc.map_or(v, |p| p.max(v))));
 
+        let mut models = self.models.clone();
+        for child in children {
+            for (name, costs) in &child.models {
+                let model = models.entry(name.clone()).or_default();
+                model.uncached += costs.uncached;
+                model.cached += costs.cached;
+                model.output += costs.output;
+            }
+        }
         Usage {
+            models,
             agents: Vec::new(),
             latest: self.latest.clone(),
             cost: estimated,
@@ -782,6 +794,7 @@ impl CostBreakdown {
             .push(BreakdownMetric::new("Lifetime", lifetime));
 
         if let Some(st) = stats {
+            content.models = st.models.clone();
             content.cache_hit_percent = st.cache_hit_percent();
             content.cache_warning = !st.latest.as_ref().is_some_and(|l| l.first) && st.cache_warning_percent(context_tokens).is_some();
             content.cache_miss_overhead = st.cache_miss_overhead;

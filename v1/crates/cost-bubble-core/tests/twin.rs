@@ -85,7 +85,8 @@ fn claude_day_and_latest_ignore_older_turns_and_helper_recency() {
     assert_eq!((prompt.input, prompt.cached), (100000, 93000));
     assert!((prompt.rewrite_extra.unwrap() - 93000.0 * (0.000008 - 0.0000002)).abs() < 1e-8);
     assert!(!prompt.idle(now));
-    assert!(prompt.idle(now + 1800.0));
+    assert!(!prompt.idle(prompt.ts.unwrap() + 1799.0));
+    assert!(prompt.idle(prompt.ts.unwrap() + 1800.0));
     assert_eq!(prompt.low_hit(), None);
 
     let tomorrow = now + 86_400.0;
@@ -236,6 +237,8 @@ fn duplicated_project_and_cross_midnight_helper_reconcile() {
             assert_eq!(usage.agents[0].calls, Some(calls));
             assert!((usage.agents[0].cost.unwrap() - agent).abs() < 1e-9);
             assert!((usage.cost.unwrap() - total).abs() < 1e-9);
+            let model = &usage.models["claude-opus-4-6"];
+            assert!((model.uncached + model.cached + model.output - total).abs() < 1e-9);
         }
         assert_eq!(local_usage::daily_summary(&paths, now, &prices, None).total.cost, Some(0.25));
         assert_eq!(cost_bubble_core::session_cost::claude_detail(&paths, "chat").unwrap().context, Some(10000));
@@ -266,4 +269,22 @@ fn first_large_input_is_a_baseline_and_second_can_warn() {
         let spend = local_usage::claude_spend("chat", &paths, None, &prices, None);
         assert!(spend.drivers.unwrap()[0].label.starts_with("Fresh input"));
     }
+}
+
+#[test]
+fn model_costs_merge_matching_and_distinct_helper_models_once() {
+    use local_usage::{ModelCost, Usage};
+    let call = |model: &str, input, read, output| {
+        let mut usage = Usage { cost: Some(input + read + output), ..Default::default() };
+        usage.models.insert(model.to_string(), ModelCost { uncached: input, cached: read, output });
+        usage
+    };
+    let total = call("main", 1., 2., 3.).including(&[
+        call("main", 3., 2., 1.),
+        call("helper", 0., 1., 1.),
+    ]);
+    assert_eq!(total.models["main"], ModelCost { uncached: 4., cached: 4., output: 4. });
+    assert_eq!(total.models["helper"].output, 1.);
+    assert_eq!(total.cost, Some(14.));
+    assert_eq!(total.subagent_cost, Some(8.));
 }

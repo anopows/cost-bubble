@@ -109,6 +109,20 @@ function fitChip(chip: HTMLElement) {
   chip.style.justifyContent = '';
 }
 
+function signal(row: DisplayRow, s: PillState) {
+  const draft = row.id === '__idle__';
+  const loading = s.headerTotal === '…';
+  const amount = cost(s.headerTotal, s.partial);
+  const label = loading ? 'Reading usage' : draft ? labels[s.provider] + ' · ' + amount + ' today · View chats' : 'Waiting for usage';
+  const chart = '<span class="signal-chart" aria-hidden="true"><i></i><i></i><i></i></span>';
+  const body = loading ? '<span class="signal-ring"></span>' :
+    !draft ? '<span class="signal-line"></span>' :
+    chart + '<span>Today</span>' + (s.headerTotal === '$0.00' || s.headerTotal === '—' ? '' : '<b>' + amount + '</b>');
+  return `<button class="twin signal" data-row-id="${esc(row.id)}" data-part="${draft ? 'today' : 'title'}"
+    aria-label="${label}" aria-expanded="${s.expanded}">${body}</button>`;
+}
+
+
 function twin(row: DisplayRow, s: PillState) {
   const ratio =
     row.contextWindow && row.contextTokens !== null
@@ -123,6 +137,8 @@ function twin(row: DisplayRow, s: PillState) {
   const attrs = `data-row-id="${esc(row.id)}"`;
   const spend = active ? 'price' : 'today';
   const today = cost(s.headerTotal, s.partial);
+  if (s.inline && (!active || (!row.latest && row.contextTokens == null &&
+      (row.amount === '…' || (row.amount === '$0.00' && !row.calls))))) return signal(row, s);
   if (s.composer && !active) {
     return `<button class="twin" data-row-id="__idle__" data-part="today" aria-label="${labels[s.provider]} · ${today} today · View chats">
       <span class="strip-price"><b>${today}</b><small>today</small></span>
@@ -170,9 +186,13 @@ function twin(row: DisplayRow, s: PillState) {
 }
 const panelNames: Record<string, string> = {
   mix: 'Chat cost', threads: 'Today', tokens: 'Context', cache: 'Cache',
-  drivers: 'Top requests', history: 'Thread details', agents: 'Agents', lifetimeAgents: 'Agents',
+  models: 'Cost by model', drivers: 'Top requests', history: 'Thread details', agents: 'Agents', lifetimeAgents: 'Agents',
 };
 function panelTitle(s: PillState, row: DisplayRow) {
+  if (page === 'main' && s.inline && row.id !== '__idle__') {
+    return `<button class="day-link" data-row-id="${esc(s.rows[0].id)}" data-part="today">
+      <span>${labels[s.provider]} today</span><b>${cost(s.headerTotal, s.partial)} ›</b></button>`;
+  }
   if (page === 'main') return '<b>Cost Bubble</b>';
   const paths: Record<string, string> = {
     tokens: 'M12 3v9h9a9 9 0 1 1-9-9Zm4 1a9 9 0 0 1 4 4h-4Z',
@@ -245,6 +265,63 @@ function threads(s: PillState) {
     '</div>' + (s.composer ? '' : '<p>Select a cache hit rate or cost for details.</p>')
   );
 }
+function modelCosts(b: CostBreakdown) {
+  return Object.entries(b.models ?? {}).map(([name, split]) => ({
+    name, ...split, amount: split.uncached + split.cached + split.output,
+  })).filter(m => m.amount > 0).sort((a, b) => b.amount - a.amount);
+}
+
+function modelOverview(b: CostBreakdown, partial: boolean) {
+  const models = modelCosts(b);
+  if (!models.length) return '';
+  const colors = ['var(--sky)', 'var(--lavender)', 'var(--emerald)', 'var(--soft-amber)'];
+  const visible = models.length <= 4 ? models : [...models.slice(0, 3), {
+    name: 'Other', amount: models.slice(3).reduce((v, m) => v + m.amount, 0),
+  }];
+  const bars = visible.map(({ amount }, i) =>
+    `<i style="flex:${amount};background:${colors[i]}"></i>`).join('');
+  const legend = visible.map(({ name, amount }, i) =>
+    `<span><i style="background:${colors[i]}"></i><span>${esc(name)}</span><b>${money(amount)}</b></span>`).join('');
+  return button('models', `<span class="section-name">${partial ? 'Priced models' : 'Cost by model'}<span>›</span></span>
+    <span class="spendbar" aria-hidden="true">${bars}</span>
+    <span class="model-legend">${legend}</span>`, 'model-summary');
+}
+
+// Match the cache comparison to the same local day, chat and included helpers.
+// The provider's day total and the chat's lifetime are separate navigation targets.
+function inlineOverview(s: PillState, row: DisplayRow, b: CostBreakdown, sum: number, miss: number | null) {
+  const first = row.latest?.first;
+  const overhead = b.cacheMissOverhead;
+  const share = !first && !row.partial && sum > 0 && overhead != null && overhead >= 0 && overhead <= sum
+    ? 100 * overhead / sum : null;
+  const pct = share === null ? '' : share > 0 && share < 1 ? '&lt;1%' : Math.round(share) + '%';
+  const warning = row.cacheWarnPercent != null;
+  const hint = warning ? `Low reuse · ${hit(row)}` : pct ? pct + ' of chat today' : 'Cache details ›';
+  const cache = first ? '<small>Cache</small><b>First recorded request</b>' :
+    `<small>Cache miss cost</small><strong>${row.partial && overhead != null ? '≥ ' : ''}${money(overhead)}</strong><small>${hint}</small>`;
+  const chat = `<small>This chat today</small><strong>${cost(row.amount, row.partial)}</strong><small>${esc(b.lifetime || '—')} all time</small>`;
+  const meter = share === null ? '' : button('cache',
+    `<span class="miss-track"><i style="width:${share}%"></i></span><span class="sr-share">${pct} of this chat today</span>`, 'miss-share');
+  const estimate = miss == null ? '' : button('cache',
+    `<span>Cache idle · Full miss estimate</span><b>+${money(miss)} ›</b>`, 'kv forecast');
+  const max = Math.max(0, ...b.drivers.map(d => d.cost));
+  const drivers = max > 0 ? button('drivers',
+    '<span class="section-name">Top drivers<span>›</span></span>' +
+    b.drivers.slice(0, 3).map(d => `<span class="ranked"><span>${esc(d.label)}</span>
+      <span class="rank-bar"><i style="width:${100 * d.cost / max}%"></i></span><b>${money(d.cost)}</b></span>`).join(''), 'driver-summary') : '';
+  const nearLimit = row.contextWindow && row.contextTokens != null && row.contextTokens >= row.contextWindow * 0.9;
+  const agents = b.subagents.length || b.lifetimeAgents?.length || b.reviewSummary;
+  const tools = button('tokens', 'Context ›', 'context-link') +
+    (agents ? button('agents', 'Agents ›', '') : '') + button('history', 'Details ›', '');
+  return `<div class="split-overview">
+    <div class="split-totals">${button('cache', cache, 'cache-info' + (warning ? ' low' : ''))}${button('mix', chat, 'chat-total')}</div>
+    ${meter}${estimate}
+    ${nearLimit ? '<p class="limit-note">Context is nearly full.' + (s.provider === 'codex' ? ' Codex may compact earlier messages.' : '') + '</p>' : ''}
+    ${drivers}${modelOverview(b, row.partial)}
+    <div class="split-links">${tools}</div></div>`;
+}
+
+
 function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
   if (page === 'threads') return threads(s);
   const total = cost(s.headerTotal, s.partial);
@@ -266,7 +343,8 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
     'kv foot',
   );
   const overhead = pair(latest?.first ? 'Extra vs. all cache reads' : 'Cache-miss cost', money(b.cacheMissOverhead));
-  const miss = latest?.rewriteExtra ?? null;
+  const miss = row.cacheIdle && latest?.rewriteExtra != null && latest.rewriteExtra >= 0.01
+    ? latest.rewriteExtra : null;
   const drivers = b.drivers;
   const split = b.costSplit;
   const segments = split
@@ -310,6 +388,14 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
           '<p>Extra cost to reprocess cached input. Excludes new text and output. Idle time doesn’t confirm expiry.</p>'
         : '')
     );
+  if (page === 'models') {
+    return modelCosts(b).map(m => `<div class="model-breakdown">
+      ${pair(esc(m.name), money(m.amount))}
+      ${pair('New input and writes', money(m.uncached))}
+      ${pair('Cache reads', money(m.cached))}
+      ${pair('Output', money(m.output))}</div>`).join('') +
+      '<p>Today · Priced calls including agents.</p>';
+  }
   if (page === 'history')
     return (
       back() +
@@ -386,6 +472,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
       details +
       '<p>Uncached covers new input and cache writes. Cached covers reads. Agents are counted separately.</p>'
     );
+  if (s.inline && page === 'main') return inlineOverview(s, row, b, sum, miss);
   const mix = split && sum > 0
     ? bar + `<div class="mixlabels">${segments
    .filter(([label, v]) => label !== 'Agents' || v > 0 || row.agentCount > 0)
@@ -523,7 +610,12 @@ function render() {
     }
   }
   if (s.inline) {
-    fitChip(line.querySelector<HTMLElement>('.twin')!);
+    const chip = line.querySelector<HTMLElement>('.twin')!;
+    if (chip.classList.contains('signal')) {
+      chip.classList.remove('tight', 'icon-only');
+      if (chip.scrollWidth > chip.clientWidth) chip.classList.add('tight');
+      if (chip.scrollWidth > chip.clientWidth) chip.classList.add('icon-only');
+    } else fitChip(chip);
   } else if (s.composer && !draft) {
     // Wide totals or a narrow window can need a tighter fit. Keep the
     // breakdown at its preferred zoom and shrink only the compact strip.

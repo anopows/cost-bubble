@@ -1807,7 +1807,7 @@ impl HudController {
             .unwrap_or((self.pill_frame.width, false));
         let minimized = minimized && slot.is_none();
         let compact_width = if let Some(gap) = slot {
-            let target = if draft { draft_width(total, z.min(1.0)) } else { 310.0 };
+            let target = if draft { draft_width(total, z.min(1.0)) + 22.0 } else { 310.0 };
             let width = gap.width.min(target).min(self.pill_frame.width);
             self.pill_frame.x = (gap.x + (gap.width - width) * 0.5).round();
             self.pill_frame.y = gap.y;
@@ -1893,7 +1893,7 @@ impl HudController {
             // Wait for the measured height before restoring the panel backdrop.
             #[cfg(target_os = "macos")]
             {
-                let transparent = slot.is_some() && !draft && !expanded;
+                let transparent = slot.is_some() && !expanded;
                 if self.panel_transparent != transparent {
                     if let Some(w) = app.get_webview_window("pill") {
                         crate::platform::macos::set_inline_chrome(&w, transparent);

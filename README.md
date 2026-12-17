@@ -46,7 +46,9 @@ The moon appears after **30 minutes** of inactivity if losing the cached input c
 
 Click the inline chip or hover over the floating bubble to see where the money went without leaving your chat.
 
-### Spend split and overview
+In the development build, the macOS toolbar shows today’s provider total in a new chat. When the first request is waiting for usage data, a short line replaces the empty figures. Open the readout to compare cache miss cost with this chat’s spend today. The smaller all-time figure spans the entire chat. The full miss estimate appears only while the cache is idle. Select **Cost by model** to inspect each model’s input, cache reads and output, including agent calls.
+
+### Spend split and overview (3.3.0)
 
 <p><img src="docs/readme/breakdown-overview.webp" width="490" alt="Cost Bubble breakdown showing $6.40 of $28.90 today split into Uncached $2.24, Cached $1.96, Output $1.85, and Agents $0.35, with 95% today and 96% latest cache hits, $2.13 cache-miss cost, and Top driver Long output 12k Fast ($1.04)."></p>
 
