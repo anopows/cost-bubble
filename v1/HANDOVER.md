@@ -1,4 +1,12 @@
-# Cost Bubble 4.0.0
+# Cost Bubble 4.0.1
+
+## npm release automation, 18 December 2026
+
+Continue on `main`. [GitHub v4.0.1](https://github.com/anopows/cost-bubble/releases/tag/v4.0.1) at `625c8ff` and [npm 4.0.1](https://www.npmjs.com/package/cost-bubble/v/4.0.1) predate this workflow. The [native build](https://github.com/anopows/cost-bubble/actions/runs/50185855843) and [tagged installer checks](https://github.com/anopows/cost-bubble/actions/runs/50187117888) passed.
+
+- `e2a3d46` adds npm trusted publishing to [release-install.yml](../.github/workflows/release-install.yml). The [manual rehearsal](https://github.com/anopows/cost-bubble/actions/runs/50262341842) packed once with Node 26.13.1 and npm 11.20.0. All five hosted installer jobs passed and publication was skipped. The uncompressed tar matched npm 4.0.1 exactly. Compression differed, so always use the original workflow artifact for digest checks.
+- Local actionlint, release gates, tamper rejection, read-only rerun and simulated publish checks passed. No new version was released. Keep the pack and install jobs free of OIDC permission.
+- **Before the next stable release**, confirm the one-time npm trusted publisher in the [release guide](../docs/signed-releases.md). Only a real authorized stable release can verify the OIDC exchange, publication, registry digest, latest tag and provenance together. Also test the menu upgrade from 4.0.1 and reopen the menu after restart.
 
 ## Published 4.0.0 on GitHub and npm, 18 December 2026
 
