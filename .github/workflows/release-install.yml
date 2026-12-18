@@ -1,32 +1,76 @@
-name: Verify release installers
+name: Verify release installers and publish to npm
 on:
   release:
     types: [published]
+  workflow_dispatch: # Rehearse the five checks on main without publishing.
+
 permissions:
   contents: read
 
 jobs:
+  pack:
+    if: >-
+      github.repository == 'anopows/cost-bubble' &&
+      ((github.event_name == 'release' && !github.event.release.draft) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact: ${{ steps.pack.outputs.artifact }}
+      filename: ${{ steps.pack.outputs.filename }}
+      integrity: ${{ steps.pack.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - run: node --test Tests/npm-release.cjs
+      - name: Pack once and record the archive digest
+        id: pack
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          node scripts/npm-release.cjs record
+          echo "artifact=installer-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.artifact }}
+          path: ${{ runner.temp }}/${{ steps.pack.outputs.filename }}
+          if-no-files-found: error
+          compression-level: 0
+
   install:
+    needs: pack
+    env:
+      ARCHIVE_NAME: ${{ needs.pack.outputs.filename }}
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-      - name: Pack the tagged npm installer
-        shell: bash
-        run: |
-          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
-          npm pack --pack-destination "$RUNNER_TEMP"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.pack.outputs.artifact }}
+          path: ${{ runner.temp }}
+      - name: Verify the archive before installation
+        env:
+          EXPECTED_INTEGRITY: ${{ needs.pack.outputs.integrity }}
+        run: node scripts/npm-release.cjs verify
       - name: Verify signed Mac installation
         if: runner.os == 'macOS'
         run: |
-          archives=("$RUNNER_TEMP"/cost-bubble-*.tgz)
           if ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+            tar -xzf "$RUNNER_TEMP/$ARCHIVE_NAME" -C "$RUNNER_TEMP"
+            cd "$RUNNER_TEMP/package"
             version=$(node -p 'require("./package.json").version')
             curl -fsSL --retry 3 "https://github.com/anopows/cost-bubble/releases/download/v$version/Cost-Bubble-macOS.zip" -o "$RUNNER_TEMP/release.zip"
             scripts/unpack-release.sh "$RUNNER_TEMP/release.zip" "$RUNNER_TEMP/unpacked" \
@@ -34,7 +78,7 @@ jobs:
               "$(node -p 'require("./scripts/signed-release.json").sha256')"
             exit 0
           fi
-          npm exec --yes --package="${archives[0]}" -- cost-bubble install
+          npm exec --yes --package="$RUNNER_TEMP/$ARCHIVE_NAME" -- cost-bubble install
           "$HOME/Applications/Cost Bubble.app/Contents/MacOS/cost-bubble" --check-bundle
           launchctl print "gui/$(id -u)/io.github.anopows.cost-bubble"
           launchctl bootout "gui/$(id -u)/io.github.anopows.cost-bubble"
@@ -42,18 +86,46 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          archives=("$RUNNER_TEMP"/cost-bubble-*.tgz)
-          npm exec --yes --package="${archives[0]}" -- cost-bubble install
-          npm exec --yes --package="${archives[0]}" -- cost-bubble install --appimage
+          npm exec --yes --package="$RUNNER_TEMP/$ARCHIVE_NAME" -- cost-bubble install
+          npm exec --yes --package="$RUNNER_TEMP/$ARCHIVE_NAME" -- cost-bubble install --appimage
           "$HOME/.local/bin/cost-bubble" --appimage-extract >/dev/null
           squashfs-root/AppRun --check-bundle
       - name: Verify Windows install
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $archive = Get-Item "$env:RUNNER_TEMP/cost-bubble-*.tgz"
+          $archive = Get-Item "$env:RUNNER_TEMP/$env:ARCHIVE_NAME"
           npm exec --yes --package="$($archive.FullName)" -- cost-bubble install
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $exe = Join-Path $env:LOCALAPPDATA 'Cost Bubble\cost-bubble.exe'
           $check = Start-Process $exe -ArgumentList '--check-bundle' -PassThru -Wait
           exit $check.ExitCode
+
+  publish:
+    needs: [pack, install]
+    if: >-
+      success() && github.repository == 'anopows/cost-bubble' &&
+      github.event_name == 'release' && github.event.action == 'published' &&
+      !github.event.release.draft && !github.event.release.prerelease &&
+      github.ref == format('refs/tags/{0}', github.event.release.tag_name)
+    runs-on: ubuntu-24.04
+    concurrency: cost-bubble-npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.pack.outputs.artifact }}
+          path: ${{ runner.temp }}
+      - name: Publish the tested archive with npm trusted publishing
+        env:
+          EXPECTED_INTEGRITY: ${{ needs.pack.outputs.integrity }}
+        run: node scripts/npm-release.cjs publish
