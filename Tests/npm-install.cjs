@@ -41,6 +41,18 @@ test('npm targets all three platforms and preserves the Mac signature arguments'
   assert.throws(() => route('freebsd'), /Unsupported/);
 });
 
+test('only explicit Mac opt-in passes the global package path to the login agent', () => {
+  const root = '/a directory/lib/node_modules/cost-bubble';
+  const route = (os, ...args) => command(os, ['install', ...args], () => manifest, () => root);
+  assert.deepEqual(route('darwin', '--follow-npm')[1].slice(1),
+    ['--signed', version, manifest.teamID, digest, root]);
+  for (const os of ['win32', 'linux']) assert.throws(() => route(os, '--follow-npm'), /Usage/);
+  assert.throws(() => route('darwin', '--follow-npm', root), /Usage/);
+  assert.throws(() => route('darwin', '--appimage'), /Usage/);
+  assert.throws(() => command('darwin', ['install', '--follow-npm'], () => manifest,
+    () => { throw new Error('Not global'); }), /Not global/);
+});
+
 test('all seven checksums must be unique and match the Mac manifest and Debian version', t => {
   const dir = fixture(t);
   const check = require(path.join(dir, 'scripts/signed-release.cjs'));

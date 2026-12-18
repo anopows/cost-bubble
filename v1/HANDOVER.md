@@ -1,4 +1,8 @@
-# Cost Bubble 4.0.1
+# Cost Bubble 4.1.0
+
+## Global npm updates on macOS
+
+Release candidate on `main`. See [setup and opt-out](../docs/release-4.1.0.md) and [release guide](../docs/signed-releases.md). The login agent records the selected global package directory only with `install --follow-npm`. The Mac updater reads the version and signed manifest there, validates the public archive and rechecks the package before exchange. Exercise `npm update -g` in a separate prefix with install scripts disabled. Verify the existing menu path and the login agent path.
 
 ## npm release automation, 18 December 2026
 

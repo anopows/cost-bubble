@@ -1,4 +1,4 @@
-//! Check the public release feed off the HUD thread. Installation requires an explicit click.
+//! Check the public release feed off the HUD thread. Mac users can also opt into following global npm updates.
 use std::{io::Read, sync::Mutex, thread, time::Duration};
 
 use semver::Version;
@@ -103,9 +103,16 @@ fn check(app: &AppHandle) -> Duration {
 
 pub fn start(app: &AppHandle) {
     let app = app.clone();
-    thread::spawn(move || loop {
-        let started = std::time::Instant::now();
-        thread::sleep(check(&app).saturating_sub(started.elapsed()));
+    thread::spawn(move || {
+        #[cfg(target_os = "macos")]
+        if let Some(root) = std::env::var_os("COST_BUBBLE_NPM_PACKAGE") {
+            follow_npm(&app, std::path::Path::new(&root));
+            return;
+        }
+        loop {
+            let started = std::time::Instant::now();
+            thread::sleep(check(&app).saturating_sub(started.elapsed()));
+        }
     });
 }
 
@@ -114,8 +121,48 @@ pub fn update_action(app: AppHandle) {
     release_action(app);
 }
 
-// Keep the in-panel “View” action a release notes link. Only the Mac
-// menu's explicit Update & Restart action is allowed to install.
+// Only the opted-in login agent gets a package path. Keep the normal hourly
+// GitHub check for menu updates and back off after a failed installation.
+#[cfg(target_os = "macos")]
+fn follow_npm(app: &AppHandle, root: &std::path::Path) {
+    use std::time::Instant;
+    let mut next_check = Instant::now();
+    let mut retry = Instant::now();
+    loop {
+        if Instant::now() >= next_check {
+            next_check = Instant::now() + check(app);
+        }
+        if Instant::now() >= retry {
+            if let Some(target) = mac_update::npm_target(root, CURRENT) {
+                let state = app.state::<Mutex<Status>>();
+                let mut s = state.lock().unwrap();
+                if !s.checking && !s.installing {
+                    s.installing = true;
+                    s.error = None;
+                    drop(s);
+                    notify(app);
+                    let error = mac_update::install_npm(root, &target);
+                    install_failed(app, error);
+                    retry = Instant::now() + HOUR;
+                }
+            }
+        }
+        thread::sleep(Duration::from_secs(60));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn install_failed(app: &AppHandle, error: &str) {
+    {
+        let state = app.state::<Mutex<Status>>();
+        let mut s = state.lock().unwrap();
+        s.installing = false;
+        s.error = Some(error.into());
+    }
+    notify(app);
+}
+
+// Keep the in-panel “View” action a release notes link.
 #[cfg(target_os = "macos")]
 #[tauri::command]
 pub fn install_update(app: AppHandle, version: String) {
@@ -124,18 +171,13 @@ pub fn install_update(app: AppHandle, version: String) {
         let mut s = state.lock().unwrap();
         s.begin_install(&version)
     };
-    if !should_install { return; }
+    if !should_install {
+        return;
+    }
     notify(&app);
     thread::spawn(move || {
         // The new binary handles the fresh-process restart before AppKit starts.
-        let error = mac_update::install(&version);
-        {
-            let state = app.state::<Mutex<Status>>();
-            let mut s = state.lock().unwrap();
-            s.installing = false;
-            s.error = Some(error.into());
-        }
-        notify(&app);
+        install_failed(&app, mac_update::install(&version));
     });
 }
 

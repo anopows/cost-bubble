@@ -77,6 +77,10 @@ for key in CODEX_HOME CLAUDE_CONFIG_DIR; do
         /usr/bin/plutil -insert "EnvironmentVariables.$key" -string "${!key}" "$stage/agent.plist"
     fi
 done
+if [[ "${1:-}" == --signed && -n "${5:-}" ]]; then
+    /usr/bin/plutil -insert EnvironmentVariables.COST_BUBBLE_NPM_PACKAGE -string "$5" "$stage/agent.plist"
+    echo "Cost Bubble will follow global npm updates from $5."
+fi
 plutil -lint "$stage/agent.plist"
 if launchctl print "$job" >/dev/null 2>&1; then
     launchctl bootout "$job"

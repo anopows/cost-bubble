@@ -48,10 +48,13 @@ fn digest(text: &str) -> Option<&str> {
     matches.next().is_none().then_some(first)
 }
 
-fn verify(stage: &Path, version: &str) -> Result<(), &'static str> {
+fn verify(stage: &Path, version: &str, pinned: Option<&str>) -> Result<(), &'static str> {
     let sums =
         std::fs::read_to_string(stage.join("SHA256SUMS.txt")).map_err(|_| "Missing checksums")?;
     let hash = digest(&sums).ok_or("Invalid checksum list")?;
+    if pinned.is_some_and(|pin| pin != hash) {
+        return Err("npm checksum mismatch");
+    }
     let archive = stage.join(ARCHIVE);
     let actual = Command::new("/usr/bin/shasum")
         .args(["-a", "256"])
@@ -195,11 +198,58 @@ pub fn restart_after_update() {
     }
 }
 
-pub(super) fn install(version: &str) -> &'static str {
-    install_from(super::CURRENT, version)
+// Only read data from the package. Never execute its scripts or accept a
+// download URL, signer or installation destination from npm.
+#[derive(serde::Deserialize, PartialEq, Debug)]
+pub(super) struct NpmTarget {
+    version: String,
+    sha256: String,
+    #[serde(rename = "teamID")]
+    team: String,
 }
 
-fn install_from(current: &str, version: &str) -> &'static str {
+pub(super) fn npm_target(root: &Path, current: &str) -> Option<NpmTarget> {
+    use std::io::Read;
+    #[derive(serde::Deserialize)]
+    struct Package {
+        name: String,
+        version: String,
+    }
+    let read = |name: &str| {
+        let file = root.join(name);
+        let meta = file.symlink_metadata().ok()?;
+        (meta.is_file() && meta.len() <= 65536).then_some(())?;
+        Some(std::fs::File::open(file).ok()?.take(65536))
+    };
+    if !root.is_absolute() || root.is_symlink() {
+        return None;
+    }
+    let pkg: Package = serde_json::from_reader(read("package.json")?).ok()?;
+    let version = Version::parse(&pkg.version).ok()?;
+    if pkg.name != "cost-bubble"
+        || !version.pre.is_empty()
+        || !version.build.is_empty()
+        || version <= Version::parse(current).ok()?
+    {
+        return None;
+    }
+    let target: NpmTarget = serde_json::from_reader(read("scripts/signed-release.json")?).ok()?;
+    (target.version == pkg.version
+        && target.team == TEAM
+        && target.sha256.len() == 64
+        && target.sha256.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then_some(target)
+}
+
+pub(super) fn install_npm(root: &Path, target: &NpmTarget) -> &'static str {
+    install_from(super::CURRENT, &target.version, Some((root, target)))
+}
+
+pub(super) fn install(version: &str) -> &'static str {
+    install_from(super::CURRENT, version, None)
+}
+
+fn install_from(current: &str, version: &str, npm: Option<(&Path, &NpmTarget)>) -> &'static str {
     if !Version::parse(version).is_ok_and(|v| {
         v.pre.is_empty() && v.build.is_empty() && v > Version::parse(current).unwrap()
     }) {
@@ -233,7 +283,11 @@ fn install_from(current: &str, version: &str) -> &'static str {
             return "Download failed";
         }
     }
-    if let Err(reason) = verify(stage.path(), version) {
+    if let Err(reason) = verify(
+        stage.path(),
+        version,
+        npm.map(|(_, target)| target.sha256.as_str()),
+    ) {
         return reason;
     }
     // Retain the preceding app for recovery, never the downloaded archive.
@@ -254,6 +308,11 @@ fn install_from(current: &str, version: &str) -> &'static str {
     {
         return "App changed · Restart";
     }
+    if let Some((root, target)) = npm {
+        if npm_target(root, current).as_ref() != Some(target) {
+            return "npm package changed";
+        }
+    }
     let _ = backup.keep();
     replace(app, &candidate)
 }
@@ -261,6 +320,59 @@ fn install_from(current: &str, version: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn package(root: &Path, version: &str, hash: &str) {
+        std::fs::create_dir_all(root.join("scripts")).unwrap();
+        std::fs::write(
+            root.join("package.json"),
+            serde_json::json!({
+                "name": "cost-bubble", "version": version
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("scripts/signed-release.json"),
+            serde_json::json!({
+                "teamID": TEAM, "version": version, "sha256": hash
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn npm_only_follows_newer_stable_matching_releases() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let hash = "b".repeat(64);
+        let target = || npm_target(root, "4.1.0");
+        assert!(target().is_none());
+        for v in ["4.0.1", "4.1.0", "5.0.0-beta", "5.0.0+build", "../5.0.0"] {
+            package(root, v, &hash);
+            assert!(target().is_none(), "{v}");
+        }
+        package(root, "4.10.0", "bad");
+        assert!(target().is_none());
+        package(root, "4.10.0", &hash);
+        assert_eq!(target().unwrap().version, "4.10.0");
+        std::fs::write(root.join("SHA256SUMS.txt"), format!("{hash}  {ARCHIVE}")).unwrap();
+        assert_eq!(
+            verify(root, "4.10.0", Some(&"a".repeat(64))),
+            Err("npm checksum mismatch")
+        );
+        for (name, version) in [("other", "4.10.0"), ("cost-bubble", "5.0.0")] {
+            std::fs::write(
+                root.join("package.json"),
+                serde_json::json!({
+                    "name": name, "version": version
+                })
+                .to_string(),
+            )
+            .unwrap();
+            assert!(target().is_none());
+        }
+    }
+
     #[test]
     fn distinguishes_live_extraction_from_a_fresh_launch() {
         assert!(!legacy_handoff(&std::env::current_exe().unwrap()));
@@ -321,9 +433,17 @@ mod tests {
         if std::env::var_os("COST_BUBBLE_TEST_PACKAGE").is_some() {
             assert!(exe.starts_with(std::env::temp_dir().canonicalize().unwrap()));
             assert!(exe.ends_with("Fixture.app/Contents/MacOS/cost-bubble"));
-            panic!("{}", install_from("3.3.0", "4.0.0"));
+            let root = exe.ancestors().nth(4).unwrap();
+            let target = npm_target(root, "4.0.0").unwrap();
+            panic!(
+                "{}",
+                install_from("4.0.0", &target.version, Some((root, &target)))
+            );
         }
         let dir = tempfile::tempdir().unwrap();
+        let manifest: NpmTarget =
+            serde_json::from_str(include_str!("../../../../scripts/signed-release.json")).unwrap();
+        package(dir.path(), &manifest.version, &manifest.sha256);
         let bundle = dir.path().join("Fixture.app");
         let bin = bundle.join("Contents/MacOS");
         std::fs::create_dir_all(&bin).unwrap();

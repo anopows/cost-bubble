@@ -98,6 +98,19 @@ irm https://raw.githubusercontent.com/anopows/cost-bubble/main/scripts/install.p
 
 </details>
 
+### Update the Mac app with your global npm packages
+
+To opt in, run these commands once with the npm prefix you normally update.
+
+```sh
+npm install -g cost-bubble@latest
+cost-bubble install --follow-npm
+```
+
+After that, run **`npm update -g`** as usual. The login app checks the local package once a minute and on startup. When the package has a newer stable version, the app downloads that exact release, checks the npm and GitHub checksums and Apple signature, then restarts. The previous app stays in a backup beside it. If the download fails, the app retries after an hour. You can still update from the menu.
+
+This works with npm install scripts disabled. If you switch npm prefixes, repeat setup. To stop following npm, run `cost-bubble install` without the flag or remove the global package with `npm uninstall -g cost-bubble`. Removing the package leaves the app installed. Windows and Linux still use the install command above.
+
 ## How estimates work
 
 Cost Bubble reads your local chat logs and estimates costs using public USD API prices from [LiteLLM](https://github.com/BerriAI/litellm) (with a built-in offline copy). Your chats stay on your machine. Subscription plans and actual bills may differ from API estimates.
@@ -123,4 +136,4 @@ Cost Bubble reads your local chat logs and estimates costs using public USD API 
 
 ---
 
-[Release notes](docs/release-4.0.1.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)
+[Release notes](docs/release-4.1.0.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)
