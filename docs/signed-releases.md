@@ -28,6 +28,8 @@ Use a clean checkout on `main` and a fresh absolute output directory **outside**
 
 Run `gh workflow run release-install.yml --ref main` when main has complete manifests and public assets. This runs all five checks without access to the publish job. Run `node --test Tests/npm-release.cjs` for offline release and rerun tests.
 
+After npm accepts a release, the workflow checks the registry every ten seconds for up to ten minutes. If processing takes longer, wait for the version and digest to appear before retrying.
+
 If a job fails, inspect the original release run and retry failed jobs there. A full rerun creates a fresh artifact. A partial rerun reuses the successful pack job’s artifact. Check npm first after a timeout and allow for registry propagation. A matching version and digest skips publication without changing tags. A digest conflict or attempt to move latest backwards stops the job. Investigate before proceeding. Never overwrite or retag a published version to repair a mismatch.
 
 For an installer-only development check, run `node --test Tests/npm-install.cjs`. Windows runs the PowerShell fixture by default. On another OS set `TEST_PWSH` to a PowerShell executable to include that test. The Linux and PowerShell fixtures simulate downloads and installation.

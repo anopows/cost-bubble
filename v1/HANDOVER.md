@@ -2,7 +2,12 @@
 
 ## Global npm updates on macOS
 
-Release candidate on `main`. See [setup and opt-out](../docs/release-4.1.0.md) and [release guide](../docs/signed-releases.md). The login agent records the selected global package directory only with `install --follow-npm`. The Mac updater reads the version and signed manifest there, validates the public archive and rechecks the package before exchange. Exercise `npm update -g` in a separate prefix with install scripts disabled. Verify the existing menu path and the login agent path.
+Published [GitHub v4.1.0](https://github.com/anopows/cost-bubble/releases/tag/v4.1.0) and [npm 4.1.0](https://www.npmjs.com/package/cost-bubble/v/4.1.0) on 18 December 2026. Continue on `main` in `~/work/cost-bubble`. Tag and release branch point to `34d15d5`, built from `ad81fcf`. See [setup and opt-out](../docs/release-4.1.0.md) and the [release guide](../docs/signed-releases.md).
+
+- All [five platform builds](https://github.com/anopows/cost-bubble/actions/runs/50263965883) passed after a Windows x64 native options menu timeout and retry. Verified the passing installer against artifact `17213236507`. Compared all eight public downloads and all 24 npm package files. The universal Mac build passed notarization, ticket, Gatekeeper and bundle self-check.
+- The [first trusted publication](https://github.com/anopows/cost-bubble/actions/runs/50267559111) passed all five installer checks. npm accepted the package before it was visible. The two-minute poll timed out. Verified latest, provenance for the tag, workflow and run, and the registry bytes against artifact `17213781625` (tarball SHA-256 `b3a2d557d28de95d71c5eb27a3b717c7f540d2a2582c246600fdd6f6138f2430`). The publish-only rerun recognized the same digest and skipped writing. Future releases allow ten minutes for processing. Check the first run with the longer poll.
+- A disposable Mac build reporting 4.0.0 followed a real isolated `npm update -g --ignore-scripts` to 4.0.1, exchanged bundles, preserved the previous app and exited via self-check. The installed 4.0.1 menu upgraded to 4.1.0, restarted with a new PID and reopened. Verified panel expansion and collapse in Codex, Antigravity and floating Claude. A full global update then brought the CLI to 4.1.0. Enabled `cost-bubble install --follow-npm` and verified one agent, the package path, unchanged preferences and the signed binary.
+- **Next stable release** — With the 4.1.0 login agent running, update the global package and watch for the automatic signed replacement, new PID and working menu. This is the first opportunity to verify the complete unattended restart from a published build. Keep old assets available and check the package path again after changing npm prefixes.
 
 ## npm release automation, 18 December 2026
 
@@ -10,7 +15,7 @@ Continue on `main`. [GitHub v4.0.1](https://github.com/anopows/cost-bubble/relea
 
 - `e2a3d46` adds npm trusted publishing to [release-install.yml](../.github/workflows/release-install.yml). The [manual rehearsal](https://github.com/anopows/cost-bubble/actions/runs/50262341842) packed once with Node 26.13.1 and npm 11.20.0. All five hosted installer jobs passed and publication was skipped. The uncompressed tar matched npm 4.0.1 exactly. Compression differed, so always use the original workflow artifact for digest checks.
 - Local actionlint, release gates, tamper rejection, read-only rerun and simulated publish checks passed. No new version was released. Keep the pack and install jobs free of OIDC permission.
-- npm confirmed the GitHub Actions trusted publisher for `anopows/cost-bubble` and `release-install.yml` with direct `npm publish` enabled, no environment and no separate dist-tag permission. The existing two-factor setting is unchanged. Follow the [release guide](../docs/signed-releases.md) for future stable releases. Only a real authorized stable release can verify the OIDC exchange, publication, registry digest, latest tag and provenance together. Also test the menu upgrade from 4.0.1 and reopen the menu after restart.
+- npm confirmed the GitHub Actions trusted publisher for `anopows/cost-bubble` and `release-install.yml` with direct `npm publish` enabled, no environment and no separate dist-tag permission. The existing two-factor setting is unchanged. Follow the [release guide](../docs/signed-releases.md) for future stable releases. The 4.1.0 release above verified this setup.
 
 ## Published 4.0.0 on GitHub and npm, 18 December 2026
 

@@ -86,8 +86,9 @@ async function main(mode, env) {
   execFileSync('npm', ['publish', archive, '--access=public', '--ignore-scripts',
     '--registry=' + registry], {cwd: env.RUNNER_TEMP, stdio: 'inherit'});
 
-  // Allow registry caches to catch up. Never retry the write here.
-  for (let attempt = 0; attempt < 12; attempt++) {
+  // npm may accept a release before processing finishes. Poll for up to
+  // ten minutes of delays. Never retry the write here.
+  for (let attempt = 0; attempt < 60; attempt++) {
     await delay(10000);
     const metadata = await readRegistry();
     if (!shouldPublish(metadata, packed.version, integrity)) {
