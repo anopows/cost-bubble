@@ -1,5 +1,11 @@
 # Cost Bubble 4.1.0
 
+## Unreleased macOS fix for Dot, 18 December 2026
+
+Local `main` in `~/work/cost-bubble`. In `src-tauri/src/platform/macos.rs`, Codex now needs a detected composer before using the saved session or new-chat fallback. The existing 350 ms grace period covers editor remounts. A direct local thread UUID still permits title-bar placement. This keeps the floating “New chat” total off generic windows with no editor. Installed and published 4.1.0 are unchanged.
+
+All 60 offline Rust workspace tests passed, including the new route regression. Two live updater tests were skipped. A live thread exposed `app://-/index.html` with the normal inline chip. The navigation probe did not confirm a switch to Dot. Before release, check a patched build on Dot, New chat and an existing thread in sequence. Expect no overlay on the empty Dot view, the daily total in the draft and the inline chip in the thread.
+
 ## Global npm updates on macOS
 
 Published [GitHub v4.1.0](https://github.com/anopows/cost-bubble/releases/tag/v4.1.0) and [npm 4.1.0](https://www.npmjs.com/package/cost-bubble/v/4.1.0) on 18 December 2026. Continue on `main` in `~/work/cost-bubble`. Tag and release branch point to `34d15d5`, built from `ad81fcf`. See [setup and opt-out](../docs/release-4.1.0.md) and the [release guide](../docs/signed-releases.md).

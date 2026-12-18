@@ -671,6 +671,18 @@ fn parse_url_parts(raw: &str) -> Option<(String, String, Vec<String>)> {
     Some((url.scheme().into(), url.host_str().unwrap_or_default().into(), parts))
 }
 
+// ChatGPT can expose app://-/index.html for both chats and pages like Dot.
+// Only use the saved selection or draft fallback with an actual composer.
+// An explicit local thread can still use the title bar while its editor is absent.
+fn codex_route(path: &[String], has_composer: bool) -> Option<String> {
+    if path.len() >= 3 && path[1] == "local" {
+        if let Ok(id) = Uuid::parse_str(&path[2]) {
+            return Some(id.to_string());
+        }
+    }
+    has_composer.then(|| "current".to_string())
+}
+
 // Antigravity desktop can serve its embedded UI over HTTP or HTTPS.
 // The window still has to belong to the app and use its loopback host.
 fn antigravity_origin(scheme: &str, host: &str) -> bool {
@@ -1152,23 +1164,13 @@ impl DesktopPlatform for MacPlatform {
             } else if path.len() == 2 {
                 route = Some("new".to_string());
             }
-        } else if provider == Provider::Codex {
-            if path.len() >= 3 && path[1] == "local" {
-                if let Ok(u) = Uuid::parse_str(&path[2]) {
-                    route = Some(u.to_string());
-                } else {
-                    route = Some("current".to_string());
-                }
-            } else {
-                route = Some("current".to_string());
-            }
         }
 
         let mut card = None;
         let mut codex_controls = false;
         let mut toolbar_slot = None;
         self.toolbar = Default::default();
-        if route.is_some() {
+        if route.is_some() || (provider == Provider::Codex && scheme == "app") {
             let key = (sidebar_edge, raw_url);
             let refresh = self.layout_key.as_ref() != Some(&key);
             card = if provider == Provider::Codex {
@@ -1217,9 +1219,14 @@ impl DesktopPlatform for MacPlatform {
                     self.layout_key = None;
                 }
             }
+            if provider == Provider::Codex {
+                route = codex_route(&path, card.is_some());
+            }
             let crowded = codex_controls && card.is_some_and(|r| r.y < frame.y + 130.0);
             if refresh || self.layout_key.is_none() || (crowded && self.header_gap.is_none()) {
-                self.header_gap = if provider == Provider::Codex && (card.is_none() || crowded) {
+                self.header_gap = if provider == Provider::Codex && route.is_some()
+                    && (card.is_none() || crowded)
+                {
                     codex_header_gap(&ax, frame, sidebar_edge)
                 } else {
                     None
@@ -1584,6 +1591,22 @@ mod header_tests {
         assert!(!antigravity_origin("file", "127.0.0.1"));
         assert!(parse_url_parts("http://127.0.0.1:4567@example.com/c/session").is_none());
         assert_eq!(parse_url_parts("app://-/local/session").unwrap().2, ["/", "local", "session"]);
+    }
+
+    #[test]
+    fn codex_generic_window_needs_a_composer_before_using_saved_selection() {
+        let route = |url, composer| codex_route(&parse_url_parts(url).unwrap().2, composer);
+        for url in ["app://-/index.html", "app://-/", "app://-/dot", "app://-/plugins"] {
+            assert_eq!(route(url, false), None);
+        }
+        for url in ["app://-/index.html", "app://-/", "app://-/local/client-new-thread%3Aexample"] {
+            assert_eq!(route(url, true).as_deref(), Some("current"));
+        }
+        let id = "10000000-0000-4000-8000-000000000001";
+        let thread = format!("app://-/local/{id}?panel=1");
+        for composer in [false, true] {
+            assert_eq!(route(&thread, composer).as_deref(), Some(id));
+        }
     }
 
     #[test]
