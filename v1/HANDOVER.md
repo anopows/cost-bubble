@@ -6,7 +6,7 @@ Continue on `main`. [GitHub v4.0.1](https://github.com/anopows/cost-bubble/relea
 
 - `e2a3d46` adds npm trusted publishing to [release-install.yml](../.github/workflows/release-install.yml). The [manual rehearsal](https://github.com/anopows/cost-bubble/actions/runs/50262341842) packed once with Node 26.13.1 and npm 11.20.0. All five hosted installer jobs passed and publication was skipped. The uncompressed tar matched npm 4.0.1 exactly. Compression differed, so always use the original workflow artifact for digest checks.
 - Local actionlint, release gates, tamper rejection, read-only rerun and simulated publish checks passed. No new version was released. Keep the pack and install jobs free of OIDC permission.
-- **Before the next stable release**, confirm the one-time npm trusted publisher in the [release guide](../docs/signed-releases.md). Only a real authorized stable release can verify the OIDC exchange, publication, registry digest, latest tag and provenance together. Also test the menu upgrade from 4.0.1 and reopen the menu after restart.
+- npm confirmed the GitHub Actions trusted publisher for `anopows/cost-bubble` and `release-install.yml` with direct `npm publish` enabled, no environment and no separate dist-tag permission. The existing two-factor setting is unchanged. Follow the [release guide](../docs/signed-releases.md) for future stable releases. Only a real authorized stable release can verify the OIDC exchange, publication, registry digest, latest tag and provenance together. Also test the menu upgrade from 4.0.1 and reopen the menu after restart.
 
 ## Published 4.0.0 on GitHub and npm, 18 December 2026
 
