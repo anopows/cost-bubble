@@ -181,7 +181,9 @@ unsafe fn inspect(
             continue;
         };
         let name = e.CurrentName().map(|s| s.to_string()).unwrap_or_default();
-        let side = name.eq_ignore_ascii_case("sidebar") || name.eq_ignore_ascii_case("side bar");
+        let side = name.eq_ignore_ascii_case("sidebar") || name.eq_ignore_ascii_case("side bar")
+            || (t.provider == Provider::T3Code && (name.eq_ignore_ascii_case("Threads")
+                || (kind == UIA_GroupControlTypeId && name.eq_ignore_ascii_case("navigation"))));
         if out.sidebar_right.is_none()
             && (side || (t.provider == Provider::Codex && kind == UIA_GroupControlTypeId))
         {
@@ -196,8 +198,9 @@ unsafe fn inspect(
                 }
             }
         }
-        if kind == UIA_DocumentControlTypeId && out.route.is_none() {
-            if let Some(value) = url_value(&e).filter(|v| tauri::Url::parse(v).is_ok()) {
+        if kind == UIA_DocumentControlTypeId && out.route.is_none()
+            && !(t.provider == Provider::T3Code && saw_url) {
+            if let Some(value) = url_value(&e).filter(|v| t.provider == Provider::T3Code || tauri::Url::parse(v).is_ok()) {
                 saw_url = true;
                 out.route = parse_url_route(t.provider, &value);
             }

@@ -16,7 +16,7 @@ use crate::paths::AppPaths;
 use crate::pricing::{self, PricingCatalog};
 use crate::reviewer_records;
 
-pub const CACHE_VERSION: u32 = 3;
+pub const CACHE_VERSION: u32 = 4;
 
 const REVIEWER_ROLES: &[&str] = &[
     "guardian",
@@ -70,6 +70,12 @@ impl LatestPrompt {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CallRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    pub billing_provider: String,
+    // Assigned after reading the cache, since projections can change independently.
+    #[serde(skip)]
+    pub t3_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rid: Option<String>,
@@ -100,6 +106,9 @@ pub struct ModelCost {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Usage {
+    /// Execution was observed but a native billing record was unavailable.
+    #[serde(skip)]
+    pub unresolved: bool,
     // Per-model and per-agent views are two ways to group the same calls.
     #[serde(skip)]
     pub models: BTreeMap<String, ModelCost>,
@@ -146,6 +155,8 @@ pub struct DailySummary {
     pub codex: Option<DailyTotal>,
     pub claude: Option<DailyTotal>,
     pub antigravity: Option<DailyTotal>,
+    #[serde(default)]
+    pub t3code: Option<DailyTotal>,
     pub total: DailyTotal,
 }
 
@@ -284,7 +295,7 @@ fn nonneg_int(v: Option<&Value>) -> i64 {
     }
 }
 
-fn file_signature(path: &Path) -> std::io::Result<Vec<u64>> {
+pub(crate) fn file_signature(path: &Path) -> std::io::Result<Vec<u64>> {
     let meta = fs::metadata(path)?;
     let mtime_ns = meta
         .modified()
@@ -301,7 +312,7 @@ fn file_signature(path: &Path) -> std::io::Result<Vec<u64>> {
     let ino = 0u64;
 
     let mut sig = vec![ino, meta.len(), mtime_ns];
-    if path.extension().and_then(|e| e.to_str()) == Some("db") {
+    if matches!(path.extension().and_then(|e| e.to_str()), Some("db" | "sqlite")) {
         let wal = PathBuf::from(format!("{}-wal", path.display()));
         if let Ok(wm) = fs::metadata(&wal) {
             let wm_ns = wm
@@ -439,6 +450,7 @@ pub fn scan_codex_file(
     fallback_model: Option<&str>,
 ) -> std::io::Result<(Option<String>, Vec<CallRecord>)> {
     let mut session_id = fallback_session.map(str::to_lowercase);
+    let mut turn_id = None;
     let mut current_model = fallback_model.map(str::to_string);
     let mut current_speed = "standard".to_string();
     let mut calls = Vec::new();
@@ -490,7 +502,10 @@ pub fn scan_codex_file(
             }
             continue;
         }
+        let native_turn = payload.get("turn_id").and_then(Value::as_str)
+            .filter(|s| !s.is_empty()).map(str::to_owned);
         if kind == "turn_context" {
+            turn_id = native_turn;
             if let Some(m) = payload
                 .get("model")
                 .and_then(Value::as_str)
@@ -549,6 +564,9 @@ pub fn scan_codex_file(
                 continue;
             }
             calls.push(CallRecord {
+                billing_provider: "codex".into(),
+                t3_thread_id: None,
+                turn_id: native_turn.or_else(|| turn_id.clone()),
                 id: None,
                 rid: resp_id,
                 ts,
@@ -614,6 +632,9 @@ pub fn scan_codex_file(
                 continue;
             }
             calls.push(CallRecord {
+                billing_provider: "codex".into(),
+                t3_thread_id: None,
+                turn_id: native_turn.or_else(|| turn_id.clone()),
                 id: None,
                 rid: None,
                 ts,
@@ -740,7 +761,7 @@ pub fn scan_claude_file(
             "standard"
         };
         let ts = parse_timestamp_value(event.get("timestamp"));
-        let key = event
+        let request_id = event
             .get("requestId")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
@@ -749,11 +770,14 @@ pub fn scan_claude_file(
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
             })
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("line-{}", order.len()));
+            .map(str::to_string);
+        let key = request_id.clone().unwrap_or_else(|| format!("line-{}", order.len()));
 
         let mut record = CallRecord {
-            id: None,
+            billing_provider: "claude".into(),
+            t3_thread_id: None,
+            turn_id: None,
+            id: request_id,
             rid: None,
             ts,
             model: model.to_string(),
@@ -822,7 +846,7 @@ fn collect_codex_session_rollouts(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn codex_sources(codex_home: &Path) -> HashMap<String, (Option<String>, Option<String>)> {
+pub(crate) fn codex_sources(codex_home: &Path) -> HashMap<String, (Option<String>, Option<String>)> {
     let mut sources = HashMap::new();
     if let Ok(conn) = codex_sessions::connect(codex_home) {
         let mut cols = HashSet::new();
@@ -935,65 +959,41 @@ where
     }
 }
 
+pub(crate) struct UsageReader {
+    path: PathBuf,
+    files: HashMap<String, CachedFileEntry>,
+    dirty: bool,
+}
+
+impl UsageReader {
+    pub fn new(paths: &AppPaths, cache_path: Option<&Path>) -> Self {
+        let path = cache_path.map(PathBuf::from).unwrap_or_else(|| paths.usage_cache_path());
+        Self { files: load_cache(&path), path, dirty: false }
+    }
+
+    pub fn read(
+        &mut self,
+        path: &Path,
+        scan: impl FnOnce() -> Option<(Option<String>, Vec<CallRecord>)>,
+    ) -> Option<(Option<String>, Vec<CallRecord>)> {
+        let (entry, dirty) = cached_calls(&mut self.files, path, scan);
+        self.dirty |= dirty;
+        entry.map(|e| (e.session, e.calls))
+    }
+
+    pub fn finish(self) {
+        if self.dirty {
+            save_cache(&self.path, &self.files);
+        }
+    }
+}
+
 pub fn provider_calls(
     provider: &str,
     paths: &AppPaths,
     cache_path: Option<&Path>,
 ) -> HashMap<String, Vec<CallRecord>> {
-    let cpath = cache_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| paths.usage_cache_path());
-    let mut cache = load_cache(&cpath);
-    let mut dirty = false;
-    let mut by_session: HashMap<String, Vec<CallRecord>> = HashMap::new();
-
-    if provider == "codex" {
-        let mut entries: Vec<(String, String, Vec<CallRecord>)> = Vec::new();
-        for (path_str, (fallback_sid, fallback_model)) in codex_sources(&paths.codex_home) {
-            let path = PathBuf::from(&path_str);
-            let (entry, changed) = cached_calls(&mut cache, &path, || {
-                let (sid, calls) =
-                    scan_codex_file(&path, fallback_sid.as_deref(), fallback_model.as_deref())
-                        .ok()?;
-                sid.map(|s| (Some(s), calls))
-            });
-            dirty |= changed;
-            if let Some(e) = entry {
-                if let Some(sid) = e.session {
-                    entries.push((path_str, sid, e.calls));
-                }
-            }
-        }
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut seen_rids = HashSet::new();
-        for (_, sid, calls) in entries {
-            let list = by_session.entry(sid).or_default();
-            for call in calls {
-                if let Some(ref rid) = call.rid {
-                    if !seen_rids.insert(rid.clone()) {
-                        continue;
-                    }
-                }
-                list.push(call);
-            }
-        }
-    } else if provider == "antigravity" {
-        for (sid, db) in antigravity_dbs(paths) {
-            let (entry, changed) = cached_calls(&mut cache, &db, || {
-                let calls = antigravity_context::parse_calls(&db).ok()?;
-                Some((Some(sid.clone()), calls))
-            });
-            dirty |= changed;
-            if let Some(e) = entry {
-                by_session.entry(sid).or_default().extend(e.calls);
-            }
-        }
-    }
-
-    if dirty {
-        save_cache(&cpath, &cache);
-    }
-    by_session
+    crate::t3_usage::Ledger::read(paths, cache_path, Some(provider)).calls(provider)
 }
 
 fn collect_agent_jsonl_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -1082,7 +1082,7 @@ pub fn claude_session_files(
     (main_files, subagents)
 }
 
-fn claude_helper_role(transcript: &Path) -> Option<String> {
+pub(crate) fn claude_helper_role(transcript: &Path) -> Option<String> {
     let meta_path = transcript.with_extension("meta.json");
     let bytes = fs::read(meta_path).ok()?;
     let val: Value = serde_json::from_slice(&bytes).ok()?;
@@ -1272,8 +1272,7 @@ pub fn select_top_drivers(
     pool
 }
 
-fn summarize_calls(
-    provider: &str,
+pub(crate) fn summarize_calls(
     calls: &[CallRecord],
     catalog: &PricingCatalog,
     day_start: Option<f64>,
@@ -1375,10 +1374,11 @@ fn summarize_calls(
     }
     let partial = priced_calls > 0 && priced_calls < total_calls;
     Some(Usage {
+        unresolved: false,
         models,
         agents: Vec::new(),
         latest: latest.map(|call| {
-            let mut prompt = LatestPrompt::from_call(call, catalog, provider);
+            let mut prompt = LatestPrompt::from_call(call, catalog, &call.billing_provider);
             // Count the chat's main requests across midnight, excluding helpers.
             prompt.first = calls.iter().filter(|c| !c.estimated).nth(1).is_none();
             prompt
@@ -1425,94 +1425,11 @@ pub(crate) fn session_report_with_hours(
     now: Option<f64>,
     catalog: &PricingCatalog,
     cache_path: Option<&Path>,
-    mut hours: Option<&mut [f64; 24]>,
+    hours: Option<&mut [f64; 24]>,
 ) -> HashMap<String, Usage> {
-    let day_start = if period == "today" {
-        Some(today_start(now))
-    } else {
-        None
-    };
-
-    if matches!(provider, "codex" | "antigravity") {
-        let calls_map = provider_calls(provider, paths, cache_path);
-        let mut report = HashMap::new();
-        for (sid, calls) in calls_map {
-            if let Some(summary) = summarize_calls(provider, &calls, catalog, day_start, None, hours.as_deref_mut()) {
-                report.insert(sid, summary);
-            }
-        }
-        return report;
-    }
-
-    if provider != "claude" {
-        return HashMap::new();
-    }
-
-    let cpath = cache_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| paths.usage_cache_path());
-    let mut cache = load_cache(&cpath);
-    let mut dirty = false;
-    let (main_files, subagents) = claude_session_files(paths);
-    let mut report = HashMap::new();
-
-    let mut all_sids: HashSet<String> = main_files.keys().cloned().collect();
-    all_sids.extend(subagents.keys().cloned());
-
-    for sid in all_sids {
-        let empty = Vec::new();
-        let file_list = main_files.get(&sid).unwrap_or(&empty);
-        if file_list.len() > 1 {
-            // A conflict is unknown usage, never a verified empty day.
-            report.insert(sid, Usage::default());
-            continue;
-        }
-        let mut agents = Vec::new();
-        let mut main_calls = Vec::new();
-        let mut sub_calls = Vec::new();
-        if file_list.len() == 1 {
-            let p = &file_list[0];
-            let (entry, changed) = cached_calls(&mut cache, p, || {
-                scan_claude_file(p, Some(&sid), false)
-                    .ok()
-                    .map(|c| (None, c))
-            });
-            dirty |= changed;
-            if let Some(e) = entry {
-                main_calls.extend(e.calls);
-            }
-        }
-        if let Some(subs) = subagents.get(&sid) {
-            for sub in subs {
-                let (entry, changed) = cached_calls(&mut cache, sub, || {
-                    scan_claude_file(sub, None, true).ok().map(|c| (None, c))
-                });
-                dirty |= changed;
-                if let Some(e) = entry {
-                    if let Some(usage) = summarize_calls(provider, &e.calls, catalog, day_start, None, None) {
-                        agents.push(SessionHelper {
-                            id: sub.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
-                            role: claude_helper_role(sub),
-                            model: usage.latest.map(|l| l.model),
-                            reviewer: false,
-                            calls: usage.calls,
-                            cost: usage.cost,
-                        });
-                    }
-                    sub_calls.extend(e.calls);
-                }
-            }
-        }
-        if let Some(mut summary) = summarize_calls(provider, &main_calls, catalog, day_start, Some(&sub_calls), hours.as_deref_mut()) {
-            summary.agents = agents;
-            report.insert(sid, summary);
-        }
-    }
-
-    if dirty {
-        save_cache(&cpath, &cache);
-    }
-    report
+    let start = (period == "today").then(|| today_start(now));
+    crate::t3_usage::Ledger::read(paths, cache_path, Some(provider))
+        .report(provider, start, catalog, hours)
 }
 
 pub fn daily_summary(
@@ -1521,72 +1438,7 @@ pub fn daily_summary(
     catalog: &PricingCatalog,
     cache_path: Option<&Path>,
 ) -> DailySummary {
-    let mut results: HashMap<&str, Option<DailyTotal>> = HashMap::new();
-    let mut total_cost = 0.0;
-    let mut any_known = false;
-    let mut any_partial = false;
-    let mut any_unpriced = false;
-
-    for provider in ["codex", "claude", "antigravity"] {
-        let rep = session_report(provider, paths, "today", now, catalog, cache_path);
-        if rep.is_empty() {
-            results.insert(
-                provider,
-                Some(DailyTotal {
-                    cost: Some(0.0),
-                    partial: false,
-                }),
-            );
-            any_known = true;
-            continue;
-        }
-        let known: Vec<f64> = rep.values().filter_map(|item| item.cost).collect();
-        let partial =
-            known.len() < rep.len() || rep.values().any(|item| item.partial_cost == Some(true));
-        if !known.is_empty() {
-            let subtotal: f64 = known.iter().sum();
-            results.insert(
-                provider,
-                Some(DailyTotal {
-                    cost: Some(subtotal),
-                    partial,
-                }),
-            );
-            total_cost += subtotal;
-            any_known = true;
-            if partial {
-                any_partial = true;
-            }
-        } else {
-            results.insert(
-                provider,
-                Some(DailyTotal {
-                    cost: None,
-                    partial: false,
-                }),
-            );
-            any_unpriced = true;
-        }
-    }
-
-    let overall = if any_known && !(any_unpriced && total_cost == 0.0) {
-        DailyTotal {
-            cost: Some(total_cost),
-            partial: any_partial || any_unpriced,
-        }
-    } else {
-        DailyTotal {
-            cost: None,
-            partial: false,
-        }
-    };
-
-    DailySummary {
-        codex: results.remove("codex").flatten(),
-        claude: results.remove("claude").flatten(),
-        antigravity: results.remove("antigravity").flatten(),
-        total: overall,
-    }
+    crate::t3_usage::daily_activity(paths, now, catalog, cache_path).summary
 }
 
 pub fn claude_spend(
@@ -1596,17 +1448,12 @@ pub fn claude_spend(
     catalog: &PricingCatalog,
     cache_path: Option<&Path>,
 ) -> SpendDetail {
-    let cpath = cache_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| paths.usage_cache_path());
-    let mut cache = load_cache(&cpath);
-    let mut dirty = false;
-    let (main_files, subagents) = claude_session_files(paths);
-    let empty = Vec::new();
-    let file_list = main_files.get(session).unwrap_or(&empty);
-    if file_list.len() > 1 {
+    let Some(canonical) = crate::t3_usage::Ledger::read(paths, cache_path, Some("claude"))
+        .into_sessions("claude")
+        .remove(session)
+    else {
         return SpendDetail::default();
-    }
+    };
 
     let now_ts = now.unwrap_or_else(|| {
         SystemTime::now()
@@ -1624,49 +1471,38 @@ pub fn claude_spend(
     let mut turn_times: HashMap<i64, f64> = HashMap::new();
     let mut turn_unpriced: HashSet<i64> = HashSet::new();
 
-    if file_list.len() == 1 {
-        let p = &file_list[0];
-        let (entry, changed) = cached_calls(&mut cache, p, || {
-            scan_claude_file(p, Some(session), false)
-                .ok()
-                .map(|c| (None, c))
-        });
-        dirty |= changed;
-        if let Some(e) = entry {
-            for call in &e.calls {
-                let split = pricing::cost_split(
-                    Some(&call.model),
-                    call.input,
-                    call.output,
-                    call.cr,
-                    call.cw,
-                    call.cw1h,
-                    &call.speed,
-                    catalog,
-                );
-                let turn = call.turn.unwrap_or(0);
-                match split {
-                    None => {
-                        turn_unpriced.insert(turn);
+    for call in &canonical.main {
+        let split = pricing::cost_split(
+            Some(&call.model),
+            call.input,
+            call.output,
+            call.cr,
+            call.cw,
+            call.cw1h,
+            &call.speed,
+            catalog,
+        );
+        let turn = call.turn.unwrap_or(0);
+        match split {
+            None => {
+                turn_unpriced.insert(turn);
+            }
+            Some(sp) => {
+                let (amt, unc_c, cac_c, out_c) = sp;
+                *turn_totals.entry(turn).or_insert(0.0) += amt;
+                let drv = classify_call_driver(call, sp, catalog);
+                if call.ts.is_some_and(|t| t >= day_start) {
+                    today_drivers.push(drv.clone());
+                }
+                lifetime_drivers.push(drv);
+                if let Some(ts) = call.ts {
+                    let prev = turn_times.entry(turn).or_insert(ts);
+                    if ts > *prev {
+                        *prev = ts;
                     }
-                    Some(sp) => {
-                        let (amt, unc_c, cac_c, out_c) = sp;
-                        *turn_totals.entry(turn).or_insert(0.0) += amt;
-                        let drv = classify_call_driver(call, sp, catalog);
-                        if call.ts.is_some_and(|t| t >= day_start) {
-                            today_drivers.push(drv.clone());
-                        }
-                        lifetime_drivers.push(drv);
-                        if let Some(ts) = call.ts {
-                            let prev = turn_times.entry(turn).or_insert(ts);
-                            if ts > *prev {
-                                *prev = ts;
-                            }
-                            if ts > now_ts - 3600.0 && ts <= now_ts + 60.0 && amt > 0.0 {
-                                recent_events.push((ts, amt));
-                                split_events.push((ts, unc_c, cac_c, out_c, 0.0));
-                            }
-                        }
+                    if ts > now_ts - 3600.0 && ts <= now_ts + 60.0 && amt > 0.0 {
+                        recent_events.push((ts, amt));
+                        split_events.push((ts, unc_c, cac_c, out_c, 0.0));
                     }
                 }
             }
@@ -1675,14 +1511,7 @@ pub fn claude_spend(
 
     let mut helpers: Vec<SessionHelper> = Vec::new();
     let mut helper_total = 0.0;
-    let mut subs = subagents.get(session).cloned().unwrap_or_default();
-    subs.sort();
-    for sub in subs {
-        let (entry, changed) = cached_calls(&mut cache, &sub, || {
-            scan_claude_file(&sub, None, true).ok().map(|c| (None, c))
-        });
-        dirty |= changed;
-        let sub_calls = entry.map(|e| e.calls).unwrap_or_default();
+    for (sub, sub_calls) in canonical.helpers {
         let role = claude_helper_role(&sub);
         let reviewer = is_reviewer(&[role.as_deref()]);
         let stem = sub
@@ -1781,10 +1610,6 @@ pub fn claude_spend(
         helpers.push(item);
     }
 
-    if dirty {
-        save_cache(&cpath, &cache);
-    }
-
     let mut priced_turns: Vec<(f64, f64)> = turn_totals
         .into_iter()
         .filter(|(t, _)| !turn_unpriced.contains(t))
@@ -1836,14 +1661,26 @@ pub fn antigravity_detail(
 ) -> Option<TokenDetail> {
     let sid = session.to_lowercase();
     let db = antigravity_dbs(paths).remove(&sid)?;
+    conversation_detail(&sid, paths, cache_path, &db)
+}
+
+pub(crate) fn conversation_detail(
+    sid: &str,
+    paths: &AppPaths,
+    cache_path: Option<&Path>,
+    db: &Path,
+) -> Option<TokenDetail> {
+    if !db.is_file() {
+        return None;
+    }
     let cpath = cache_path
         .map(PathBuf::from)
         .unwrap_or_else(|| paths.usage_cache_path());
     let mut cache = load_cache(&cpath);
-    let (entry, changed) = cached_calls(&mut cache, &db, || {
-        antigravity_context::parse_calls(&db)
+    let (entry, changed) = cached_calls(&mut cache, db, || {
+        antigravity_context::parse_calls(db)
             .ok()
-            .map(|c| (Some(sid.clone()), c))
+            .map(|c| (Some(sid.to_owned()), c))
     });
     if changed {
         save_cache(&cpath, &cache);

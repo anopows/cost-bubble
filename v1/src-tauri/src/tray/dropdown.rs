@@ -175,7 +175,8 @@ pub fn tray_height(app: AppHandle, height: u32) {
     let _ = app.run_on_main_thread(move || {
         POPOVER.with(|slot| {
             if let Some(popup) = slot.get() {
-                popup.setContentSize(NSSize::new(WIDTH, f64::from(height.clamp(300, 480))));
+                // Four provider rows plus the optional focus action measure 500 pt.
+                popup.setContentSize(NSSize::new(WIDTH, f64::from(height.clamp(300, 540))));
             }
         });
     });
@@ -258,75 +259,37 @@ fn amount(total: &DailyTotal) -> String {
     }
 }
 
-fn sum(items: impl Iterator<Item = DailyTotal>) -> DailyTotal {
-    let mut cost = 0.;
-    let mut known = false;
-    let mut partial = false;
-    let mut empty = true;
-    for item in items {
-        empty = false;
-        partial |= item.partial || item.cost.is_none();
-        if let Some(value) = item.cost {
-            known = true;
-            cost += value;
-        }
-    }
-    DailyTotal {
-        cost: (empty || known).then_some(cost),
-        partial: known && partial,
-    }
-}
-
-// The metadata contains every descendant, even for a parent without
-// its own usage today. Claude reports already include their children.
 fn group_sessions(
-    raw: HashMap<String, Usage>,
+    raw: &HashMap<String, Usage>,
     metadata: HashMap<String, SpendDetail>,
 ) -> HashMap<String, DailyTotal> {
-    let mut children = HashSet::new();
-    let mut groups = HashMap::new();
-    for (id, usage) in raw {
-        groups.insert(
-            id,
-            DailyTotal {
-                cost: usage.cost,
-                partial: usage.partial_cost == Some(true),
-            },
-        );
-    }
-    let mut parents = Vec::new();
-    for (id, detail) in metadata {
-        let Some(helpers) = detail.helpers else {
-            continue;
-        };
-        let mut entries = vec![];
-        for helper in helpers {
-            if let Some(entry) = groups.get(&helper.id) {
-                entries.push(entry.clone());
-            }
-            children.insert(helper.id);
-        }
-        if !entries.is_empty() {
-            entries.extend(groups.get(&id).cloned());
-            parents.push((id, sum(entries.into_iter())));
-        }
-    }
-    groups.extend(parents);
-    groups.retain(|id, _| !children.contains(id));
-    groups
+    let children: HashSet<_> = metadata.values()
+        .flat_map(|detail| detail.helpers.iter().flatten().map(|h| &h.id))
+        .collect();
+    crate::controller::inclusive_report(raw, &metadata).into_iter()
+        .filter(|(id, _)| !children.contains(id))
+        .map(|(id, usage)| (id, DailyTotal {
+            cost: usage.cost,
+            partial: usage.partial_cost == Some(true),
+        })).collect()
 }
 
 fn snapshot(engine: &mut SessionEngine, hidden: bool, zoom: f64) -> Snapshot {
     let now = Local::now();
-    let mut hours = [0.; 24];
+    let daily = engine.daily_activity(now.timestamp() as f64);
+    snapshot_from_activity(engine, &daily, now.hour() as usize, hidden, zoom)
+}
+
+fn snapshot_from_activity(
+    engine: &mut SessionEngine, daily: &cost_bubble_core::t3_usage::DailyActivity,
+    hour: usize, hidden: bool, zoom: f64,
+) -> Snapshot {
+    use crate::platform::Provider;
     let mut groups = vec![];
-    let mut totals = vec![];
-    for (provider, name) in [
-        ("codex", "Codex"),
-        ("claude", "Claude Code"),
-        ("antigravity", "Antigravity"),
-    ] {
-        let raw = engine.today_with_hours(provider, now.timestamp() as f64, &mut hours);
+    for app in Provider::ALL {
+        let provider = app.as_str();
+        let name = app.display_name();
+        let raw = &daily.sessions[provider];
         let metadata = if provider == "claude" || raw.is_empty() {
             HashMap::new()
         } else {
@@ -344,7 +307,7 @@ fn snapshot(engine: &mut SessionEngine, hidden: bool, zoom: f64) -> Snapshot {
                 titles.insert(chat.id, chat.title);
             }
         }
-        let total = sum(sessions.values().cloned());
+        let total = app.daily(&daily.summary);
         let rows = sessions
             .into_iter()
             .map(|(id, price)| Row {
@@ -361,18 +324,13 @@ fn snapshot(engine: &mut SessionEngine, hidden: bool, zoom: f64) -> Snapshot {
         groups.push(Group {
             name,
             rows,
-            amount: amount(&total),
+            amount: total.map(amount).unwrap_or_else(|| "—".into()),
         });
-        totals.push(total);
     }
     Snapshot {
-        amount: {
-            let mut total = sum(totals.into_iter());
-            if total.partial && total.cost == Some(0.0) { total = DailyTotal { cost: None, partial: false }; }
-            amount(&total)
-        },
+        amount: amount(&daily.summary.total),
         groups,
-        hours: hours[..=now.hour() as usize].to_vec(),
+        hours: daily.hours[..=hour].to_vec(),
         hidden,
         zoom,
     }
@@ -407,6 +365,33 @@ mod tests {
     use super::*;
     use cost_bubble_core::SessionHelper;
     #[test]
+    fn four_app_rows_and_hours_share_the_same_exclusive_snapshot() {
+        use cost_bubble_core::{AppPaths, t3_usage::APPS};
+        let home = tempfile::tempdir().unwrap();
+        let mut engine = SessionEngine::new(AppPaths::for_test_home(home.path()), false);
+        let mut daily = engine.daily_activity(1_800_000_000.);
+        let total = |cost| DailyTotal { cost: Some(cost), partial: false };
+        for (i, app) in APPS.into_iter().enumerate() {
+            let cost = (i + 1) as f64;
+            daily.hours[i] = cost;
+            daily.sessions.get_mut(app).unwrap().insert(format!("thread-{i}"), Usage {
+                cost: Some(cost), ..Default::default()
+            });
+        }
+        daily.summary = cost_bubble_core::DailySummary {
+            codex: Some(total(1.)), claude: Some(total(2.)), antigravity: Some(total(3.)),
+            t3code: Some(total(4.)), total: total(10.),
+        };
+        let tray = snapshot_from_activity(&mut engine, &daily, 3, false, 1.);
+        assert_eq!(tray.groups.iter().map(|g| g.name).collect::<Vec<_>>(),
+            ["Codex", "Claude Code", "Antigravity", "T3 Code"]);
+        assert_eq!(tray.groups[3].amount, "$4.00");
+        assert_eq!(tray.amount, "$10.00");
+        assert_eq!(tray.groups.iter().flat_map(|g| &g.rows).filter_map(|r| r.cost).sum::<f64>(), 10.);
+        assert_eq!(tray.hours, [1., 2., 3., 4.]);
+    }
+
+    #[test]
     fn sessions_include_unpriced_and_nested_helpers_once() {
         let detail = |ids: &[&str]| SpendDetail {
             helpers: Some(
@@ -428,19 +413,18 @@ mod tests {
             ..Default::default()
         };
         let sessions = group_sessions(
-            HashMap::from([
+            &HashMap::from([
                 ("a".into(), usage(Some(1.))),
                 ("b".into(), usage(Some(2.))),
                 ("c".into(), usage(None)),
             ]),
             HashMap::from([
-                ("parent".into(), detail(&["a", "b"])),
+                ("parent".into(), detail(&["a", "b", "b"])),
                 ("a".into(), detail(&["b"])),
             ]),
         );
         assert_eq!(sessions.len(), 2);
         assert_eq!(amount(&sessions["parent"]), "$3.00");
-        assert_eq!(amount(&sum(sessions.into_values())), "≥$3.00");
-        assert_eq!(amount(&sum(std::iter::empty())), "$0.00");
+        assert!(sessions["c"].cost.is_none());
     }
 }

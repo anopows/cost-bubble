@@ -24,6 +24,7 @@ use super::{DesktopPlatform, HotkeyAction, PickerStepOutcome, Provider, Rect, Su
 mod codex_footer;
 mod toolbar;
 
+const BUNDLE_T3: &str = "com.t3tools.t3code";
 const BUNDLE_CODEX: &str = "com.openai.codex";
 const BUNDLE_AGY: &str = "com.google.antigravity";
 const BUNDLE_CLAUDE: &str = "com.anthropic.claudefordesktop";
@@ -304,25 +305,33 @@ fn ax_url(element: &CfOwned, key: &str) -> Option<String> {
 }
 
 fn ax_children(element: &CfOwned) -> Vec<CfOwned> {
-    let Some(arr) = ax_attr(element, "AXChildren") else {
-        return Vec::new();
-    };
+    read_ax_children(element, false).unwrap_or_default()
+}
+
+fn ax_children_checked(element: &CfOwned) -> Option<Vec<CfOwned>> {
+    read_ax_children(element, true)
+}
+
+fn read_ax_children(element: &CfOwned, require_all: bool) -> Option<Vec<CfOwned>> {
+    let arr = ax_attr(element, "AXChildren")?;
     unsafe {
         if CFGetTypeID(arr.as_ptr()) != CFArrayGetTypeID() {
-            return Vec::new();
+            return None;
         }
         let count = CFArrayGetCount(arr.as_ptr());
         let ax_tid = AXUIElementGetTypeID();
         let mut out = Vec::with_capacity(count.max(0) as usize);
         for i in 0..count {
             let item = CFArrayGetValueAtIndex(arr.as_ptr(), i);
-            if !item.is_null() && CFGetTypeID(item) == ax_tid {
-                if let Some(owned) = CfOwned::retain(item) {
-                    out.push(owned);
+            if item.is_null() || CFGetTypeID(item) != ax_tid {
+                if require_all {
+                    return None;
                 }
+                continue;
             }
+            out.push(CfOwned::retain(item)?);
         }
-        out
+        Some(out)
     }
 }
 
@@ -366,10 +375,19 @@ fn ax_app(pid: i32) -> Option<CfOwned> {
     Some(CfOwned(raw))
 }
 
-// Codex opens side chat to the right. AX order and focus can change
+fn t3_visible_route(route: Option<String>, has_composer: bool) -> Option<String> {
+    route.filter(|id| id != "new" || has_composer)
+}
+
+fn t3_side_region(frame: Rect, region: Rect, subrole: &str) -> bool {
+    subrole == "AXLandmarkRegion" && region.x >= frame.x + frame.width * 0.4
+        && region.max_x() >= frame.max_x() - 24.0
+}
+
+// Codex and T3 Code open side chat to the right. AX order and focus can change
 // independently of the main conversation's URL.
 fn prefer_composer(provider: Provider, current: Option<Rect>, candidate: Rect) -> bool {
-    current.is_none_or(|old| provider == Provider::Codex && candidate.x < old.x)
+    current.is_none_or(|old| matches!(provider, Provider::Codex | Provider::T3Code) && candidate.x < old.x)
 }
 
 // Follow the enclosing input card, not the text inside it. Split panes can
@@ -395,6 +413,12 @@ fn find_composer(
             continue;
         }
         let role = ax_string(&node, "AXRole").unwrap_or_default();
+        if provider == Provider::T3Code && role == "AXGroup" {
+            let subrole = ax_string(&node, "AXSubrole").unwrap_or_default();
+            if subrole == "AXLandmarkNavigation" || t3_side_region(frame, r, &subrole) {
+                continue;
+            }
+        }
         if role == "AXTextArea" {
             // A multiline editor can itself be taller than the input card
             // minimum. Check enclosing groups until the controls also fit.
@@ -406,7 +430,7 @@ fn find_composer(
                     break;
                 }
                 if is_composer(provider, frame, sidebar, bounds, r) {
-                    if provider != Provider::Codex {
+                    if !matches!(provider, Provider::Codex | Provider::T3Code) {
                         return Some(card);
                     }
                     if prefer_composer(provider, best_bounds, bounds) {
@@ -1024,6 +1048,7 @@ impl DesktopPlatform for MacPlatform {
     fn frontmost_surface(&mut self) -> Option<Surface> {
         let (bundle_id, pid) = self.frontmost_app()?;
         let provider = match bundle_id.as_str() {
+            BUNDLE_T3 => Provider::T3Code,
             BUNDLE_CODEX => Provider::Codex,
             BUNDLE_AGY => Provider::Antigravity,
             BUNDLE_CLAUDE => Provider::Claude,
@@ -1075,6 +1100,11 @@ impl DesktopPlatform for MacPlatform {
                     if role != "AXWebArea" {
                         return false;
                     }
+                    // Use the outer document even when unsupported. An embedded
+                    // preview must never replace the active T3 route.
+                    if bundle_ref == BUNDLE_T3 {
+                        return true;
+                    }
                     let Some(raw_url) = ax_url(e, "AXURL") else {
                         return false;
                     };
@@ -1113,6 +1143,11 @@ impl DesktopPlatform for MacPlatform {
                         {
                             return false;
                         }
+                        if bundle_ref == BUNDLE_T3 {
+                            return ax_string(e, "AXSubrole").as_deref() == Some("AXLandmarkNavigation")
+                                && ["AXDescription", "AXTitle"].iter()
+                                    .any(|key| ax_string(e, key).as_deref() == Some("Threads"));
+                        }
                         bundle_ref == BUNDLE_CODEX
                             || ax_string(e, "AXDescription").as_deref() == Some("Sidebar")
                             || ax_string(e, "AXTitle").as_deref() == Some("Sidebar")
@@ -1130,13 +1165,22 @@ impl DesktopPlatform for MacPlatform {
             .map(|r| r.max_x())
             .unwrap_or(frame.x);
 
-        let Some(raw_url) = ax_url(web, "AXURL") else {
-            self.last_scan = Instant::now() - Duration::from_secs(60);
-            return None;
+        let document = ax_url(web, "AXURL").filter(|s| !s.is_empty());
+        let mut route = None;
+        let (scheme, host, path) = if provider == Provider::T3Code {
+            route = match document.as_deref() {
+                Some(url) => super::routes::parse_url_route(provider, url),
+                None => super::routes::fallback_route(provider, &ax_string(&win, "AXTitle").unwrap_or_default()),
+            };
+            (String::new(), String::new(), Vec::new())
+        } else {
+            let Some(url) = document.as_deref() else {
+                self.last_scan = Instant::now() - Duration::from_secs(60);
+                return None;
+            };
+            parse_url_parts(url)?
         };
-        let (scheme, host, path) = parse_url_parts(&raw_url)?;
-
-        let mut route: Option<String> = None;
+        let raw_url = document.unwrap_or_else(|| route.clone().unwrap_or_default());
         if provider == Provider::Antigravity && antigravity_origin(&scheme, &host) {
             if path.len() == 3 && path[1] == "c" {
                 if let Ok(u) = Uuid::parse_str(&path[2]) {
@@ -1181,8 +1225,9 @@ impl DesktopPlatform for MacPlatform {
             let rediscover = card.is_none() && (refresh || self.recent_card.is_some());
             // A cached side editor can stay valid after the main editor
             // remounts. Re-evaluate on the existing periodic layout scan.
-            if rediscover || (provider == Provider::Codex && refresh) {
-                let cached = self.composer.clone().zip(card);
+            if rediscover || (matches!(provider, Provider::Codex | Provider::T3Code) && refresh) {
+                // T3 can move a still-live editor under the side landmark.
+                let cached = if provider == Provider::T3Code { None } else { self.composer.clone().zip(card) };
                 self.composer = find_composer(web, frame, provider, cached);
                 self.editor_notice = None;
                 self.codex_footer = Default::default();
@@ -1208,7 +1253,11 @@ impl DesktopPlatform for MacPlatform {
             }
             if let Some(bounds) = card {
                 toolbar_slot = self.composer.as_ref().and_then(|input| self.toolbar.measure(provider, input));
-                self.recent_card = Some((bounds, codex_controls, Instant::now()));
+                if provider == Provider::T3Code {
+                    self.toolbar.check_overlay(&ax, bounds, toolbar_slot);
+                } else {
+                    self.recent_card = Some((bounds, codex_controls, Instant::now()));
+                }
             } else if let Some((last, had_controls, seen)) = self.recent_card {
                 // The card can be detached and recreated between frames.
                 if seen.elapsed() < Duration::from_millis(350) {
@@ -1221,6 +1270,8 @@ impl DesktopPlatform for MacPlatform {
             }
             if provider == Provider::Codex {
                 route = codex_route(&path, card.is_some());
+            } else if provider == Provider::T3Code {
+                route = t3_visible_route(route, card.is_some());
             }
             let crowded = codex_controls && card.is_some_and(|r| r.y < frame.y + 130.0);
             if refresh || self.layout_key.is_none() || (crowded && self.header_gap.is_none()) {
@@ -1266,12 +1317,14 @@ impl DesktopPlatform for MacPlatform {
 
     fn open_deep_link(&self, provider: Provider, url: &str) -> Result<(), String> {
         let bundle = match provider {
+            Provider::T3Code => BUNDLE_T3,
             Provider::Codex => BUNDLE_CODEX,
             Provider::Claude => BUNDLE_CLAUDE,
             Provider::Antigravity => BUNDLE_AGY,
         };
         let status = Command::new("/usr/bin/open")
             .args(["-b", bundle, url])
+            .stderr(std::process::Stdio::null())
             .status()
             .map_err(|e| e.to_string())?;
         if status.success() {
@@ -1610,13 +1663,31 @@ mod header_tests {
     }
 
     #[test]
-    fn codex_main_chat_wins_in_either_focus_order() {
+    fn t3_drafts_need_an_editor_but_resolved_threads_can_float() {
+        assert!(t3_visible_route(None, true).is_none());
+        assert!(t3_visible_route(Some("new".into()), false).is_none());
+        assert_eq!(t3_visible_route(Some("new".into()), true).as_deref(), Some("new"));
+        assert_eq!(t3_visible_route(Some("a:b".into()), false).as_deref(), Some("a:b"));
+    }
+
+    #[test]
+    fn main_chat_wins_in_either_focus_order() {
         let main = Rect { x: -1100., y: 716., width: 380., height: 100. };
         let side = Rect { x: -680., width: 620., ..main };
         assert!(prefer_composer(Provider::Codex, None, side));
         assert!(prefer_composer(Provider::Codex, Some(side), main));
         assert!(!prefer_composer(Provider::Codex, Some(main), side));
         assert!(!prefer_composer(Provider::Claude, Some(side), main));
+        for order in [[side, main], [main, side]] {
+            let mut best = None;
+            for card in order {
+                if prefer_composer(Provider::T3Code, best, card) { best = Some(card); }
+            }
+            assert_eq!(best, Some(main));
+        }
+        let frame = Rect { x: -1400., width: 1340., ..main };
+        assert!(t3_side_region(frame, side, "AXLandmarkRegion"));
+        assert!(!t3_side_region(frame, main, "AXLandmarkRegion"));
     }
 
     #[test]

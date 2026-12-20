@@ -395,6 +395,11 @@ pub fn detail(codex_home: &Path, session: &str) -> rusqlite::Result<Option<Token
             [session],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
+        .or_else(|_| conn.query_row(
+            "SELECT rollout_path FROM threads WHERE id=?1",
+            [session],
+            |r| Ok((r.get(0)?, None)),
+        ))
         .ok();
     let Some((rollout_path, db_model)) = row else {
         return Ok(None);
@@ -410,22 +415,32 @@ pub fn detail(codex_home: &Path, session: &str) -> rusqlite::Result<Option<Token
         tier_multiplier: None,
     };
 
-    let path = PathBuf::from(rollout_path.unwrap_or_default());
-    if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-        return Ok(Some(result));
+    let mut path = PathBuf::from(rollout_path.unwrap_or_default());
+    if !path.is_file() && path.extension().is_some_and(|e| e == "jsonl") {
+        path.set_extension("jsonl.zst");
     }
-
-    let Ok(mut file) = File::open(&path) else {
-        return Ok(Some(result));
-    };
-    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let offset = size.saturating_sub(4 * 1024 * 1024);
-    let _ = file.seek(SeekFrom::Start(offset));
-    let mut reader = BufReader::new(file);
     let mut buf = Vec::new();
-    if offset > 0 {
-        let _ = reader.read_until(b'\n', &mut buf);
-    }
+    let mut reader: Box<dyn BufRead> = if path.extension().is_some_and(|e| e == "zst") {
+        let Ok(reader) = crate::reviewer_records::open_jsonl_reader(&path) else {
+            return Ok(Some(result));
+        };
+        reader
+    } else {
+        if !path.extension().is_some_and(|e| e == "jsonl") {
+            return Ok(Some(result));
+        }
+        let Ok(mut file) = File::open(&path) else {
+            return Ok(Some(result));
+        };
+        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let offset = size.saturating_sub(4 * 1024 * 1024);
+        let _ = file.seek(SeekFrom::Start(offset));
+        let mut reader = BufReader::new(file);
+        if offset > 0 {
+            let _ = reader.read_until(b'\n', &mut buf);
+        }
+        Box::new(reader)
+    };
 
     let mut turn: Option<String> = None;
     let mut window: Option<i64> = None;

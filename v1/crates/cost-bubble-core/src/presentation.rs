@@ -290,6 +290,27 @@ impl Usage {
         }
     }
 
+    /// Fold a flat list of descendants against direct reports for the same period.
+    /// Keep native Claude helpers already priced in the parent, and never price
+    /// a descendant from the lifetime costs in overview metadata.
+    pub fn including_helpers(&self, helpers: &[SessionHelper], raw: &HashMap<String, Usage>) -> Usage {
+        let mut seen = std::collections::HashSet::new();
+        let mut children = Vec::new();
+        let mut agents = Vec::new();
+        for helper in helpers {
+            if !seen.insert(&helper.id) {
+                continue;
+            }
+            if let Some(child) = raw.get(&helper.id) {
+                children.push(child.clone());
+                agents.push(SessionHelper { cost: child.cost, calls: child.calls, ..helper.clone() });
+            }
+        }
+        let mut combined = self.including(&children);
+        combined.agents.extend(agents);
+        combined
+    }
+
     pub fn including(&self, children: &[Usage]) -> Usage {
         if children.is_empty() {
             return self.clone();
@@ -307,7 +328,7 @@ impl Usage {
             .chain(children.iter())
             .filter_map(|u| u.cost)
             .collect();
-        let partial = known.len() < children.len() + usize::from(self.calls.is_some() || self.cost.is_some())
+        let partial = known.len() < children.len() + usize::from(self.unresolved || self.calls.is_some() || self.cost.is_some())
             || std::iter::once(self)
                 .chain(children.iter())
                 .any(|u| u.partial_cost == Some(true));
@@ -343,8 +364,9 @@ impl Usage {
             }
         }
         Usage {
+            unresolved: self.unresolved || children.iter().any(|u| u.unresolved),
             models,
-            agents: Vec::new(),
+            agents: self.agents.clone(),
             latest: self.latest.clone(),
             cost: estimated,
             ended,

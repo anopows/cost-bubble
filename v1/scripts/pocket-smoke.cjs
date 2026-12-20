@@ -154,18 +154,18 @@ const assert = require('node:assert');
       );
       if (overflow.length) errors.push([label, overflow]);
     };
-    for (const [i, provider] of ['codex', 'claude', 'antigravity'].entries()) {
+    for (const [i, provider] of ['codex', 'claude', 'antigravity', 't3code'].entries()) {
       state.provider = provider;
       state.appearance.theme = i === 2 ? 'light' : 'dark';
       row.cacheWarnPercent = i === 1 ? 5 : null;
       row.cacheIdle = i === 2;
       row.latest.cached = i === 1 ? 8800 : 164480;
-      b.model = ['gpt-6.3-astra', 'claude-opus-5-5', 'gemini-4-neon'][i];
+      b.model = ['gpt-6.3-astra', 'claude-opus-5-5', 'gemini-4-neon', 'gpt-6.3-astra'][i];
       for (const zoom of [1, 0.8, 1.4]) {
         state.zoom = zoom;
         state.expanded = false;
         state.activeDetailRowId = state.activeDetailPart = null;
-        await emit(Math.round((i ? 252 : 164) * zoom), Math.round(27 * zoom) + Math.round(6 * zoom) * 2);
+        await emit(Math.round((row.cacheIdle || row.cacheWarnPercent !== null ? 252 : 164) * zoom), Math.round(27 * zoom) + Math.round(6 * zoom) * 2);
         await check([provider, zoom, 'pill']);
 
         state.expanded = true;
@@ -224,7 +224,7 @@ const assert = require('node:assert');
           await select('.thread-nav [data-part="today"]', 'a', 'today');
           await select('.thread-entry[data-row-id="b"] [data-part="price"]', 'b', 'price');
           assert((await p.locator('.pocket').innerText()).includes('$62.10'));
-        } else if (i && zoom === 1) {
+        } else if ((i === 1 || i === 2) && zoom === 1) {
           await select('.alert', 'a', 'cache');
           assert((await p.locator('.pocket').innerText()).includes('Cache hits today'));
         }
@@ -460,7 +460,7 @@ const assert = require('node:assert');
       state.headerTotal = state.partial ? '$1234.56' : '$27.67';
       const width = Math.round((state.partial ? 144 : 112) * zoom);
       state.stripOffset = 0;
-      for (const [provider, label] of [['claude', 'Claude Code'], ['antigravity', 'Antigravity'], ['codex', 'Codex']]) {
+      for (const [provider, label] of [['claude', 'Claude Code'], ['antigravity', 'Antigravity'], ['t3code', 'T3 Code'], ['codex', 'Codex']]) {
         state.provider = provider;
         await emit(width, Math.round(26 * zoom));
         await check(['new chat', provider, zoom]);
@@ -532,7 +532,7 @@ const assert = require('node:assert');
     row.contextWindow = 998000;
     row.latest = { input: 62000, cached: 61256, model: 'test', rewriteExtra: null };
     // The editor toolbar center is 13 pt below the window's top edge.
-    for (const [provider, width] of [['codex', 310], ['claude', 233], ['antigravity', 310]]) {
+    for (const [provider, width] of [['codex', 310], ['claude', 233], ['antigravity', 310], ['t3code', 310]]) {
       state.provider = provider;
       for (const zoom of [1, 0.8, 1.4]) {
         state.zoom = zoom;
@@ -592,7 +592,7 @@ const assert = require('node:assert');
       }
     }
     row.amount = '$17.88';
-    for (const [provider, width] of [['claude', 234], ['antigravity', 310]]) {
+    for (const [provider, width] of [['claude', 234], ['antigravity', 310], ['t3code', 310]]) {
       state.provider = provider;
       row.contextWindow = 200000;
       row.latest.input = 200000;

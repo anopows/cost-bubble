@@ -1,9 +1,13 @@
 //! Locate the free stretch between controls using AX roles and frames only.
-use super::{ax_attr, ax_bounds, ax_children, ax_string, kCFBooleanTrue, CfOwned, Provider, Rect};
+use super::{
+    ax_attr, ax_bounds, ax_children, ax_children_checked, ax_string, kCFBooleanTrue, CfOwned,
+    Provider, Rect,
+};
 
 #[derive(Default)]
 pub(super) struct Toolbar {
     popups: Vec<CfOwned>,
+    overlay: bool,
 }
 
 // Claude's toolbar is a sibling below the text box. Its wrapper can overlap
@@ -24,7 +28,7 @@ fn control_center(provider: Provider, card: Rect, popup: Rect) -> Option<f64> {
     let offset = center - card.max_y();
     let valid = match provider {
         Provider::Claude => (13.0..=45.0).contains(&offset),
-        Provider::Antigravity => (-42.0..=-13.0).contains(&offset),
+        Provider::Antigravity | Provider::T3Code => (-42.0..=-13.0).contains(&offset),
         Provider::Codex => false,
     };
     valid.then_some(center)
@@ -36,7 +40,11 @@ fn toolbar_slot(card: Rect, center: f64, mut controls: Vec<Rect>) -> Option<Rect
     let y = (center - 13.0).round();
     let height = 28.0;
     controls.retain(|r| {
-        !r.is_empty() && r.y < y + height && r.max_y() > y && r.max_x() > card.x && r.x < card.max_x()
+        !r.is_empty()
+            && r.y < y + height
+            && r.max_y() > y
+            && r.max_x() > card.x
+            && r.x < card.max_x()
     });
     controls.sort_by(|a, b| a.x.total_cmp(&b.x));
     let mut end = controls.first()?.max_x();
@@ -57,10 +65,102 @@ fn toolbar_slot(card: Rect, center: f64, mut controls: Vec<Rect>) -> Option<Rect
     best
 }
 
+fn picker_role(role: &str) -> bool {
+    matches!(
+        role,
+        "AXMenu"
+            | "AXMenuItem"
+            | "AXListBox"
+            | "AXDialog"
+            | "AXSystemDialog"
+            | "AXPopover"
+            | "AXSheet"
+    )
+}
+
+enum Measurement {
+    Hidden,
+    Visible(Option<String>, Option<Rect>),
+}
+
+// Wide layout groups span the free space. Measure controls and visible
+// leaves only. An incomplete traversal cannot prove that a gap is safe.
+fn t3_slot<N>(
+    card: Rect,
+    mut stack: Vec<N>,
+    popups: &mut Vec<N>,
+    inspect: impl Fn(&N) -> Measurement,
+    children: impl Fn(&N) -> Option<Vec<N>>,
+) -> Option<Rect> {
+    let mut bounds = Vec::new();
+    let mut center = None;
+    for _ in 0..128 {
+        let Some(node) = stack.pop() else { break };
+        let Measurement::Visible(role, rect) = inspect(&node) else {
+            continue;
+        };
+        let rect = rect?;
+        if ![rect.x, rect.y, rect.width, rect.height]
+            .into_iter()
+            .all(f64::is_finite)
+            || rect.width < 0.
+            || rect.height < 0.
+        {
+            return None;
+        }
+        // The highest possible popup center is 42 pt above the bottom edge.
+        if rect.is_empty()
+            || rect.max_y() <= card.max_y() - 55.
+            || rect.y >= card.max_y() + 2.
+            || rect.max_x() <= card.x
+            || rect.x >= card.max_x()
+        {
+            continue;
+        }
+        match role?.as_str() {
+            "AXTextArea" | "AXWebArea" => continue,
+            "AXPopUpButton" | "AXComboBox" => {
+                center = center.or_else(|| control_center(Provider::T3Code, card, rect));
+                popups.push(node);
+            }
+            "AXButton" | "AXCheckBox" | "AXRadioButton" | "AXLink" | "AXSwitch"
+            | "AXStaticText" | "AXImage" => {}
+            _ => {
+                let nested = children(&node)?;
+                if !nested.is_empty() {
+                    stack.extend(nested);
+                    continue;
+                }
+            }
+        }
+        bounds.push(rect);
+    }
+    if !stack.is_empty() {
+        return None;
+    }
+    toolbar_slot(card, center.unwrap_or(card.max_y() - 25.), bounds)
+}
+
 impl Toolbar {
     pub(super) fn measure(&mut self, provider: Provider, editor: &CfOwned) -> Option<Rect> {
         self.popups.clear();
         let card = ax_bounds(editor)?;
+        if provider == Provider::T3Code {
+            return t3_slot(
+                card,
+                ax_children_checked(editor)?,
+                &mut self.popups,
+                |node| {
+                    if ax_attr(node, "AXHidden")
+                        .is_some_and(|v| v.as_ptr() == unsafe { kCFBooleanTrue })
+                    {
+                        return Measurement::Hidden;
+                    }
+                    Measurement::Visible(ax_string(node, "AXRole"), ax_bounds(node))
+                },
+                ax_children_checked,
+            );
+        }
         let children = if provider == Provider::Claude {
             let parent = ax_attr(editor, "AXParent")?;
             let row = ax_children(&parent)
@@ -88,16 +188,168 @@ impl Toolbar {
         toolbar_slot(card, center?, bounds)
     }
 
+    // Electron also renders menus in portals outside the input card. Hit
+    // test the provider underneath the overlay, including the floating strip.
+    pub(super) fn check_overlay(&mut self, app: &CfOwned, card: Rect, slot: Option<Rect>) {
+        let area = slot.unwrap_or(Rect {
+            x: card.x,
+            y: card.y - 46.,
+            width: card.width,
+            height: 36.,
+        });
+        self.overlay = [area.x + 2., area.x + area.width / 2., area.max_x() - 2.]
+            .into_iter()
+            .any(|x| {
+                let mut hit = super::ax_hit(app, x, area.mid_y());
+                for _ in 0..10 {
+                    let Some(node) = hit else { break };
+                    let role = ax_string(&node, "AXRole").unwrap_or_default();
+                    if matches!(role.as_str(), "AXWebArea" | "AXApplication") {
+                        break;
+                    }
+                    let subrole = ax_string(&node, "AXSubrole").unwrap_or_default();
+                    if picker_role(&role) || picker_role(&subrole) {
+                        return true;
+                    }
+                    hit = ax_attr(&node, "AXParent");
+                }
+                false
+            });
+    }
+
     pub(super) fn menu_open(&self) -> bool {
-        self.popups.iter().any(|button| {
-            ax_attr(button, "AXExpanded").is_some_and(|v| v.as_ptr() == unsafe { kCFBooleanTrue })
-        })
+        self.overlay
+            || self.popups.iter().any(|button| {
+                ax_attr(button, "AXExpanded")
+                    .is_some_and(|v| v.as_ptr() == unsafe { kCFBooleanTrue })
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t3_nested_controls_clear_the_gap_and_track_model_width() {
+        let card = Rect {
+            x: -2200.,
+            y: 1310.,
+            width: 860.,
+            height: 110.,
+        };
+        let button = |x, width| Rect {
+            x,
+            y: 1381.,
+            width,
+            height: 28.,
+        };
+        let measure = |width| {
+            let mut popups = Vec::new();
+            let slot = t3_slot(
+                card,
+                vec![0],
+                &mut popups,
+                |i| {
+                    let (role, bounds) = match i {
+                        0 | 1 => ("AXGroup", card),
+                        2 => ("AXTextArea", card),
+                        3 => ("AXPopUpButton", button(-2150., width)),
+                        4 => ("AXButton", button(-1505., 34.)),
+                        5 => ("AXComboBox", button(-1460., 80.)),
+                        _ => unreachable!(),
+                    };
+                    Measurement::Visible(Some(role.into()), Some(bounds))
+                },
+                |i| match i {
+                    0 => Some(vec![1, 2]),
+                    1 => Some(vec![3, 4, 5]),
+                    _ => panic!("must prune editor and buttons"),
+                },
+            );
+            assert_eq!(popups, [5, 3]);
+            slot
+        };
+        assert_eq!(
+            measure(212.),
+            Some(Rect {
+                x: -1933.,
+                y: 1382.,
+                width: 423.,
+                height: 28.
+            })
+        );
+        assert_eq!(measure(240.).unwrap().width, 395.);
+        assert_eq!(measure(575.).unwrap().width, 60.);
+        assert!(measure(576.).is_none());
+    }
+
+    #[test]
+    fn t3_unreadable_controls_and_subtrees_force_floating_placement() {
+        let card = Rect {
+            x: 0.,
+            y: 0.,
+            width: 400.,
+            height: 100.,
+        };
+        let button = |x| Rect {
+            x,
+            y: 60.,
+            width: 40.,
+            height: 30.,
+        };
+        let measure = |candidate| {
+            t3_slot(
+                card,
+                vec![0, 1, 2],
+                &mut Vec::new(),
+                |node| match node {
+                    0 => Measurement::Visible(Some("AXButton".into()), Some(button(0.))),
+                    1 => Measurement::Visible(Some("AXButton".into()), Some(button(360.))),
+                    _ => match candidate {
+                        "hidden" => Measurement::Hidden,
+                        "empty" => Measurement::Visible(
+                            None,
+                            Some(Rect {
+                                width: 0.,
+                                ..button(180.)
+                            }),
+                        ),
+                        "above" => Measurement::Visible(
+                            None,
+                            Some(Rect {
+                                y: 0.,
+                                ..button(180.)
+                            }),
+                        ),
+                        "bounds" => Measurement::Visible(Some("AXButton".into()), None),
+                        "role" => Measurement::Visible(None, Some(button(180.))),
+                        "children" => Measurement::Visible(Some("AXGroup".into()), Some(card)),
+                        _ => unreachable!(),
+                    },
+                },
+                |_| None,
+            )
+        };
+        for kind in ["role", "bounds", "children"] {
+            assert!(measure(kind).is_none(), "{kind}");
+        }
+        for kind in ["hidden", "empty", "above"] {
+            assert_eq!(measure(kind).unwrap().width, 310., "{kind}");
+        }
+    }
+
+    #[test]
+    fn t3_yields_to_overlay_pickers() {
+        for role in ["AXMenu", "AXDialog", "AXListBox"] {
+            let toolbar = Toolbar {
+                overlay: picker_role(role),
+                ..Default::default()
+            };
+            assert!(toolbar.menu_open());
+        }
+        assert!(!picker_role("AXGroup"));
+    }
 
     #[test]
     fn claude_uses_the_sibling_row_below_the_input() {

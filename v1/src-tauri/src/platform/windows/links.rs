@@ -36,7 +36,7 @@ impl Links {
                         provider,
                         format!(
                             "Could not open the {} link: {}",
-                            provider.as_str(),
+                            provider.display_name(),
                             e.message()
                         ),
                     ));
@@ -50,15 +50,15 @@ impl Links {
     }
 
     pub fn open(&self, provider: Provider, url: &str) -> Result<(), String> {
-        let prefix = match provider {
-            Provider::Codex => "codex://threads/",
-            Provider::Claude => "claude://claude.ai/epitaxy/local_",
+        let valid = match provider {
+            Provider::T3Code => super::super::routes::valid_t3_link(url),
+            Provider::Codex => url.strip_prefix("codex://threads/")
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
+            Provider::Claude => url.strip_prefix("claude://claude.ai/epitaxy/local_")
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
             _ => return Err("Unsupported chat link".into()),
         };
-        if !url
-            .strip_prefix(prefix)
-            .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
-        {
+        if !valid {
             return Err("Invalid chat link".into());
         }
         self.requests

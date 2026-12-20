@@ -47,7 +47,7 @@ const pages: Record<RowPart, string> = {
   title: 'main', price: 'mix', today: 'threads', tokens: 'tokens', cache: 'cache',
 };
 const exact = (n: number | null) => n == null ? '—' : n.toLocaleString();
-const labels = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity' };
+const labels = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity', t3code: 'T3 Code' };
 const money = (n: number | null) => (n === null ? '—' : esc(fmtCost(n)));
 const cost = (s: string, partial: boolean) => (partial ? '≥ ' : '') + esc(s);
 const pair = (label: string, value: string) =>

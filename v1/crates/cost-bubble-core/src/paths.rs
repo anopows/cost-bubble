@@ -7,6 +7,7 @@ pub struct AppPaths {
     pub home: PathBuf,
     pub support_dir: PathBuf,
     pub cache_dir: PathBuf,
+    pub t3_home: PathBuf,
     pub codex_home: PathBuf,
     pub codex_logs_dir: PathBuf,
     extra_codex_logs: Vec<PathBuf>,
@@ -19,6 +20,10 @@ impl AppPaths {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let support_dir = Self::default_support_dir(&home);
         let cache_dir = Self::default_cache_dir(&home);
+        let t3_home = env::var_os("T3CODE_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".t3"));
         let codex_home = env::var_os("CODEX_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
@@ -38,6 +43,7 @@ impl AppPaths {
             home,
             support_dir,
             cache_dir,
+            t3_home,
             codex_home,
             codex_logs_dir,
             extra_codex_logs,
@@ -54,6 +60,7 @@ impl AppPaths {
             .join("Library")
             .join("Caches")
             .join("io.github.anopows.cost-bubble");
+        let t3_home = home.join(".t3");
         let codex_home = home.join(".codex");
         let codex_logs_dir = home.join("Library").join("Logs").join("com.openai.codex");
         let claude_config_dir = home.join(".claude");
@@ -61,6 +68,7 @@ impl AppPaths {
             home,
             support_dir,
             cache_dir,
+            t3_home,
             codex_home,
             codex_logs_dir,
             extra_codex_logs: vec![],
@@ -146,11 +154,35 @@ impl AppPaths {
     }
 
     pub fn usage_cache_path(&self) -> PathBuf {
-        self.cache_dir.join("usage-v3.json")
+        self.cache_dir.join("usage-v4.json")
     }
 
     pub fn review_index_path(&self) -> PathBuf {
         self.cache_dir.join("review-index-v2.json")
+    }
+
+    pub fn t3_userdata(&self) -> PathBuf {
+        self.t3_home.join("userdata")
+    }
+
+    pub fn t3_state_db(&self) -> PathBuf {
+        self.t3_userdata().join("statev2.sqlite")
+    }
+
+    pub fn t3_codex_samples(&self) -> PathBuf {
+        self.t3_userdata().join("usage/codex-samples")
+    }
+
+    // Scan the isolated stores by conversation ID. This also works for removed
+    // instances and older projections without an instance ID.
+    pub fn t3_acp_dirs(&self) -> Vec<PathBuf> {
+        let root = self.t3_userdata().join("providers/antigravity");
+        let mut dirs: Vec<_> = std::fs::read_dir(root).into_iter().flatten().flatten()
+            .map(|e| e.path().join("antigravity-acp"))
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        dirs
     }
 
     pub fn claude_projects_dir(&self) -> PathBuf {

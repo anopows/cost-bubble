@@ -50,6 +50,7 @@ fn provider(exe: &str) -> Option<Provider> {
     {
         "codex.exe" | "chatgpt.exe" => Some(Provider::Codex),
         "claude.exe" | "claude-desktop.exe" => Some(Provider::Claude),
+        "t3 code (beta).exe" | "t3 code.exe" | "t3code.exe" => Some(Provider::T3Code),
         "antigravity.exe" => Some(Provider::Antigravity),
         _ => None,
     }
@@ -374,6 +375,10 @@ mod tests {
     #[test]
     fn matches_only_desktop_executables() {
         assert_eq!(provider(r"C:\Apps\Claude.exe"), Some(Provider::Claude));
+        for exe in [r"C:\Apps\T3 Code (Beta).exe", "T3 Code.exe", "T3CODE.EXE"] {
+            assert_eq!(provider(exe), Some(Provider::T3Code));
+        }
+        assert!(provider("t3code-helper.exe").is_none());
         assert_eq!(provider("CODEX.EXE"), Some(Provider::Codex));
         assert_eq!(provider("Antigravity.exe"), Some(Provider::Antigravity));
         assert_eq!(provider(r"C:\Codex\msedge.exe"), None);

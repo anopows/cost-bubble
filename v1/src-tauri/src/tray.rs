@@ -94,6 +94,7 @@ pub fn build_tray_menu(
             ("info_codex", "  Codex", s.codex.as_ref()),
             ("info_claude", "  Claude Code", s.claude.as_ref()),
             ("info_agy", "  Antigravity", s.antigravity.as_ref()),
+            ("info_t3code", "  T3 Code", s.t3code.as_ref()),
         ] {
             let text = match entry {
                 Some(e) if e.cost == Some(0.0) && !e.partial => continue,
@@ -207,12 +208,7 @@ pub fn popup_options_menu(app: &AppHandle, options: OptionsMenu) {
     }
     #[cfg(target_os = "macos")]
     if let Some((provider, checked)) = options.remember_position {
-        use crate::platform::Provider;
-        let label = match provider {
-            Provider::Codex => "Remember custom position in Codex",
-            Provider::Claude => "Remember custom position in Claude Code",
-            Provider::Antigravity => "Remember custom position in Antigravity",
-        };
+        let label = format!("Remember custom position in {}", provider.display_name());
         if let Ok(item) = CheckMenuItem::with_id(
             app, "opt_remember_position", label,
             true, checked, None::<&str>,

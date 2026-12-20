@@ -69,6 +69,8 @@ pub struct Prefs {
     pub remember_claude_position: bool,
     #[cfg(target_os = "macos")]
     pub remember_antigravity_position: bool,
+    #[cfg(target_os = "macos")]
+    pub remember_t3code_position: bool,
     pub drag_offsets: HashMap<String, DragOffset>,
 }
 
@@ -90,6 +92,8 @@ impl Default for Prefs {
             remember_claude_position: false,
             #[cfg(target_os = "macos")]
             remember_antigravity_position: false,
+            #[cfg(target_os = "macos")]
+            remember_t3code_position: false,
             drag_offsets: HashMap::new(),
         }
     }
@@ -105,6 +109,7 @@ impl Prefs {
             Provider::Codex => self.remember_codex_position,
             Provider::Claude => self.remember_claude_position,
             Provider::Antigravity => self.remember_antigravity_position,
+            Provider::T3Code => self.remember_t3code_position,
         }
     }
 
@@ -113,6 +118,7 @@ impl Prefs {
             Provider::Codex => self.remember_codex_position = remember,
             Provider::Claude => self.remember_claude_position = remember,
             Provider::Antigravity => self.remember_antigravity_position = remember,
+            Provider::T3Code => self.remember_t3code_position = remember,
         }
     }
 }
@@ -170,4 +176,15 @@ impl Prefs {
             336.0
         }
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn t3_position_is_opt_in_for_existing_preferences() {
+    let mut prefs: Prefs = serde_json::from_str(r#"{"remember_codex_position":true}"#).unwrap();
+    assert!(prefs.remembers_position(Provider::Codex));
+    assert!(!prefs.remembers_position(Provider::T3Code));
+    prefs.set_remember_position(Provider::T3Code, true);
+    let restored: Prefs = serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+    assert!(restored.remembers_position(Provider::T3Code));
 }

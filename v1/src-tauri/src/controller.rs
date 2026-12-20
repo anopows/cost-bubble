@@ -129,6 +129,22 @@ fn session_candidates(
     chats
 }
 
+// Read every descendant from the direct report, never from another folded row.
+pub(crate) fn inclusive_report(
+    raw: &HashMap<String, Usage>,
+    sessions: &HashMap<String, SpendDetail>,
+) -> HashMap<String, Usage> {
+    let mut result = raw.clone();
+    for (parent, detail) in sessions {
+        let helpers = detail.helpers.as_deref().unwrap_or_default();
+        if helpers.iter().any(|h| raw.contains_key(&h.id)) {
+            let own = raw.get(parent).cloned().unwrap_or_default();
+            result.insert(parent.clone(), own.including_helpers(helpers, raw));
+        }
+    }
+    result
+}
+
 fn now_unix() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -293,7 +309,7 @@ pub enum WorkerResult {
     Reports {
         provider: Provider,
         lifetime: HashMap<String, Usage>,
-        today: HashMap<String, Usage>,
+        daily: cost_bubble_core::t3_usage::DailyActivity,
         overview: HashMap<String, SpendDetail>,
     },
     DailySummary(DailySummary),
@@ -681,7 +697,13 @@ impl HudController {
                             let delay = if provider == Provider::Claude { 3000 } else { 700 };
                             self.next_identity = Instant::now() + Duration::from_millis(delay);
                             self.scope = None;
-                            // Keep bubble visible on New Chat / draft screens across all 3 apps.
+                            // Only explicit T3 drafts can show the daily total.
+                            if provider == Provider::T3Code {
+                                self.idle_surface = false;
+                                self.hide_detail(app);
+                                self.hide_panel(app);
+                                continue;
+                            }
                             self.idle_surface = true;
                             self.current_title.clear();
                             self.refresh_list(provider);
@@ -700,10 +722,10 @@ impl HudController {
                 WorkerResult::Reports {
                     provider,
                     lifetime,
-                    today,
+                    daily,
                     overview,
                 } => {
-                    self.apply_reports(app, provider, lifetime, today, overview);
+                    self.apply_reports(app, provider, lifetime, daily, overview);
                     self.report_pending.remove(&provider);
                     self.report_time.insert(provider, Instant::now());
                 }
@@ -773,75 +795,21 @@ impl HudController {
         }
     }
 
-    fn inclusive_report(
-        &self,
-        raw: &HashMap<String, Usage>,
-        provider: Provider,
-    ) -> HashMap<String, Usage> {
-        if provider == Provider::Claude {
-            return raw.clone();
-        }
-        let Some(sessions) = self.activity.get(&provider) else {
-            return raw.clone();
-        };
-        let mut result = raw.clone();
-        for (parent, detail) in sessions {
-            let children: Vec<Usage> = detail
-                .helpers
-                .as_deref()
-                .unwrap_or(&[])
-                .iter()
-                .filter_map(|h| raw.get(&h.id).cloned())
-                .collect();
-            if children.is_empty() {
-                continue;
-            }
-            let own = raw.get(parent).cloned().unwrap_or_default();
-            let mut combined = own.including(&children);
-            combined.agents = detail.helpers.iter().flatten().filter_map(|helper| {
-                let usage = raw.get(&helper.id)?;
-                Some(SessionHelper { calls: usage.calls, cost: usage.cost, ..helper.clone() })
-            }).collect();
-            result.insert(parent.clone(), combined);
-        }
-        result
-    }
-
     fn apply_reports(
         &mut self,
         app: &AppHandle,
         provider: Provider,
         lifetime: HashMap<String, Usage>,
-        today: HashMap<String, Usage>,
+        daily: cost_bubble_core::t3_usage::DailyActivity,
         overview: HashMap<String, SpendDetail>,
     ) {
-        self.activity.insert(provider, overview);
-        let folded_life = self.inclusive_report(&lifetime, provider);
-        self.reports.insert(provider, folded_life);
-
-        let total_summary = if today.is_empty() {
-            DailyTotal {
-                cost: Some(0.0),
-                partial: false,
-            }
-        } else {
-            let known: Vec<f64> = today.values().filter_map(|u| u.cost).collect();
-            let partial = known.len() < today.len()
-                || today.values().any(|u| u.partial_cost == Some(true));
-            if known.is_empty() {
-                DailyTotal {
-                    cost: None,
-                    partial: false,
-                }
-            } else {
-                DailyTotal {
-                    cost: Some(known.iter().sum()),
-                    partial,
-                }
-            }
+        let today = &daily.sessions[provider.as_str()];
+        let fold = |raw: &HashMap<String, Usage>| {
+            if provider == Provider::Claude { raw.clone() } else { inclusive_report(raw, &overview) }
         };
-
-        let folded_today = self.inclusive_report(&today, provider);
+        self.reports.insert(provider, fold(&lifetime));
+        let folded_today = fold(today);
+        self.activity.insert(provider, overview);
         let child_ids: HashSet<String> = if provider != Provider::Claude {
             self.activity
                 .get(&provider)
@@ -862,35 +830,18 @@ impl HudController {
         if self.daily_ids.get(&provider) != Some(&ids) {
             self.next_list = Instant::now();
         }
-        self.raw_daily_total.insert(provider, total_summary.clone());
+        for app in Provider::ALL {
+            if let Some(total) = app.daily(&daily.summary) {
+                self.raw_daily_total.insert(app, total.clone());
+            }
+        }
         self.daily_ids.insert(provider, ids);
         self.daily_reports.insert(provider, folded_today);
 
-        if let Some(ref mut summary) = self.daily_summary {
-            match provider {
-                Provider::Codex => summary.codex = Some(total_summary),
-                Provider::Claude => summary.claude = Some(total_summary),
-                Provider::Antigravity => summary.antigravity = Some(total_summary),
-            }
-            let entries = [
-                summary.codex.as_ref(),
-                summary.claude.as_ref(),
-                summary.antigravity.as_ref(),
-            ];
-            let known: Vec<f64> = entries.iter().filter_map(|e| e.and_then(|t| t.cost)).collect();
-            let any_missing = entries.iter().any(|e| e.is_none_or(|t| t.cost.is_none()));
-            let any_partial = entries.iter().any(|e| e.is_some_and(|t| t.partial));
-            summary.total = if known.is_empty() || (any_missing && known.iter().all(|v| *v == 0.0)) {
-                DailyTotal {
-                    cost: None,
-                    partial: false,
-                }
-            } else {
-                DailyTotal {
-                    cost: Some(known.iter().sum()),
-                    partial: any_partial || any_missing,
-                }
-            };
+        // Attribution can move between apps after an import. Replace all
+        // subtotals together so a newly claimed call cannot count twice.
+        if self.daily_summary.as_ref() != Some(&daily.summary) {
+            self.daily_summary = Some(daily.summary);
             self.update_tray_ui(app);
         }
     }
@@ -1037,7 +988,7 @@ impl HudController {
     }
 
     fn update_identity(&mut self, provider: Provider, route: &str, app_id: &str) {
-        if matches!(provider, Provider::Antigravity | Provider::Claude) && route == "new" {
+        if matches!(provider, Provider::Antigravity | Provider::Claude | Provider::T3Code) && route == "new" {
             if !self.idle_surface || self.scope.is_some() {
                 self.scope = None;
                 self.idle_surface = true;
@@ -1117,19 +1068,19 @@ impl HudController {
         let engine = Arc::clone(&self.engine);
         let inbox = Arc::clone(&self.inbox);
         thread::spawn(move || {
-            let (lifetime, today, overview) = {
+            let (lifetime, daily, overview) = {
                 let Ok(mut eng) = engine.lock() else { return };
                 let p = provider.as_str();
                 let life = eng.report(p, "lifetime");
                 let ov = eng.overview(p, false);
-                let tod = eng.report(p, "today");
+                let tod = eng.daily_activity(now_unix());
                 (life, tod, ov)
             };
             if let Ok(mut q) = inbox.lock() {
                 q.push(WorkerResult::Reports {
                     provider,
                     lifetime,
-                    today,
+                    daily,
                     overview,
                 });
             }
@@ -1144,7 +1095,7 @@ impl HudController {
         let Some(route) = self
             .active
             .as_deref()
-            .and_then(|s| s.split('/').next_back())
+            .and_then(|s| s.split_once('/').map(|(_, route)| route))
             .map(str::to_string)
         else {
             return;
@@ -1825,7 +1776,7 @@ impl HudController {
             if let Some(surface) = self.last_surface.as_ref() {
                 let offset = self.offset_for(surface);
                 let origin = if draft && !surface.codex_controls
-                    && surface.provider != Provider::Claude && offset.is_none()
+                    && !matches!(surface.provider, Provider::Claude | Provider::T3Code) && offset.is_none()
                 {
                     draft_origin(surface, compact_width, self.pill_frame.height, z)
                 } else {
@@ -2174,6 +2125,17 @@ impl HudController {
         self.locked_detail = None;
         self.detail_measured_height = None;
         if self.scope.as_deref() == Some(chat.id.as_str()) {
+            self.update_hover(app);
+            return;
+        }
+
+        if provider == Provider::T3Code {
+            let result = crate::platform::routes::t3_link(&AppPaths::system(), &chat.id)
+                .ok_or_else(|| "Couldn’t resolve this T3 Code thread".to_string())
+                .and_then(|url| self.platform.open_deep_link(provider, &url));
+            if let Err(msg) = result {
+                self.notice = Some((msg, Instant::now() + Duration::from_secs(2)));
+            }
             self.update_hover(app);
             return;
         }
@@ -2677,7 +2639,7 @@ mod placement_tests {
         let mut prefs = Prefs::default();
         let mut placement = Placement::default();
         let moved = DragOffset { x: 0., y: 54. };
-        for provider in [Provider::Claude, Provider::Antigravity] {
+        for provider in [Provider::Claude, Provider::T3Code, Provider::Antigravity] {
             s.provider = provider;
             s.app_id = provider.as_str().into();
             prefs.drag_offsets.insert(s.app_id.clone(), moved);
@@ -2796,7 +2758,7 @@ mod placement_tests {
         let mut s = codex();
         let moved = DragOffset { x: 20.0, y: 35.0 };
         assert_eq!(automatic_origin(&s, Some(&moved), 164.0, 39.0, 336.0), None);
-        for provider in [Provider::Claude, Provider::Antigravity] {
+        for provider in [Provider::Claude, Provider::T3Code, Provider::Antigravity] {
             s.provider = provider;
             assert_eq!(automatic_origin(&s, None, 164.0, 39.0, 336.0), None);
         }

@@ -37,7 +37,7 @@ export interface DisplayRow {
 }
 
 export interface PillState {
-  provider: 'codex' | 'claude' | 'antigravity';
+  provider: 'codex' | 'claude' | 'antigravity' | 't3code';
   partial: boolean;
   appearance: HudAppearance;
   visible: boolean;

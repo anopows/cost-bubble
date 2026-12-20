@@ -434,7 +434,8 @@ pub fn overview(
     catalog: &PricingCatalog,
     cache_path: Option<&Path>,
 ) -> HashMap<String, SpendDetail> {
-    let groups = match provider {
+    let mut groups = match provider {
+        "t3code" => crate::t3_sessions::index(paths).helpers.clone(),
         "codex" => codex_helpers(paths),
         "antigravity" => agy_helpers(&paths.antigravity_summaries_db()),
         "claude" => {
@@ -469,7 +470,29 @@ pub fn overview(
             .collect();
     }
 
-    let calls_by_session = local_usage::provider_calls(provider, paths, cache_path);
+    // Keep native Claude helpers as leaves in the activity tree. Their calls
+    // already belong to the parent's direct ledger total. A slash cannot occur
+    // in a real T3 thread ID, so folding cannot add their costs a second time.
+    let mut calls_by_session = HashMap::new();
+    let mut native_helpers = HashSet::new();
+    for (session, data) in crate::t3_usage::Ledger::read(paths, cache_path, Some(provider))
+        .into_sessions(provider)
+    {
+        for (path, calls) in data.helpers {
+            if calls.is_empty() {
+                continue;
+            }
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            let id = format!("{session}/claude/{stem}");
+            let role = local_usage::claude_helper_role(&path);
+            groups.entry(session.clone()).or_default().push(make_helper(
+                &id, &[role.as_deref()], role.as_deref(), None,
+            ));
+            native_helpers.insert(id.clone());
+            calls_by_session.entry(id).or_insert_with(Vec::new).extend(calls);
+        }
+        calls_by_session.insert(session, data.main);
+    }
     // A successfully scanned guardian with no remaining calls adds no
     // usage. Keep reviewers with unknown pricing or an unreadable source.
     let empty: HashSet<_> = calls_by_session.iter()
@@ -483,7 +506,8 @@ pub fn overview(
     let mut latest_ts: HashMap<String, f64> = HashMap::new();
     let mut models: HashMap<String, String> = HashMap::new();
 
-    for (session, calls) in calls_by_session {
+    for (session, mut calls) in calls_by_session {
+        calls.sort_by(|a, b| a.ts.partial_cmp(&b.ts).unwrap_or(std::cmp::Ordering::Equal));
         for call in calls {
             if call.estimated {
                 continue;
@@ -535,7 +559,7 @@ pub fn overview(
     });
     let day_start = today_start(Some(now_ts));
     let mut all_sessions: HashSet<String> = groups.keys().cloned().collect();
-    all_sessions.extend(events.keys().cloned());
+    all_sessions.extend(events.keys().filter(|k| !native_helpers.contains(*k)).cloned());
 
     let mut result = HashMap::new();
     for session in all_sessions {

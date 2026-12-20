@@ -297,6 +297,9 @@ pub fn parse_calls(database: &Path) -> rusqlite::Result<Vec<CallRecord>> {
             }
         }
         calls.push(CallRecord {
+            billing_provider: "antigravity".into(),
+            t3_thread_id: None,
+            turn_id: None,
             id: Some(req_id),
             rid: None,
             ts,

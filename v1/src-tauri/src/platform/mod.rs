@@ -10,8 +10,7 @@ pub mod linux;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-mod routes;
+pub(crate) mod routes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -19,14 +18,36 @@ pub enum Provider {
     Codex,
     Claude,
     Antigravity,
+    T3Code,
 }
 
 impl Provider {
+    pub const ALL: [Self; 4] = [Self::Codex, Self::Claude, Self::Antigravity, Self::T3Code];
+
+    pub fn daily(self, summary: &cost_bubble_core::DailySummary) -> Option<&cost_bubble_core::DailyTotal> {
+        match self {
+            Self::Codex => summary.codex.as_ref(),
+            Self::Claude => summary.claude.as_ref(),
+            Self::Antigravity => summary.antigravity.as_ref(),
+            Self::T3Code => summary.t3code.as_ref(),
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Provider::Codex => "codex",
             Provider::Claude => "claude",
             Provider::Antigravity => "antigravity",
+            Provider::T3Code => cost_bubble_core::t3_sessions::PROVIDER,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+            Self::Antigravity => "Antigravity",
+            Self::T3Code => cost_bubble_core::t3_sessions::DISPLAY_NAME,
         }
     }
 }

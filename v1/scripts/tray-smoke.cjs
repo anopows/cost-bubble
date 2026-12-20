@@ -30,12 +30,12 @@ const { webkit, chromium } = require('playwright-core'),
           if (cmd === 'update_status') return { checked: true };
           if (cmd === 'tray_height') window.trayHeight = o.height;
           if (cmd === 'update_action' || cmd === 'install_update') window.commands.push(o?.version || cmd);
-          if (cmd === 'access_status') return [!window.denied, false, false];
+          if (cmd === 'access_status') return [!window.denied, false, !!window.focusChip];
           if (cmd === 'tray_snapshot')
             return {
               hidden: false,
               zoom: 1,
-              amount: '$36.85',
+              amount: window.t3 ? '$56.85' : '$36.85',
               hours: [
                 0, 0.1, 1, 0.1, 0, 1.6, 2.2, 0, 3, 0.9, 2, 4, 3.5, 0.7, 2, 1.6, 5, 4.8, 2, 1, 1.35,
               ],
@@ -55,6 +55,12 @@ const { webkit, chromium } = require('playwright-core'),
                   rows: [{ title: 'One chat', amount: '$1.00', cost: 1 }],
                 },
                 { name: 'Antigravity', amount: window.providerPrice ?? '$0.00', rows: [] },
+                {
+                  name: 'T3 Code', amount: window.t3 ? '$20.00' : '$0.00',
+                  rows: window.t3 ? Array.from({length: 20}, (_, i) => ({
+                    title: 'Thread ' + i, amount: '$1.00', cost: 1,
+                  })) : [],
+                },
               ],
             };
           if (cmd === 'hud_command' || cmd === 'tray_action') window.commands.push(o.cmd || o.action);
@@ -66,7 +72,10 @@ const { webkit, chromium } = require('playwright-core'),
     assert(await p.isVisible('.graph'));
     const prices = p.locator('.app .price');
     assert.equal(await prices.first().innerText(), '$35.85');
-    assert(await prices.last().isHidden());
+    assert.equal(await prices.count(), 4);
+    const agy = p.locator('.app[data-id="2"]');
+    const t3 = p.locator('.app[data-id="3"]');
+    assert(await agy.isHidden() && await t3.isHidden());
     assert.equal(await p.locator('.app:visible').count(), 2);
     await p.waitForFunction(() => window.trayHeight < 410);
     const height = await p.evaluate(() => window.trayHeight);
@@ -77,7 +86,7 @@ const { webkit, chromium } = require('playwright-core'),
         window.handlers['tray-open']({});
       }, price);
       await p.waitForFunction((v) => document.querySelector('.app[data-id="2"] .price').textContent === v, price);
-      assert.equal(await p.locator('.app').last().isVisible(), price !== '$0.00');
+      assert.equal(await agy.isVisible(), price !== '$0.00');
       await p.waitForFunction((h) => window.trayHeight === h, height + (price === '$0.00' ? 0 : 36));
     }
     const quit = await p.locator('#quit').boundingBox();
@@ -121,9 +130,37 @@ const { webkit, chromium } = require('playwright-core'),
     });
     await p.waitForFunction(h => window.trayHeight === h, height + 36);
     await p.setViewportSize({ width: 324, height: height + 36 });
-    await p.locator('.app').last().click();
+    await agy.click();
     assert.match(await p.innerText('#sessions'), /No recorded/);
-    await p.evaluate(() => window.handlers['tray-open']({}));
+    await p.evaluate(() => {
+      window.t3 = true;
+      window.handlers['tray-open']({});
+    });
+    await p.waitForSelector('#count:text("57 sessions")');
+    const fourRows = height + 72;
+    await p.waitForFunction(h => window.trayHeight === h, fourRows);
+    await p.setViewportSize({width: 324, height: fourRows});
+    assert(await p.locator('#quit').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+    await p.evaluate(() => {
+      window.focusChip = true;
+      window.handlers['tray-open']({});
+    });
+    await p.waitForFunction(h => window.trayHeight === h, fourRows + 33);
+    const fullHeight = await p.evaluate(() => window.trayHeight);
+    console.log({ height, fourRows, fullHeight });
+    assert(fullHeight <= 540);
+    await p.setViewportSize({width: 324, height: fullHeight});
+    assert.equal(await p.locator('.app:visible').count(), 4);
+    assert(await p.locator('#quit').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+    assert.equal(await t3.locator('.price').innerText(), '$20.00');
+    await t3.click();
+    assert.match(await p.innerText('.panel-title'), /T3 Code · \$20.00/);
+    assert.equal(await p.locator('.session').count(), 20);
+    assert(await p.locator('#sessions').evaluate(el => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop > 0 && el.scrollWidth === el.clientWidth;
+    }));
+    await p.click('#back');
     await p.click('#show');
     await p.click('#plus');
     await p.click('#minus');

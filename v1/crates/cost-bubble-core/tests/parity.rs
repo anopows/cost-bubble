@@ -286,6 +286,7 @@ fn presentation_decay_bands_helpers_and_breakdown_match_swift_tests() {
     // Hourly buckets + driver classification sanity
     let cat = pricing::load_bundled_snapshot();
     let call = CallRecord {
+        billing_provider: "claude".into(), t3_thread_id: None, turn_id: None,
         id: None, rid: None, ts: Some(clock), model: "claude-opus-4-6".into(),
         input: 90_000, output: 1_000, cr: 10_000, cw: 0, cw1h: 0,
         speed: "standard".into(), turn: None, window: None, estimated: false,

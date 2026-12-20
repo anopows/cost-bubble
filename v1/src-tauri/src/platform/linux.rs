@@ -292,6 +292,7 @@ fn classify_provider(wm_class: &str, executable: &str) -> Option<(Provider, Stri
         .chain(std::iter::once(exe.as_str()))
     {
         let provider = match id {
+            "com.t3tools.t3code" | "t3code" => Provider::T3Code,
             "antigravity" | "com.google.antigravity" => Provider::Antigravity,
             "claude"
             | "claude-desktop"
@@ -420,14 +421,15 @@ fn inspect_tree(
                     .iter()
                     .find_map(|key| attrs.get(*key).filter(|s| !s.is_empty()))
                 {
-                    result.saw_document_url = true;
-                    if result.route.is_none() {
+                    if result.route.is_none() && !(provider == Provider::T3Code && result.saw_document_url) {
                         result.route = parse_url_route(provider, url);
                     }
+                    result.saw_document_url = true;
                 }
             }
         }
-        let named_sidebar = label.eq_ignore_ascii_case("sidebar");
+        let named_sidebar = label.eq_ignore_ascii_case("sidebar")
+            || (provider == Provider::T3Code && label.eq_ignore_ascii_case("threads"));
         if result.sidebar.is_none()
             && (named_sidebar
                 || (provider == Provider::Codex
@@ -696,9 +698,9 @@ impl DesktopPlatform for LinuxPlatform {
         Some((x / self.scale, y / self.scale))
     }
 
-    fn open_deep_link(&self, _provider: Provider, url: &str) -> Result<(), String> {
+    fn open_deep_link(&self, provider: Provider, url: &str) -> Result<(), String> {
         gtk::gio::AppInfo::launch_default_for_uri(url, None::<&gtk::gio::AppLaunchContext>)
-            .map_err(|err| format!("Couldn’t open chat: {err}"))
+            .map_err(|_| format!("Couldn’t open the {} chat", provider.display_name()))
     }
 
     fn try_press_antigravity_sidebar(&self, chat_id: &str) -> bool {
@@ -938,10 +940,15 @@ mod tests {
                 "com.anthropic.claude com.anthropic.Claude",
                 Provider::Claude,
             ),
+            ("com.t3tools.t3code", Provider::T3Code),
+            ("T3Code t3code", Provider::T3Code),
             ("antigravity antigravity", Provider::Antigravity),
         ] {
             assert_eq!(classify_provider(class, "").map(|v| v.0), Some(expected));
         }
+        assert_eq!(classify_provider("", "/opt/bin/t3code").unwrap().0, Provider::T3Code);
+        assert!(classify_provider("chromium t3code", "/opt/bin/t3code").is_none());
+        assert!(classify_provider("t3code-helper", "").is_none());
         assert!(classify_provider("Navigator firefox", "/opt/claude").is_none());
         assert!(classify_provider("xterm XTerm", "/tmp/codex-build/xterm").is_none());
     }

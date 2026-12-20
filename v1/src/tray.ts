@@ -134,7 +134,7 @@ async function refresh() {
 button('.hero').onclick = () => (data ? details(-1) : refresh());
 document
   .querySelectorAll<HTMLButtonElement>('.app')
-  .forEach((el, i) => (el.onclick = () => details(i)));
+  .forEach((el) => (el.onclick = () => details(Number(el.dataset.id))));
 button('#back').onclick = overview;
 let trusted = true;
 let requested = false;

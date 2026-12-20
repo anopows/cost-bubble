@@ -13,7 +13,7 @@ use crate::local_database::open_read_only;
 use crate::local_usage::{self, round_n, DailySummary, SpendDetail, TokenDetail, Usage};
 use crate::paths::AppPaths;
 use crate::pricing::{self, PricingCatalog};
-use crate::usage_activity;
+use crate::{t3_sessions, t3_usage, usage_activity};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionIdentity {
@@ -180,6 +180,11 @@ pub fn recent_sessions(
     limit: usize,
     extra_ids: &HashSet<String>,
 ) -> Vec<RecentChat> {
+    if provider == "t3code" {
+        let mut requested = extra_ids.clone();
+        requested.insert(route.to_owned());
+        return t3_sessions::index(paths).recent(limit, &requested);
+    }
     if provider == "codex" {
         return codex_sessions::chats(&paths.codex_home, None, limit, extra_ids)
             .unwrap_or_default();
@@ -443,6 +448,10 @@ pub fn session_spend(
     catalog: &PricingCatalog,
     cache_path: Option<&Path>,
 ) -> SpendDetail {
+    if provider == "t3code" && t3_sessions::valid_thread_id(session) {
+        return usage_activity::overview(provider, paths, now, false, catalog, cache_path)
+            .remove(session).unwrap_or_default();
+    }
     if !valid_id(session) {
         return SpendDetail::default();
     }
@@ -505,6 +514,38 @@ pub fn session_spend(
     SpendDetail::default()
 }
 
+fn t3_detail(
+    paths: &AppPaths,
+    pt: &t3_sessions::ProviderThread,
+    cache_path: Option<&Path>,
+) -> Option<TokenDetail> {
+    let mut detail = pt.context_detail();
+    if detail.context.is_some() && detail.context_window.is_some() && detail.model.is_some() {
+        return Some(detail);
+    }
+    let native = pt.turns.last().and_then(|t| t.native.as_ref())
+        .or_else(|| pt.attempts.last()).or(pt.native.as_ref());
+    let fallback = native.filter(|id| t3_sessions::valid_thread_id(id)).and_then(|sid| match pt.driver {
+        "codex" => codex_sessions::detail(&paths.codex_home, sid).ok().flatten(),
+        "claude" if valid_id(sid) => claude_detail(paths, sid),
+        "antigravity" if valid_id(sid) => paths.t3_acp_dirs().into_iter().find_map(|root| {
+            let db = root.join("conversations").join(format!("{sid}.db"));
+            local_usage::conversation_detail(sid, paths, cache_path, &db)
+        }),
+        _ => None,
+    });
+    if let Some(native) = fallback {
+        detail.model = detail.model.or(native.model);
+        detail.context_window = detail.context_window.or(native.context_window);
+        if detail.context.is_none() || detail.context == native.context {
+            detail.context = native.context;
+            detail.cached_input = detail.cached_input.or(native.cached_input);
+            detail.fresh_input = detail.fresh_input.or(native.fresh_input);
+        }
+    }
+    (detail.context.is_some() || detail.model.is_some()).then_some(detail)
+}
+
 pub fn token_details(
     paths: &AppPaths,
     provider: &str,
@@ -514,11 +555,14 @@ pub fn token_details(
 ) -> HashMap<String, TokenDetail> {
     let mut results = HashMap::new();
     let mut seen = HashSet::new();
+    let index = (provider == "t3code").then(|| t3_sessions::index(paths));
     for sid in ids {
-        if !seen.insert(sid) || !valid_id(sid) {
+        if !seen.insert(sid) || (index.is_none() && !valid_id(sid)) {
             continue;
         }
         let item = match provider {
+            "t3code" => index.as_ref().and_then(|i| i.active(sid))
+                .and_then(|pt| t3_detail(paths, pt, cache_path)),
             "codex" => codex_sessions::detail(&paths.codex_home, sid).ok().flatten(),
             "claude" => claude_detail(paths, sid),
             "antigravity" => local_usage::antigravity_detail(sid, paths, cache_path),
@@ -538,6 +582,11 @@ pub fn token_details(
 }
 
 pub fn resolve_identity(paths: &AppPaths, provider: &str, route: &str) -> Option<SessionIdentity> {
+    if provider == "t3code" {
+        let index = t3_sessions::index(paths);
+        let thread = index.thread(route)?;
+        return Some(SessionIdentity { id: thread.id.clone(), title: thread.title.clone() });
+    }
     if provider == "codex" {
         let selected = if route == "current" {
             codex_sessions::selected_from_sources(&paths.codex_home, paths.codex_log_roots())?
@@ -610,7 +659,8 @@ impl SessionEngine {
     }
 
     pub fn list(&self, provider: &str, route: &str, extra_ids: &HashSet<String>) -> Vec<RecentChat> {
-        let allowed = (provider == "codex" && route == "current")
+        let allowed = (provider == "t3code" && t3_sessions::valid_thread_id(route))
+            || (provider == "codex" && route == "current")
             || (matches!(provider, "antigravity" | "claude") && route == "new")
             || valid_id(route);
         if !allowed {
@@ -634,6 +684,11 @@ impl SessionEngine {
         local_usage::session_report_with_hours(
             provider, &self.paths, "today", Some(now), &cat, None, Some(hours),
         )
+    }
+
+    pub fn daily_activity(&mut self, now: f64) -> t3_usage::DailyActivity {
+        let cat = self.catalog().clone();
+        t3_usage::daily_activity(&self.paths, Some(now), &cat, None)
     }
 
     pub fn daily_summary(&mut self) -> DailySummary {
