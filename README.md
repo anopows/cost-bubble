@@ -1,6 +1,6 @@
 # Cost Bubble
 
-See how much your AI chat is costing, how full your context is, and whether prompt caching is working in **Codex**, **Claude Code**, and **Antigravity**. Runs locally on macOS, Windows, and Linux.
+See how much your AI chat is costing, how full your context is, and whether prompt caching is working in **Codex**, **Claude Code**, **Antigravity**, and **T3 Code**. Runs locally on macOS, Windows, and Linux.
 
 [Install](#install) · [Warnings](#warnings) · [Cost breakdown](#cost-breakdown) · [How estimates work](#how-estimates-work)
 
@@ -18,7 +18,9 @@ On macOS, the numbers beside your input show **today’s estimated API cost for 
 
 <p><img src="docs/readme/antigravity.webp" width="800" alt="Antigravity toolbar showing $6.40, 128k tokens, 13% context usage underlined and 96% cache hits."></p>
 
-These examples use sample data and illustrated composers. As space shrinks, labels disappear first and warning icons take priority. If the controls leave no room, Claude Code and Antigravity fall back to a floating bubble and Codex hides the numbers until space returns. Hover over a floating bubble for details. Windows and Linux X11 use a two-line bubble.
+**T3 Code** shows the numbers in the main chat toolbar, even when a side chat is open.
+
+These examples use sample data and illustrated composers. As space shrinks, labels disappear first and warning icons take priority. If the controls leave no room, Claude Code, Antigravity, and T3 Code fall back to a floating bubble and Codex hides the numbers until space returns. Hover over a floating bubble for details. Windows and Linux X11 use a two-line bubble.
 
 ## Warnings
 
@@ -115,15 +117,15 @@ This works with npm install scripts disabled. If you switch npm prefixes, repeat
 
 Cost Bubble reads your local chat logs and estimates costs using public USD API prices from [LiteLLM](https://github.com/BerriAI/litellm) (with a built-in offline copy). Your chats stay on your machine. Subscription plans and actual bills may differ from API estimates.
 
-- **Daily totals** include usage recorded for the active app since local midnight, including CLI sessions in the same logs.
+- **Daily totals** include usage recorded for the active app since local midnight, including CLI sessions in the same logs. Calls made through T3 Code count toward T3 Code alone, even when a subagent uses a different provider.
 - **Subagents** count once under the parent chat. The free Codex automatic reviewer is excluded. In **Agents**, choose **Today** or **All time** to see the main chat, helpers and total for that period.
-- **≥** marks a partial total when a model price is missing. A dash means a value is unavailable.
+- **≥** marks a partial total when a model price or usage record is missing. A dash means a value is unavailable.
 
 <details>
 <summary>Controls, custom log paths, updates, and uninstall</summary>
 
 - **Move and resize** — Drag the bubble to reposition it. In the breakdown, click **−** or **+** to change the zoom. Click outside or select **×** to close it.
-- **Custom log directories** — Set `CODEX_HOME` or `CLAUDE_CONFIG_DIR` if your logs live outside the default locations.
+- **Custom log directories** — Set `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, or `T3CODE_HOME` if your logs live outside the default locations.
 - **Updates** — Versions 3.1.0 through 3.3.0 check GitHub at launch and daily. Run the installer again to upgrade from those versions. Version 4 checks at launch and hourly, and you can still check manually. Checks send no chat content or usage data.
   - **macOS 4.0 and later** — When an update is available, choose **Update & restart** in the menu bar. Cost Bubble verifies the download and signature, then replaces the app in its current folder. That folder must be writable. The previous app stays in a hidden `.cost-bubble-backup-*` folder beside the app. The **View** link inside the bubble opens release notes.
   - **Windows and Linux** — Use the tray link to open the release page and download the installer.
@@ -136,4 +138,4 @@ Cost Bubble reads your local chat logs and estimates costs using public USD API 
 
 ---
 
-[Release notes](docs/release-4.1.1.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)
+[Release notes](docs/release-4.2.0.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)

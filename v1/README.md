@@ -37,7 +37,7 @@ npm --prefix v1 run tauri -- build --bundles app
 "v1/target/release/bundle/macos/Cost Bubble.app/Contents/MacOS/cost-bubble" --check-bundle
 ```
 
-On macOS, automatic placement measures the gap between controls in the Codex and Antigravity input bars or in the row below Claude Code’s input. Click the chip to toggle the breakdown. With less than 60 points available after padding, Codex hides the chip and the other two apps fall back to a floating strip. Manually positioned bubbles keep their hover behavior.
+On macOS, automatic placement measures the gap between controls in the Codex, Antigravity and T3 Code input bars or in the row below Claude Code’s input. Click the chip to toggle the breakdown. With less than 60 points available after padding, Codex hides the chip and the other apps fall back to a floating strip. Manually positioned bubbles keep their hover behavior.
 
 The active inline chip uses a transparent window with a two-point context underline. The native host restores blur and shadow for the expanded panel. Claude omits the word “tokens” in the narrower footer. WebKit drops labels first, then values as needed, while retaining warning icons.
 
@@ -53,7 +53,7 @@ For WebKit, replace `CHROMIUM_PATH` with `WEBKIT_PATH` pointing to the matching 
 
 ### Linux
 
-On Ubuntu 24.04, install the Debian package for your processor with `sudo apt install ./cost-bubble_4.1.1_amd64.deb` (or the `arm64` package). Launch **Cost Bubble** from the applications menu. The floating pill follows supported chat windows on X11. Hover over the bubble to see the cost breakdown. Click the bubble to keep it open. Click outside or select × to close it. On Wayland, the tray menu shows spend on desktops with StatusNotifier/AppIndicator support.
+On Ubuntu 24.04, install the Debian package for your processor with `sudo apt install ./cost-bubble_4.2.0_amd64.deb` (or the `arm64` package). Launch **Cost Bubble** from the applications menu. The floating pill follows supported chat windows on X11. Hover over the bubble to see the cost breakdown. Click the bubble to keep it open. Click outside or select × to close it. On Wayland, the tray menu shows spend on desktops with StatusNotifier/AppIndicator support.
 
 The pill and detail popups share an appearance. Choose **≡ → Appearance → Automatic, Light or Dark**. Automatic follows the system on macOS. On X11 it checks three pixels along the active provider’s top edge and uses the system preference when the result is ambiguous. A running X11 compositor supplies translucent surfaces. Without one, the HUD uses a solid fill with rounded corners.
 
@@ -75,6 +75,6 @@ dbus-run-session -- /usr/bin/python3 scripts/linux-wayland-smoke.py target/relea
 
 Build from a Visual Studio developer shell with the Rust MSVC toolchain, Node.js and WebView2 installed. In `v1`, run `npm ci` followed by `npm run tauri -- build --ci --bundles nsis`. The per-user installer is under `target/release/bundle/nsis/`.
 
-The Windows HUD follows the foreground Codex, Claude or Antigravity desktop window. With the pointer over the HUD, Ctrl + plus/minus adjusts zoom and Ctrl + 0 resets it. Windows UI Automation supplies the visible sidebar and document route. Codex can also use the desktop log, and Claude and Antigravity can match a unique recent session title. Chat selection uses registered Codex/Claude links or conversation controls exposed by Antigravity. Light, Dark and Automatic appearance are available in the HUD menu.
+The Windows HUD follows the foreground Codex, Claude, Antigravity or T3 Code desktop window. With the pointer over the HUD, Ctrl + plus/minus adjusts zoom and Ctrl + 0 resets it. Windows UI Automation supplies the visible sidebar and document route. Codex can also use the desktop log, and Claude and Antigravity can match a unique recent session title. Chat selection uses registered Codex, Claude or T3 Code links or conversation controls exposed by Antigravity. Light, Dark and Automatic appearance are available in the HUD menu.
 
 The Windows CI smoke test installs the NSIS package and runs `scripts/windows-smoke.ps1` in a fresh desktop account using a synthetic provider window and a temporary URI handler.
