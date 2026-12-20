@@ -131,8 +131,17 @@ impl Prefs {
         base.join("io.github.anopows.cost-bubble").join("prefs.json")
     }
 
-    pub fn load() -> Self {
-        Self::load_from(&Self::path())
+    pub fn load_for_startup(path: &Path, trusted: bool) -> Self {
+        let mut prefs = Self::load_from(path);
+        // Leave existing files intact when a new release adds defaulted fields.
+        if prefs.accessibility_available != trusted {
+            prefs.did_request_accessibility = trusted;
+            prefs.accessibility_available = trusted;
+            prefs.save_to(path);
+        } else if !path.exists() {
+            prefs.save_to(path);
+        }
+        prefs
     }
 
     pub fn load_from(path: &Path) -> Self {
@@ -176,6 +185,25 @@ impl Prefs {
             336.0
         }
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn startup_preserves_legacy_file_until_access_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.json");
+    let legacy = br#"{"accessibility_available":true,"did_request_accessibility":true}"#;
+    fs::write(&path, legacy).unwrap();
+    let prefs = Prefs::load_for_startup(&path, true);
+    assert!(!prefs.remembers_position(Provider::T3Code));
+    assert_eq!(fs::read(&path).unwrap(), legacy);
+
+    Prefs::load_for_startup(&path, false);
+    let revoked = Prefs::load_from(&path);
+    assert!(!revoked.accessibility_available && !revoked.did_request_accessibility);
+    Prefs::load_for_startup(&path, true);
+    let granted = Prefs::load_from(&path);
+    assert!(granted.accessibility_available && granted.did_request_accessibility);
 }
 
 #[cfg(all(test, target_os = "macos"))]

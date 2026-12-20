@@ -536,13 +536,7 @@ pub struct HudController {
 
 impl HudController {
     pub fn new(platform: Box<dyn DesktopPlatform>) -> Self {
-        let mut prefs = Prefs::load();
-        let trusted = platform.is_accessibility_trusted();
-        if trusted != prefs.accessibility_available {
-            prefs.did_request_accessibility = trusted;
-        }
-        prefs.accessibility_available = trusted;
-        prefs.save();
+        let prefs = Prefs::load_for_startup(&Prefs::path(), platform.is_accessibility_trusted());
 
         let paths = AppPaths::system();
         let engine = Arc::new(Mutex::new(SessionEngine::new(paths, true)));

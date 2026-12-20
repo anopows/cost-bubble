@@ -937,9 +937,13 @@ where
     F: FnOnce() -> Option<(Option<String>, Vec<CallRecord>)>,
 {
     let key = path.to_string_lossy().into_owned();
-    let Ok(sig) = file_signature(path) else {
+    let Ok(mut sig) = file_signature(path) else {
         return (None, false);
     };
+    // Refresh Antigravity entries made before the reader counted step-only requests.
+    if antigravity_context::is_acp_conversation(path) {
+        sig.push(1);
+    }
     if let Some(entry) = cache.get(&key) {
         if entry.sig == sig {
             return (Some(entry.clone()), false);

@@ -45,7 +45,6 @@ pub(crate) struct Turn {
     pub native: Option<String>,
     pub model: Option<String>,
     pub usage: Value,
-    pub turn_usage: Value,
     pub time: Option<f64>,
     ordinal: i64,
     pub executed: bool,
@@ -92,6 +91,17 @@ fn string(v: &Value) -> Option<String> {
     v.as_str()
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned)
+}
+
+// T3 assigns native IDs before the first call. Keep those IDs for ownership,
+// but only require billing evidence once the execution is no longer active.
+fn requires_evidence(row: &Row, p: &Value, has_execution_data: bool) -> bool {
+    let status = text(row, "status").or_else(|| string(&p["status"]));
+    match status.as_deref() {
+        Some("running" | "pending" | "queued") => false,
+        Some("completed") => true,
+        _ => has_execution_data,
+    }
 }
 
 fn driver(name: &str) -> Option<&'static str> {
@@ -270,14 +280,15 @@ impl Index {
                     pt.attempts.push(id.clone());
                 }
             }
-            if native.is_some() || text(r, "status").as_deref() == Some("completed") {
+            let executed = requires_evidence(r, &p, native.is_some());
+            if native.is_some() || executed {
                 let started = timestamp(r, "started_at", &p["startedAt"]);
                 let time = timestamp(r, "completed_at", &p["completedAt"]);
                 let attempt = Turn {
                     native: native.or_else(|| pt.native.clone()),
                     started,
                     time,
-                    executed: true,
+                    executed,
                     ..Default::default()
                 };
                 if let Some(id) = text(r, "attempt_id").or_else(|| text(r, "run_attempt_id")) {
@@ -294,10 +305,13 @@ impl Index {
             let time = timestamp(r, "completed_at", &p["completedAt"]).or_else(|| {
                 string(&p["tokenUsage"]["updatedAt"]).and_then(|s| parse_timestamp_str(&s))
             });
-            let executed = !p["turnTokenUsage"].is_null()
-                || !p["tokenUsage"].is_null()
-                || text(r, "status").as_deref() == Some("completed")
-                || !p["nativeTurnRef"]["nativeId"].is_null();
+            let executed = requires_evidence(
+                r,
+                &p,
+                !p["turnTokenUsage"].is_null()
+                    || !p["tokenUsage"].is_null()
+                    || !p["nativeTurnRef"]["nativeId"].is_null(),
+            );
             let Some(pt) = text(r, "provider_thread_id").and_then(|k| result.providers.get_mut(&k))
             else {
                 let id = text(r, "thread_id")?;
@@ -327,7 +341,6 @@ impl Index {
                 ordinal: r.get("ordinal").unwrap_or_default(),
                 model: string(&p["model"]).or_else(|| string(&p["turnTokenUsage"]["models"][0])),
                 usage: p["tokenUsage"].clone(),
-                turn_usage: p["turnTokenUsage"].clone(),
             });
             Some(())
         });

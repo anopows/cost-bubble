@@ -207,6 +207,11 @@ fn step_timestamp(blob: &[u8]) -> Option<f64> {
     None
 }
 
+pub(crate) fn is_acp_conversation(path: &Path) -> bool {
+    path.parent()
+        .is_some_and(|dir| dir.ends_with("antigravity-acp/conversations"))
+}
+
 /// Read deduplicated model-usage calls from an Antigravity conversation SQLite DB.
 pub fn parse_calls(database: &Path) -> rusqlite::Result<Vec<CallRecord>> {
     if !database.is_file() {
@@ -215,13 +220,13 @@ pub fn parse_calls(database: &Path) -> rusqlite::Result<Vec<CallRecord>> {
     let db = open_read_only(database)?;
     let mut stmt = db.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx")?;
     let rows: Vec<(i64, Vec<u8>)> = stmt
-        .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)))?
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?
         .filter_map(Result::ok)
         .collect();
-    if rows.is_empty() {
-        return Ok(Vec::new());
-    }
 
+    let acp = is_acp_conversation(database);
     let mut step_times: HashMap<i64, f64> = HashMap::new();
     if let Ok(mut step_stmt) = db.prepare("SELECT idx, metadata FROM steps ORDER BY idx") {
         if let Ok(step_iter) = step_stmt.query_map([], |row| {
@@ -237,6 +242,7 @@ pub fn parse_calls(database: &Path) -> rusqlite::Result<Vec<CallRecord>> {
 
     let mut calls = Vec::new();
     let mut seen = HashSet::new();
+    let mut models = HashMap::<u64, String>::new();
 
     for (idx, blob) in rows {
         let Ok(root_fields) = iter_fields(&blob) else {
@@ -261,32 +267,6 @@ pub fn parse_calls(database: &Path) -> rusqlite::Result<Vec<CallRecord>> {
         let Ok(Some(usage)) = field_bytes(chat_bytes, 4) else {
             continue;
         };
-        let input_tokens = field_varint(usage, 2).ok().flatten().unwrap_or(0) as i64;
-        let total_output = field_varint(usage, 3).ok().flatten();
-        let cache_write = field_varint(usage, 4).ok().flatten().unwrap_or(0) as i64;
-        let cache_read = field_varint(usage, 5).ok().flatten().unwrap_or(0) as i64;
-        let thinking = field_varint(usage, 9).ok().flatten().unwrap_or(0) as i64;
-        let response_out = field_varint(usage, 10).ok().flatten().unwrap_or(0) as i64;
-        let output_tokens = match total_output {
-            Some(v) => v as i64,
-            None => thinking + response_out,
-        };
-        if input_tokens == 0 && output_tokens == 0 {
-            continue;
-        }
-        let raw_id = field_bytes(usage, 11)
-            .ok()
-            .flatten()
-            .map(decode_text)
-            .unwrap_or_default();
-        let req_id = if !raw_id.is_empty() && !raw_id.chars().any(char::is_whitespace) {
-            raw_id
-        } else {
-            idx.to_string()
-        };
-        if !seen.insert(req_id.clone()) {
-            continue;
-        }
         let Ok((model, estimated)) = chat_model_name(chat_bytes) else {
             continue;
         };
@@ -296,25 +276,113 @@ pub fn parse_calls(database: &Path) -> rusqlite::Result<Vec<CallRecord>> {
                 ts = step_times.get(&(first_step as i64)).copied();
             }
         }
-        calls.push(CallRecord {
-            billing_provider: "antigravity".into(),
-            t3_thread_id: None,
-            turn_id: None,
-            id: Some(req_id),
-            rid: None,
-            ts,
+        if acp && !estimated && model != "unknown" {
+            if let Ok(Some(code)) = field_varint(usage, 1) {
+                models
+                    .entry(code)
+                    .and_modify(|known| {
+                        if *known != model {
+                            *known = "unknown".into();
+                        }
+                    })
+                    .or_insert_with(|| model.clone());
+            }
+        }
+        calls.extend(usage_call(
+            usage,
+            Some(idx),
             model,
-            input: input_tokens,
-            output: output_tokens,
-            cr: cache_read,
-            cw: cache_write,
-            cw1h: 0,
-            speed: "standard".to_string(),
-            turn: None,
-            window: chat_context_window(chat_bytes),
             estimated,
-        });
+            ts,
+            chat_context_window(chat_bytes),
+            &mut seen,
+        ));
     }
 
+    if !acp {
+        return Ok(calls);
+    }
+    // Antigravity ACP can store a context compaction request only in step metadata.
+    // Require a real request ID and resolve its model code within this conversation.
+    // Ordinary generations take precedence if the same request appears in both.
+    if let Ok(mut stmt) = db.prepare("SELECT metadata FROM steps WHERE step_type = 23 ORDER BY idx")
+    {
+        let steps = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+        for meta in steps.flatten() {
+            let Ok(Some(usage)) = field_bytes(&meta, 9) else {
+                continue;
+            };
+            let model = field_varint(usage, 1)
+                .ok()
+                .flatten()
+                .and_then(|code| models.get(&code))
+                .cloned()
+                .unwrap_or_else(|| "unknown".into());
+            calls.extend(usage_call(
+                usage,
+                None,
+                model,
+                false,
+                step_timestamp(&meta),
+                None,
+                &mut seen,
+            ));
+        }
+    }
     Ok(calls)
+}
+
+fn usage_call(
+    usage: &[u8],
+    fallback_id: Option<i64>,
+    model: String,
+    estimated: bool,
+    ts: Option<f64>,
+    window: Option<i64>,
+    seen: &mut HashSet<String>,
+) -> Option<CallRecord> {
+    let input_tokens = field_varint(usage, 2).ok().flatten().unwrap_or(0) as i64;
+    let total_output = field_varint(usage, 3).ok().flatten();
+    let cache_write = field_varint(usage, 4).ok().flatten().unwrap_or(0) as i64;
+    let cache_read = field_varint(usage, 5).ok().flatten().unwrap_or(0) as i64;
+    let thinking = field_varint(usage, 9).ok().flatten().unwrap_or(0) as i64;
+    let response_out = field_varint(usage, 10).ok().flatten().unwrap_or(0) as i64;
+    let output_tokens = match total_output {
+        Some(v) => v as i64,
+        None => thinking + response_out,
+    };
+    if input_tokens == 0 && output_tokens == 0 {
+        return None;
+    }
+    let raw_id = field_bytes(usage, 11)
+        .ok()
+        .flatten()
+        .map(decode_text)
+        .unwrap_or_default();
+    let req_id = if !raw_id.is_empty() && !raw_id.chars().any(char::is_whitespace) {
+        raw_id
+    } else {
+        fallback_id?.to_string()
+    };
+    if !seen.insert(req_id.clone()) {
+        return None;
+    }
+    Some(CallRecord {
+        billing_provider: "antigravity".into(),
+        t3_thread_id: None,
+        turn_id: None,
+        id: Some(req_id),
+        rid: None,
+        ts,
+        model,
+        input: input_tokens,
+        output: output_tokens,
+        cr: cache_read,
+        cw: cache_write,
+        cw1h: 0,
+        speed: "standard".to_string(),
+        turn: None,
+        window,
+        estimated,
+    })
 }

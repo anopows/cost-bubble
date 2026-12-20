@@ -427,8 +427,9 @@ impl Ledger {
         for pt in index.providers.values() {
             let session = self.session(pt.driver, "", Some(&pt.thread));
             for turn in pt.turns.iter().filter(|t| t.executed) {
-                let matched = session.covers(pt.driver, turn);
-                if !matched || turn.turn_usage["usageStatus"] == "partial" {
+                // Interrupted turns can have a partial T3 projection even when
+                // native billing records cover the execution.
+                if !session.covers(pt.driver, turn) {
                     session.unresolved.push(
                         turn.time
                             .or(turn.started)

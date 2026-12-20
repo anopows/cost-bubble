@@ -11,6 +11,17 @@ fn local_t3_smoke() {
     let mut engine = SessionEngine::new(paths.clone(), false);
     let now = chrono::Local::now().timestamp() as f64;
     let activity = engine.daily_activity(now);
+    let lifetime = engine.report("t3code", "lifetime");
+    eprintln!(
+        "lifetime_sessions={} lifetime_partial={} lifetime_unresolved={} lifetime_unknown={}",
+        lifetime.len(),
+        lifetime
+            .values()
+            .filter(|u| u.partial_cost == Some(true))
+            .count(),
+        lifetime.values().filter(|u| u.unresolved).count(),
+        lifetime.values().filter(|u| u.cost.is_none()).count(),
+    );
     let app_sum: f64 = activity
         .sessions
         .values()
@@ -155,7 +166,7 @@ fn agy(dir: &Path, id: &str) {
     db.execute_batch("CREATE TABLE gen_metadata(idx INTEGER,data BLOB)")
         .unwrap();
     let usage = [
-        vec![16, 192, 62, 24, 100, 40, 208, 15],
+        vec![8, 1, 16, 192, 62, 24, 100, 40, 208, 15],
         bytes(11, b"request"),
     ]
     .concat();
@@ -606,4 +617,144 @@ fn t3_claude_helpers_remain_agent_work_in_drivers_and_buckets() {
     assert_eq!(folded.calls, Some(3));
     close(folded.cost.unwrap(), 3. * one);
     close(day.hours.iter().sum(), 3. * one);
+}
+
+#[test]
+fn active_turns_keep_flushed_calls_without_requiring_execution_evidence() {
+    let (_tmp, paths, db) = setup();
+    clear_executions(&db);
+    db.execute_batch(r#"
+        ALTER TABLE orchestration_v2_projection_provider_turns ADD status TEXT;
+        ALTER TABLE orchestration_v2_projection_run_attempts ADD status TEXT;
+        INSERT INTO orchestration_v2_projection_run_attempts VALUES
+        ('live','c','{"nativeThreadId":"child","startedAt":"2026-12-11T11:59:00Z"}','running'),
+        ('pending','c','{"nativeThreadId":"child"}','pending'),
+        ('queued','c','{"nativeThreadId":"child"}','queued');
+        INSERT INTO orchestration_v2_projection_provider_turns VALUES
+        ('c','live','{"nativeTurnRef":{"nativeId":"live-turn"},"startedAt":"2026-12-11T11:59:00Z","tokenUsage":{"usedTokens":12}}','running');
+    "#).unwrap();
+    let cat = pricing::load_bundled_snapshot();
+    let read = || t3_usage::daily_activity(&paths, Some(now()), &cat, None);
+    let id = "thread:delegated-child";
+    let starting = read();
+    assert!(!starting.sessions["t3code"].contains_key(id));
+    assert!(!starting.summary.total.partial);
+
+    let dir = paths.t3_codex_samples().join("ff");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("child.jsonl"), codex("one", "live-turn", ASTRA)).unwrap();
+    let live = read();
+    let u = &live.sessions["t3code"][id];
+    assert_eq!(u.calls, Some(1));
+    assert!(u.cost.unwrap() > 0. && !u.unresolved && u.partial_cost != Some(true));
+    assert!(!live.summary.t3code.unwrap().partial && !live.summary.total.partial);
+}
+
+#[test]
+fn interrupted_partial_turn_uses_native_evidence_but_missing_completion_is_partial() {
+    let (_tmp, paths, db) = setup();
+    clear_executions(&db);
+    db.execute_batch(r#"
+        ALTER TABLE orchestration_v2_projection_provider_turns ADD status TEXT;
+        INSERT INTO orchestration_v2_projection_provider_turns VALUES
+        ('c',NULL,'{"nativeTurnRef":{"nativeId":"stopped"},"turnTokenUsage":{"usageStatus":"partial"}}','interrupted');
+    "#).unwrap();
+    let dir = paths.t3_codex_samples().join("ff");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("child.jsonl"), codex("one", "stopped", ASTRA)).unwrap();
+    let cat = pricing::load_bundled_snapshot();
+    let read = || t3_usage::daily_activity(&paths, Some(now()), &cat, None);
+    let id = "thread:delegated-child";
+    let stopped = read();
+    let u = &stopped.sessions["t3code"][id];
+    assert_eq!(u.calls, Some(1));
+    assert!(u.cost.unwrap() > 0. && !u.unresolved && u.partial_cost != Some(true));
+    assert!(!stopped.summary.t3code.unwrap().partial && !stopped.summary.total.partial);
+
+    db.execute_batch(r#"
+        INSERT INTO orchestration_v2_projection_provider_turns VALUES
+        ('c',NULL,'{"nativeTurnRef":{"nativeId":"missing"},"turnTokenUsage":{"usageStatus":"unavailable"}}','completed');
+    "#).unwrap();
+    let missing = read();
+    let m = &missing.sessions["t3code"][id];
+    assert_eq!(m.cost, u.cost);
+    assert!(m.unresolved);
+    assert_eq!(m.partial_cost, Some(true));
+    assert!(missing.summary.t3code.unwrap().partial && missing.summary.total.partial);
+}
+
+#[test]
+fn antigravity_running_turn_counts_calls_before_the_window_closes() {
+    let (_tmp, paths, db) = setup();
+    clear_executions(&db);
+    db.execute_batch(r#"
+        INSERT INTO orchestration_v2_projection_run_attempts VALUES
+        ('run','a','{"status":"running","nativeThreadId":"00000000-0000-4000-8000-000000000004"}');
+        INSERT INTO orchestration_v2_projection_provider_turns VALUES
+        ('a','run','{"status":"running","nativeTurnRef":{"nativeId":"session:turn:1"},"startedAt":"2026-12-11T11:59:00Z"}');
+    "#).unwrap();
+    let acp = paths
+        .t3_userdata()
+        .join("providers/antigravity/abcd/antigravity-acp/conversations");
+    agy(&acp, "00000000-0000-4000-8000-000000000004");
+    let cat = pricing::load_bundled_snapshot();
+    let read = || t3_usage::daily_activity(&paths, Some(now()), &cat, None);
+    let live = read();
+    let u = &live.sessions["t3code"]["parent"];
+    assert_eq!(u.calls, Some(1));
+    assert!(!u.unresolved && !live.summary.total.partial);
+    db.execute_batch(r#"
+        UPDATE orchestration_v2_projection_run_attempts SET payload_json=json_set(payload_json,'$.status','completed');
+        UPDATE orchestration_v2_projection_provider_turns SET payload_json=json_set(payload_json,
+            '$.status','completed','$.completedAt','2026-12-11T12:00:10Z','$.turnTokenUsage.usageStatus','unavailable');
+    "#).unwrap();
+    let done = read();
+    assert_eq!(done.sessions["t3code"]["parent"], *u);
+    assert!(!done.summary.total.partial);
+}
+
+#[test]
+fn antigravity_acp_step_only_request_is_priced_once_by_native_model_code() {
+    let (_tmp, paths, db) = setup();
+    clear_executions(&db);
+    let acp = paths
+        .t3_userdata()
+        .join("providers/antigravity/abcd/antigravity-acp/conversations");
+    let sid = "00000000-0000-4000-8000-000000000003";
+    agy(&acp, sid);
+    let native = Connection::open(acp.join(format!("{sid}.db"))).unwrap();
+    native
+        .execute_batch(
+            "CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)",
+        )
+        .unwrap();
+    let add = |model: u8, id: &[u8]| {
+        let usage = [vec![8, model, 16, 42, 24, 7, 40, 12], bytes(11, id)].concat();
+        let meta = [bytes(1, STAMP.as_bytes()), bytes(9, &usage)].concat();
+        native
+            .execute(
+                "INSERT INTO steps(step_type,metadata) VALUES (23,?)",
+                [meta],
+            )
+            .unwrap();
+    };
+    add(1, b"request"); // Already in gen_metadata
+    add(1, b"compact");
+    add(1, b"compact");
+    add(1, b"");
+    let cat = pricing::load_bundled_snapshot();
+    let read = || t3_usage::daily_activity(&paths, Some(now()), &cat, None);
+    let day = read();
+    let u = &day.sessions["t3code"]["parent"];
+    let price = |i, o, c| pricing::cost(Some(NEON), i, o, c, 0, 0, "standard", &cat).unwrap();
+    assert_eq!(u.calls, Some(2));
+    close(u.cost.unwrap(), price(8000, 100, 2000) + price(42, 7, 12));
+    assert!(!day.summary.total.partial);
+    add(2, b"unknown-model");
+    let unknown = read();
+    let other = &unknown.sessions["t3code"]["parent"];
+    assert_eq!(other.calls, Some(3));
+    assert_eq!(other.cost, u.cost);
+    assert_eq!(other.partial_cost, Some(true));
+    assert!(unknown.summary.total.partial);
 }
