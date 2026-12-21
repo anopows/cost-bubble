@@ -393,8 +393,9 @@ fn prefer_composer(provider: Provider, current: Option<Rect>, candidate: Rect) -
 // Follow the enclosing input card, not the text inside it. Split panes can
 // put the editor well left of the window center. Prune the sidebar, message
 // history and embedded browser trees before looking for a native text area.
+// Claude's new-session page centers its composer vertically with no history.
 fn find_composer(
-    web: &CfOwned, frame: Rect, provider: Provider, cached: Option<(CfOwned, Rect)>,
+    web: &CfOwned, frame: Rect, provider: Provider, centered: bool, cached: Option<(CfOwned, Rect)>,
 ) -> Option<CfOwned> {
     // During the sidebar animation AX can report the entire chat pane as
     // the sidebar. The editor and its card are a stronger signal.
@@ -405,10 +406,11 @@ fn find_composer(
     for _ in 0..120 {
         let Some(node) = stack.pop() else { break };
         let Some(r) = ax_bounds(&node) else { continue };
+        let min_bottom = if centered { frame.y + 100.0 } else { frame.max_y() - 220.0 };
         // Once a card is found, skip panes entirely to its right.
         if best_bounds.is_some_and(|b: Rect| r.x >= b.x)
             || r.width < 100.0 || r.max_x() <= sidebar + 120.0
-            || r.max_y() < frame.max_y() - 220.0 || r.y >= frame.max_y()
+            || r.max_y() < min_bottom || r.y >= frame.max_y()
         {
             continue;
         }
@@ -429,7 +431,7 @@ fn find_composer(
                 if bounds.height > frame.height * 0.75 {
                     break;
                 }
-                if is_composer(provider, frame, sidebar, bounds, r) {
+                if is_composer(provider, frame, sidebar, bounds, r, centered) {
                     if !matches!(provider, Provider::Codex | Provider::T3Code) {
                         return Some(card);
                     }
@@ -454,19 +456,35 @@ fn find_composer(
     best
 }
 
-fn is_composer(provider: Provider, frame: Rect, sidebar: f64, card: Rect, field: Rect) -> bool {
+fn is_composer(
+    provider: Provider, frame: Rect, sidebar: f64, card: Rect, field: Rect, centered: bool,
+) -> bool {
     let padding = card.width - field.width;
+    let stacked = card.height >= 60.0 && field.width >= 180.0 && padding <= 100.0
+        && card.max_y() - field.max_y() >= 20.0;
     let controls = match provider {
-        // Claude's text area can extend behind the send controls to the right inset.
-        Provider::Claude => card.height >= 40.0 && (40.0..=240.0).contains(&padding)
-            && field.x >= card.x + 20.0 && card.max_x() >= field.max_x() + 6.0
-            && field.y >= card.y + 4.0 && card.max_y() >= field.max_y() + 4.0,
+        // Active Claude chats keep send controls inline beside the field.
+        // New sessions use a centered card with controls stacked below the field
+        // and outer horizontal padding (skipping the zero-padding inner wrapper).
+        Provider::Claude => {
+            let inline = card.height >= 40.0 && (40.0..=240.0).contains(&padding)
+                && field.x >= card.x + 20.0 && card.max_x() >= field.max_x() + 6.0
+                && field.y >= card.y + 4.0 && card.max_y() >= field.max_y() + 4.0;
+            let draft_card = centered && stacked
+                && field.x >= card.x + 6.0 && card.max_x() >= field.max_x() + 4.0
+                && field.y >= card.y + 4.0;
+            inline || draft_card
+        }
         // Codex and Antigravity put their controls below the text.
-        _ => card.height >= 60.0 && field.width >= 180.0 && padding <= 100.0
-            && card.max_y() - field.max_y() >= 20.0,
+        _ => stacked,
+    };
+    let in_vertical_band = if centered && provider == Provider::Claude {
+        card.y >= frame.y + 80.0 && card.max_y() <= frame.max_y() + 2.0
+    } else {
+        card.max_y() <= frame.max_y() + 2.0 && card.max_y() >= frame.max_y() - 100.0
     };
     controls && card.x >= sidebar - 2.0 && card.max_x() <= frame.max_x() + 2.0
-        && card.max_y() <= frame.max_y() + 2.0 && card.max_y() >= frame.max_y() - 100.0
+        && in_vertical_band
         && field.x >= card.x && field.max_x() <= card.max_x() + 2.0 && field.y >= card.y
 }
 
@@ -477,10 +495,32 @@ fn attached_to_editor(card: Rect, row: Rect) -> bool {
         && (24.0..=160.0).contains(&row.height) && (card.y - row.max_y()).abs() <= 10.0
 }
 
+// Claude's new-session card sits inside a same-bounds wrapper before the container
+// holding its attached notice and lower toolbar row.
+fn claude_sibling(
+    editor: &CfOwned,
+    card: Rect,
+    matches: impl Fn(Rect, Rect) -> bool,
+) -> Option<CfOwned> {
+    let mut current = editor.clone();
+    for _ in 0..3 {
+        let parent = ax_attr(&current, "AXParent")?;
+        if let Some(row) = ax_children(&parent)
+            .into_iter()
+            .rev()
+            .take(24)
+            .find(|n| n != &current && ax_bounds(n).is_some_and(|r| matches(card, r)))
+        {
+            return Some(row);
+        }
+        current = parent;
+    }
+    None
+}
+
 fn claude_notice(editor: &CfOwned) -> Option<CfOwned> {
     let card = ax_bounds(editor)?;
-    ax_children(&ax_attr(editor, "AXParent")?).into_iter().rev().take(24)
-        .find(|row| ax_bounds(row).is_some_and(|r| attached_to_editor(card, r)))
+    claude_sibling(editor, card, attached_to_editor)
 }
 
 // Ask the provider's own AX tree, so our floating window cannot hide the
@@ -1224,11 +1264,12 @@ impl DesktopPlatform for MacPlatform {
             };
             let rediscover = card.is_none() && (refresh || self.recent_card.is_some());
             // A cached side editor can stay valid after the main editor
-            // remounts. Re-evaluate on the existing periodic layout scan.
-            if rediscover || (matches!(provider, Provider::Codex | Provider::T3Code) && refresh) {
-                // T3 can move a still-live editor under the side landmark.
-                let cached = if provider == Provider::T3Code { None } else { self.composer.clone().zip(card) };
-                self.composer = find_composer(web, frame, provider, cached);
+            // remounts, and Claude swaps between centered draft and bottom cards.
+            if rediscover || (matches!(provider, Provider::Codex | Provider::T3Code | Provider::Claude) && refresh) {
+                let centered = provider == Provider::Claude && route.as_deref() == Some("new");
+                // Only Codex uses cached bounds to prune side chat to the right.
+                let cached = if provider == Provider::Codex { self.composer.clone().zip(card) } else { None };
+                self.composer = find_composer(web, frame, provider, centered, cached);
                 self.editor_notice = None;
                 self.codex_footer = Default::default();
                 card = self.composer_bounds();
@@ -1695,10 +1736,10 @@ mod header_tests {
         let frame = Rect { x: -2550., y: 30., width: 2550., height: 1410. };
         let card = Rect { x: -2098., y: 1314., width: 810., height: 109. };
         let field = Rect { x: -2085., y: 1330., width: 784., height: 45. };
-        assert!(is_composer(Provider::Codex, frame, -2212., card, field));
-        assert!(!is_composer(Provider::Codex, frame, -1900., card, field));
-        assert!(!is_composer(Provider::Codex, frame, -2212., card, card));
-        assert!(!is_composer(Provider::Codex, frame, -2212., Rect { y: 1100., ..card }, field));
+        assert!(is_composer(Provider::Codex, frame, -2212., card, field, false));
+        assert!(!is_composer(Provider::Codex, frame, -1900., card, field, false));
+        assert!(!is_composer(Provider::Codex, frame, -2212., card, card, false));
+        assert!(!is_composer(Provider::Codex, frame, -2212., Rect { y: 1100., ..card }, field, false));
     }
 
     #[test]
@@ -1706,16 +1747,31 @@ mod header_tests {
         let frame = Rect { x: 0., y: 30., width: 2560., height: 1410. };
         let card = Rect { x: 543., y: 1348., width: 842., height: 49. };
         let field = Rect { x: 591., y: 1360., width: 707., height: 24. };
-        assert!(is_composer(Provider::Claude, frame, 460., card, field));
-        assert!(!is_composer(Provider::Claude, frame, 460., field, field));
-        assert!(!is_composer(Provider::Antigravity, frame, 460., card, field));
+        assert!(is_composer(Provider::Claude, frame, 460., card, field, false));
+        assert!(!is_composer(Provider::Claude, frame, 460., field, field, false));
+        assert!(!is_composer(Provider::Antigravity, frame, 460., card, field, false));
         let compact = Rect { x: 495., y: 863., width: 590., height: 50. };
         let wide_field = Rect { x: 543., y: 876., width: 533., height: 24. };
-        assert!(is_composer(Provider::Claude, Rect { height: 926., ..frame }, 460., compact, wide_field));
+        assert!(is_composer(Provider::Claude, Rect { height: 926., ..frame }, 460., compact, wide_field, false));
         let row = Rect { y: 1264., height: 85., ..card };
         assert!(attached_to_editor(card, row));
         assert!(!attached_to_editor(card, Rect { y: 1150., ..row }));
         assert!(!attached_to_editor(card, Rect { width: 1008., ..row }));
+    }
+
+    #[test]
+    fn recognizes_centered_claude_new_session_card_and_skips_inner_wrapper() {
+        let frame = Rect { x: 0., y: 33., width: 1470., height: 923. };
+        let field = Rect { x: 623., y: 445., width: 693., height: 55. };
+        let inner = Rect { x: 614., y: 441., width: 702., height: 95. };
+        let card = Rect { x: 606., y: 432., width: 719., height: 113. };
+        let notice = Rect { x: 606., y: 371., width: 719., height: 61. };
+        // Active chats keep bottom-docked matching so mid-page editors never match.
+        assert!(!is_composer(Provider::Claude, frame, 0., card, field, false));
+        // Centered new sessions reject the zero-right-padding inner wrapper and pick the card.
+        assert!(!is_composer(Provider::Claude, frame, 0., inner, field, true));
+        assert!(is_composer(Provider::Claude, frame, 0., card, field, true));
+        assert!(attached_to_editor(card, notice));
     }
 
     #[test]
@@ -1724,8 +1780,8 @@ mod header_tests {
         for growth in [0., 100.] {
             let card = Rect { x: 969., y: 1314. - growth, width: 920., height: 97. + growth };
             let field = Rect { x: 974., y: 1318. - growth, width: 911., height: 49. + growth };
-            assert!(is_composer(Provider::Antigravity, frame, 308., card, field));
-            assert!(!is_composer(Provider::Antigravity, frame, 308., field, field));
+            assert!(is_composer(Provider::Antigravity, frame, 308., card, field, false));
+            assert!(!is_composer(Provider::Antigravity, frame, 308., field, field, false));
         }
     }
 

@@ -1,7 +1,7 @@
 //! Locate the free stretch between controls using AX roles and frames only.
 use super::{
-    ax_attr, ax_bounds, ax_children, ax_children_checked, ax_string, kCFBooleanTrue, CfOwned,
-    Provider, Rect,
+    ax_attr, ax_bounds, ax_children, ax_children_checked, ax_string, claude_sibling,
+    kCFBooleanTrue, CfOwned, Provider, Rect,
 };
 
 #[derive(Default)]
@@ -162,10 +162,7 @@ impl Toolbar {
             );
         }
         let children = if provider == Provider::Claude {
-            let parent = ax_attr(editor, "AXParent")?;
-            let row = ax_children(&parent)
-                .into_iter()
-                .find(|n| n != editor && ax_bounds(n).is_some_and(|r| below_editor(card, r)))?;
+            let row = claude_sibling(editor, card, below_editor)?;
             ax_children(&row)
         } else {
             ax_children(editor)
@@ -400,6 +397,47 @@ mod tests {
                 y: 921.,
                 width: 234.,
                 height: 28.
+            })
+        );
+
+        // Centered new-session composer has a 31 pt sibling row 9 pt below the card.
+        let draft_card = Rect {
+            x: 606.,
+            y: 432.,
+            width: 719.,
+            height: 113.,
+        };
+        let draft_row = Rect {
+            x: 606.,
+            y: 554.,
+            width: 719.,
+            height: 31.,
+        };
+        assert!(below_editor(draft_card, draft_row));
+        let draft_btn = |x, width| Rect {
+            x,
+            y: 554.,
+            width,
+            height: 31.,
+        };
+        let draft_center = control_center(Provider::Claude, draft_card, draft_btn(613., 196.)).unwrap();
+        let draft_gap = toolbar_slot(
+            draft_card,
+            draft_center,
+            vec![
+                draft_btn(613., 196.),
+                draft_btn(813., 104.),
+                Rect { x: 812., y: 552., width: 1., height: 2. },
+                draft_btn(1141., 172.),
+            ],
+        );
+        assert_eq!(
+            draft_gap,
+            Some(Rect {
+                x: 922.,
+                y: 556.,
+                width: 214.,
+                height: 28.,
             })
         );
     }
