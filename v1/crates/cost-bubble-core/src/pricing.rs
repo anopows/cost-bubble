@@ -237,7 +237,7 @@ fn call_rates<'a>(model: Option<&str>, speed: &str, catalog: &'a PricingCatalog)
         for name in candidates(model?) {
             let mult = match name.as_str() {
                 "claude-opus-4-6" | "claude-opus-4-7" => 6.0,
-                "claude-opus-4-8" | "claude-opus-5" | "claude-opus-5-5" |
+                "claude-opus-4-8" | "claude-opus-5" | "claude-opus-5-5" | "claude-opus-5-6" |
                 "claude-fable-5-2" | "claude-mythos-5-2" => 2.0,
                 _ if name.ends_with("-fast") => 1.0, // already a separately priced SKU
                 _ => continue,
@@ -296,6 +296,17 @@ fn now_unix() -> f64 {
 
 /// Return merged pricing catalog (live LiteLLM cache overriding bundled snapshot).
 pub fn load_catalog(cache_path: &Path, allow_network: bool, now: Option<f64>) -> PricingCatalog {
+    load_catalog_with_ttl(cache_path, allow_network, now, CACHE_TTL_SECONDS)
+}
+
+/// Return merged pricing catalog, refreshing from LiteLLM when the cache is older than
+/// `ttl_seconds` (clamped to at least `RETRY_TTL_SECONDS` to prevent request storms).
+pub fn load_catalog_with_ttl(
+    cache_path: &Path,
+    allow_network: bool,
+    now: Option<f64>,
+    ttl_seconds: f64,
+) -> PricingCatalog {
     let mut catalog = load_bundled_snapshot();
     let now = now.unwrap_or_else(now_unix);
 
@@ -314,7 +325,7 @@ pub fn load_catalog(cache_path: &Path, allow_network: bool, now: Option<f64>) ->
     }
 
     let network_allowed = allow_network && env::var("COST_BUBBLE_NO_NETWORK").as_deref() != Ok("1");
-    let stale = (now - fetched_at) >= CACHE_TTL_SECONDS;
+    let stale = (now - fetched_at) >= ttl_seconds.max(RETRY_TTL_SECONDS);
     let retry_ready = (now - failed_at) >= RETRY_TTL_SECONDS;
 
     if network_allowed && stale && retry_ready {

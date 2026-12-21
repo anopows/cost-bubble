@@ -336,14 +336,75 @@ fn codex_bills_the_recorded_speed_per_response() {
 fn prices_claude_fast_cache_and_distinct_priority_token_rates() {
     let raw = json!({
         "claude-opus-5-5":{"input_cost_per_token":0.000004,"output_cost_per_token":0.000020,"cache_read_input_token_cost":0.0000002,"cache_creation_input_token_cost":0.000005},
+        "claude-opus-5-6":{"input_cost_per_token":0.000004,"output_cost_per_token":0.000020,"cache_read_input_token_cost":0.0000002,"cache_creation_input_token_cost":0.000005},
         "gpt-test":{"input_cost_per_token":1,"output_cost_per_token":2,"cache_read_input_token_cost":0.1,
                     "input_cost_per_token_priority":2,"output_cost_per_token_priority":5,"cache_read_input_token_cost_priority":0.4,
                     "input_cost_per_token_above_1k_tokens":2,"output_cost_per_token_above_1k_tokens_priority":7}
     });
     let cat = pricing::parse_litellm(&raw);
-    let amount = pricing::cost(Some("claude-opus-5-5"), 100, 20, 200, 60, 10, "fast", &cat).unwrap();
-    assert!((amount - (100.*8. + 20.*40. + 200.*0.4 + 50.*10. + 10.*16.)/1e6).abs() < 1e-12);
+    for model in ["claude-opus-5-5", "claude-opus-5-6"] {
+        let amount = pricing::cost(Some(model), 100, 20, 200, 60, 10, "fast", &cat).unwrap();
+        assert!((amount - (100.*8. + 20.*40. + 200.*0.4 + 50.*10. + 10.*16.)/1e6).abs() < 1e-12);
+    }
     let amount = pricing::cost(Some("gpt-test"), 1000, 2, 10, 0, 0, "fast", &cat).unwrap();
     assert_eq!(amount, 4000. + 14. + 4.);
     assert!(pricing::cost(Some("gpt-test"), 1, 1, 0, 0, 0, "ultrafast", &cat).is_none());
+}
+
+#[test]
+fn bundled_claude_56_prices_standard_1h_cache_and_fast_mode() {
+    let cat = pricing::load_bundled_snapshot();
+    // Opus 5.6 standard + 1h cache write ($4/M in, $20/M out, $0.20/M cr, $5/M 5m cw, $8/M 1h cw)
+    for model in ["claude-opus-5-6", "claude-opus-5.6", "claude-opus-5-6@default"] {
+        let (tot, unc, cr, out) =
+            pricing::cost_split(Some(model), 1_000, 1_000, 100_000, 10_000, 4_000, "standard", &cat)
+                .unwrap();
+        let expected_unc = (1_000. * 4. + 6_000. * 5. + 4_000. * 8.) / 1e6;
+        let expected_cr = (100_000. * 0.2) / 1e6;
+        let expected_out = (1_000. * 20.) / 1e6;
+        assert!((unc - expected_unc).abs() < 1e-12, "{model}");
+        assert!((cr - expected_cr).abs() < 1e-12, "{model}");
+        assert!((out - expected_out).abs() < 1e-12, "{model}");
+        assert!((tot - (expected_unc + expected_cr + expected_out)).abs() < 1e-12, "{model}");
+    }
+    // Opus 5.6 fast mode is 2x standard
+    let fast = pricing::cost(Some("claude-opus-5-6"), 1_000, 1_000, 100_000, 10_000, 4_000, "fast", &cat).unwrap();
+    let std = pricing::cost(Some("claude-opus-5-6"), 1_000, 1_000, 100_000, 10_000, 4_000, "standard", &cat).unwrap();
+    assert!((fast - 2.0 * std).abs() < 1e-12);
+
+    // Sonnet 5.6 standard + 1h cache write ($2/M in, $10/M out, $0.10/M cr, $2.50/M 5m cw, $4/M 1h cw)
+    for model in ["claude-sonnet-5-6", "claude-sonnet-5.6", "claude-sonnet-5-6@default"] {
+        let (tot, unc, cr, out) =
+            pricing::cost_split(Some(model), 1_000, 1_000, 100_000, 10_000, 4_000, "standard", &cat)
+                .unwrap();
+        let expected_unc = (1_000. * 2. + 6_000. * 2.5 + 4_000. * 4.) / 1e6;
+        let expected_cr = (100_000. * 0.1) / 1e6;
+        let expected_out = (1_000. * 10.) / 1e6;
+        assert!((unc - expected_unc).abs() < 1e-12, "{model}");
+        assert!((cr - expected_cr).abs() < 1e-12, "{model}");
+        assert!((out - expected_out).abs() < 1e-12, "{model}");
+        assert!((tot - (expected_unc + expected_cr + expected_out)).abs() < 1e-12, "{model}");
+    }
+}
+
+#[test]
+fn load_catalog_with_ttl_preserves_cached_entries_offline() {
+    let dir = TempDir::new().unwrap();
+    let cache = dir.path().join("litellm-pricing.json");
+    fs::write(
+        &cache,
+        json!({
+            "version": 2,
+            "fetchedAt": 1000.0,
+            "failedAt": 0.0,
+            "data": {
+                "claude-future-9-9": {"in": 0.000003, "out": 0.000015, "cr": 0.0000003, "cw": 0.00000375}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let cat = pricing::load_catalog_with_ttl(&cache, false, Some(5000.0), pricing::RETRY_TTL_SECONDS);
+    assert!(pricing::lookup(Some("claude-future-9-9"), &cat).is_some());
+    assert!(pricing::lookup(Some("claude-opus-5-6"), &cat).is_some());
 }

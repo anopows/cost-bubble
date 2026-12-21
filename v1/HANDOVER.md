@@ -1,5 +1,13 @@
 # Cost Bubble handover
 
+## Claude 5.6 pricing and unpriced-model refresh on main, 21 December 2026
+
+Continue on `main` in `~/work/cost-bubble`. Fixed Claude Code sessions using newly launched `claude-opus-5-6` showing `—` (or `≥ <$0.01` when only a Haiku subagent was priced) because `claude-opus-5-6` / `claude-sonnet-5-6` were absent from `v1/crates/cost-bubble-core/assets/pricing_snapshot.json` and the 24-hour LiteLLM cache (`~/Library/Caches/io.github.anopows.cost-bubble/litellm-pricing.json`) did not refresh on unpriced models.
+
+- **Core (`v1/crates/cost-bubble-core`)**: Added `claude-opus-5-6` (standard + 2x fast, matching LiteLLM `$4/$20` per M, `$0.20` cache read, `$5` 5m / `$8` 1h cache write) and `claude-sonnet-5-6` (`$2/$10` per M, `$0.10` cache read, `$2.50` 5m / `$4` 1h cache write) with dotted and `@default` aliases to `assets/pricing_snapshot.json`, and added `"claude-opus-5-6"` to the 2x fast-mode fallback in `pricing.rs`. Added `pricing::load_catalog_with_ttl` and `Ledger::has_unpriced_model` so `SessionEngine` refreshes LiteLLM (throttled by `RETRY_TTL_SECONDS` = 30 min on both memory and disk) whenever today’s active calls include an unpriced model, instead of waiting up to 24 hours.
+- **Verification**: All 87 offline Rust workspace tests passed (3 ignored), plus `local_t3_smoke` passed against live local stores (`claude: $2.60`, `codex: $5.67`, `t3code: $7.00`, `total: $15.26`, 0 partial/unknown/unresolved, exact hourly reconciliation). Rebuilt `v1/target/release/bundle/macos/Cost Bubble.app`, signed with Developer ID (`4YJ6CF8CRP`, hardened runtime + timestamp), backed up the previous 4.2.0 app/prefs/plist to `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261221-before-claude-56-pricing/`, installed to `~/Applications/Cost Bubble.app`, and restarted the login agent (PID 70892) with byte-identical `prefs.json` and LaunchAgent plist. Version stays at `4.2.0`; no release, push, or publication was performed.
+- **Next**: Focus Claude Code on this Mac to visually confirm the live `$2.60` inline chip and breakdown; when ready for a public patch release, follow `docs/signed-releases.md`.
+
 ## Published 4.2.0 and upgraded this Mac, 20 December 2026
 
 Continue on `main` in `~/work/cost-bubble`. [GitHub v4.2.0](https://github.com/anopows/cost-bubble/releases/tag/v4.2.0) and `release/4.2.0` point to metadata commit `f4ba8c0`. All five [native CI jobs](https://github.com/anopows/cost-bubble/actions/runs/50620780847) passed for prep commit `0c34eaa`. Apple accepted submission `68c0d7a4-8487-4c73-85ef-e45bf25e1b7b`. All eight public downloads matched the staged SHA-256 digests.

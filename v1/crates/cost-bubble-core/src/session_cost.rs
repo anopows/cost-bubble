@@ -619,6 +619,7 @@ pub struct SessionEngine {
     pub paths: AppPaths,
     catalog: PricingCatalog,
     catalog_loaded_at: f64,
+    last_missing_refresh_at: f64,
     allow_network: bool,
 }
 
@@ -633,6 +634,7 @@ impl SessionEngine {
             paths,
             catalog,
             catalog_loaded_at: now,
+            last_missing_refresh_at: 0.0,
             allow_network,
         }
     }
@@ -648,6 +650,30 @@ impl SessionEngine {
             self.catalog_loaded_at = now;
         }
         &self.catalog
+    }
+
+    fn refresh_if_unpriced(&mut self, ledger: &t3_usage::Ledger, since: Option<f64>) {
+        if !self.allow_network {
+            return;
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        if now - self.last_missing_refresh_at < pricing::RETRY_TTL_SECONDS {
+            return;
+        }
+        if !ledger.has_unpriced_model(&self.catalog, since) {
+            return;
+        }
+        self.last_missing_refresh_at = now;
+        self.catalog = pricing::load_catalog_with_ttl(
+            &self.paths.pricing_cache_path(),
+            true,
+            Some(now),
+            pricing::RETRY_TTL_SECONDS,
+        );
+        self.catalog_loaded_at = now;
     }
 
     pub fn check_bundle(&self) -> bool {
@@ -670,34 +696,50 @@ impl SessionEngine {
     }
 
     pub fn report(&mut self, provider: &str, period: &str) -> HashMap<String, Usage> {
-        let cat = self.catalog().clone();
-        local_usage::session_report(provider, &self.paths, period, None, &cat, None)
+        let _ = self.catalog();
+        let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider));
+        let start = (period == "today").then(|| local_usage::today_start(None));
+        self.refresh_if_unpriced(&ledger, Some(start.unwrap_or_else(|| local_usage::today_start(None))));
+        ledger.report(provider, start, &self.catalog, None)
     }
 
     pub fn overview(&mut self, provider: &str, metadata_only: bool) -> HashMap<String, SpendDetail> {
+        if !metadata_only && provider != "claude" {
+            let _ = self.catalog();
+            let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider));
+            self.refresh_if_unpriced(&ledger, Some(local_usage::today_start(None)));
+        }
         let cat = self.catalog().clone();
         usage_activity::overview(provider, &self.paths, None, metadata_only, &cat, None)
     }
 
     pub fn today_with_hours(&mut self, provider: &str, now: f64, hours: &mut [f64; 24]) -> HashMap<String, Usage> {
-        let cat = self.catalog().clone();
-        local_usage::session_report_with_hours(
-            provider, &self.paths, "today", Some(now), &cat, None, Some(hours),
-        )
+        let _ = self.catalog();
+        let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider));
+        let start = local_usage::today_start(Some(now));
+        self.refresh_if_unpriced(&ledger, Some(start));
+        ledger.report(provider, Some(start), &self.catalog, Some(hours))
     }
 
     pub fn daily_activity(&mut self, now: f64) -> t3_usage::DailyActivity {
-        let cat = self.catalog().clone();
-        t3_usage::daily_activity(&self.paths, Some(now), &cat, None)
+        let _ = self.catalog();
+        let ledger = t3_usage::Ledger::read(&self.paths, None, None);
+        self.refresh_if_unpriced(&ledger, Some(local_usage::today_start(Some(now))));
+        t3_usage::daily_activity_from_ledger(&ledger, Some(now), &self.catalog)
     }
 
     pub fn daily_summary(&mut self) -> DailySummary {
-        let cat = self.catalog().clone();
-        local_usage::daily_summary(&self.paths, None, &cat, None)
+        let _ = self.catalog();
+        let ledger = t3_usage::Ledger::read(&self.paths, None, None);
+        self.refresh_if_unpriced(&ledger, Some(local_usage::today_start(None)));
+        t3_usage::daily_activity_from_ledger(&ledger, None, &self.catalog).summary
     }
 
     pub fn spend(&mut self, provider: &str, session: &str) -> SpendDetail {
-        let cat = self.catalog().clone();
+        let _ = self.catalog();
+        let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider));
+        self.refresh_if_unpriced(&ledger, Some(local_usage::today_start(None)));
+        let cat = self.catalog.clone();
         session_spend(&self.paths, provider, session, None, &cat, None)
     }
 

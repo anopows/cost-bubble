@@ -455,6 +455,32 @@ impl Ledger {
             .collect()
     }
 
+    pub(crate) fn has_unpriced_model(&self, catalog: &PricingCatalog, since: Option<f64>) -> bool {
+        self.apps.values().flat_map(|m| m.values()).any(|session| {
+            session
+                .main
+                .iter()
+                .chain(session.helpers.iter().flat_map(|(_, calls)| calls.iter()))
+                .any(|call| {
+                    if call.estimated
+                        || call.model.is_empty()
+                        || matches!(
+                            call.model.as_str(),
+                            "unknown" | "<synthetic>" | "codex-auto-review"
+                        )
+                    {
+                        return false;
+                    }
+                    if let Some(floor) = since {
+                        if call.ts.is_none_or(|t| t < floor) {
+                            return false;
+                        }
+                    }
+                    crate::pricing::lookup(Some(&call.model), catalog).is_none()
+                })
+        })
+    }
+
     pub fn report(
         &self,
         provider: &str,
@@ -499,13 +525,11 @@ fn total(items: impl Iterator<Item = (Option<f64>, bool)>) -> DailyTotal {
     }
 }
 
-pub fn daily_activity(
-    paths: &AppPaths,
+pub(crate) fn daily_activity_from_ledger(
+    ledger: &Ledger,
     now: Option<f64>,
     catalog: &PricingCatalog,
-    cache: Option<&Path>,
 ) -> DailyActivity {
-    let ledger = Ledger::read(paths, cache, None);
     let start = Some(local_usage::today_start(now));
     let mut hours = [0.; 24];
     let mut sessions = HashMap::new();
@@ -531,5 +555,58 @@ pub fn daily_activity(
         },
         sessions,
         hours,
+    }
+}
+
+pub fn daily_activity(
+    paths: &AppPaths,
+    now: Option<f64>,
+    catalog: &PricingCatalog,
+    cache: Option<&Path>,
+) -> DailyActivity {
+    let ledger = Ledger::read(paths, cache, None);
+    daily_activity_from_ledger(&ledger, now, catalog)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(model: &str, ts: f64) -> CallRecord {
+        CallRecord {
+            billing_provider: "claude".into(),
+            t3_thread_id: None,
+            turn_id: None,
+            id: None,
+            rid: None,
+            ts: Some(ts),
+            model: model.into(),
+            input: 100,
+            output: 20,
+            cr: 0,
+            cw: 0,
+            cw1h: 0,
+            speed: "standard".into(),
+            turn: None,
+            window: None,
+            estimated: false,
+        }
+    }
+
+    #[test]
+    fn has_unpriced_model_ignores_historical_and_synthetic_calls() {
+        let cat = crate::pricing::load_bundled_snapshot();
+        let mut ledger = Ledger::default();
+        let sess = ledger.session("claude", "s1", None);
+        sess.main.push(call("claude-opus-5-6", 2000.0));
+        sess.main.push(call("<synthetic>", 2000.0));
+        sess.main.push(call("codex-auto-review", 2000.0));
+        sess.main.push(call("claude-unreleased-9-9", 500.0));
+
+        assert!(!ledger.has_unpriced_model(&cat, Some(1000.0)));
+        assert!(ledger.has_unpriced_model(&cat, Some(100.0)));
+
+        ledger.session("claude", "s1", None).main.push(call("claude-unreleased-9-9", 2500.0));
+        assert!(ledger.has_unpriced_model(&cat, Some(1000.0)));
     }
 }
