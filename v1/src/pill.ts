@@ -167,7 +167,7 @@ function twin(row: DisplayRow, s: PillState) {
       </span>
       <button data-part="tokens" class="strip-tokens${fill >= 90 ? ' high' : ''}" aria-label="Context ${metric(used)} of ${metric(limit)} tokens ${percent}">
         ${gauge || (mini ? '<i style="--fill:0%"></i>' : '')}
-        ${mini ? '' : `<span><b>${metric(used)}</b> / ${metric(limit)}</span>`}
+        ${mini ? '' : `<span><b>${metric(used)}</b>${limit ? ` / ${metric(limit)}` : ''}</span>`}
         ${percent || mini ? `<strong>${percent || metric(used)}</strong>` : ''}
       </button>
       <button data-part="cache" aria-label="${cache}" class="strip-cache${warning ? ' warning' : ''}">${mini ? reuse : moon + cache}</button>

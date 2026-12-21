@@ -185,6 +185,40 @@ impl Toolbar {
         toolbar_slot(card, center?, bounds)
     }
 
+    // When Claude's footer fills with folder + branch + model controls, place
+    // the same sleek inline chip in the open span of the Session tools header.
+    pub(super) fn measure_claude_header(&mut self, bar_el: &CfOwned) -> Option<Rect> {
+        self.popups.clear();
+        let bar = ax_bounds(bar_el)?;
+        if bar.width < 200.0 || !(28.0..=72.0).contains(&bar.height) {
+            return None;
+        }
+        let mut bounds = Vec::new();
+        let mut center = None;
+        for child in ax_children(bar_el) {
+            let Some(rect) = ax_bounds(&child) else {
+                continue;
+            };
+            if rect.is_empty() || rect.width >= bar.width * 0.85 {
+                continue;
+            }
+            bounds.push(rect);
+            if center.is_none() && (22.0..=48.0).contains(&rect.height) {
+                center = Some(rect.mid_y().floor());
+            }
+            if ax_string(&child, "AXRole").as_deref() == Some("AXPopUpButton") {
+                self.popups.push(child);
+            } else {
+                for grand in ax_children(&child) {
+                    if ax_string(&grand, "AXRole").as_deref() == Some("AXPopUpButton") {
+                        self.popups.push(grand);
+                    }
+                }
+            }
+        }
+        toolbar_slot(bar, center.unwrap_or_else(|| bar.mid_y().floor()), bounds)
+    }
+
     // Electron also renders menus in portals outside the input card. Hit
     // test the provider underneath the overlay, including the floating strip.
     pub(super) fn check_overlay(&mut self, app: &CfOwned, card: Rect, slot: Option<Rect>) {
@@ -437,6 +471,21 @@ mod tests {
                 x: 922.,
                 y: 556.,
                 width: 214.,
+                height: 28.,
+            })
+        );
+
+        // When a git branch fills the footer, Session tools in the header bar
+        // supplies an inline slot between the title menu and right-side actions.
+        let header = Rect { x: 460., y: 33., width: 485., height: 50. };
+        let title_group = Rect { x: 469., y: 42., width: 225., height: 31. };
+        let actions = Rect { x: 844., y: 42., width: 92., height: 31. };
+        assert_eq!(
+            toolbar_slot(header, title_group.mid_y().floor(), vec![title_group, actions]),
+            Some(Rect {
+                x: 699.,
+                y: 44.,
+                width: 140.,
                 height: 28.,
             })
         );

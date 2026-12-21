@@ -911,6 +911,7 @@ pub struct MacPlatform {
     last_window: Option<CfOwned>,
     last_web: Option<CfOwned>,
     last_sidebar: Option<CfOwned>,
+    last_claude_header: Option<CfOwned>,
     header_gap: Option<Rect>,
     composer: Option<CfOwned>,
     editor_notice: Option<CfOwned>,
@@ -936,6 +937,7 @@ impl MacPlatform {
             last_window: None,
             last_web: None,
             last_sidebar: None,
+            last_claude_header: None,
             header_gap: None,
             composer: None,
             editor_notice: None,
@@ -1118,6 +1120,7 @@ impl DesktopPlatform for MacPlatform {
             self.codex_footer = Default::default();
             self.composer = None;
             self.editor_notice = None;
+            self.last_claude_header = None;
             self.recent_card = None;
         }
         // Live resizing changes the frame every sample. Reuse valid AX
@@ -1195,6 +1198,22 @@ impl DesktopPlatform for MacPlatform {
                     true,
                 )
             });
+
+            self.last_claude_header = if bundle_ref == BUNDLE_CLAUDE {
+                self.last_web.as_ref().and_then(|web| {
+                    first_match(
+                        web,
+                        |e, role| {
+                            role == "AXToolbar"
+                                && ax_string(e, "AXDescription").as_deref()
+                                    == Some("Session tools")
+                        },
+                        true,
+                    )
+                })
+            } else {
+                None
+            };
         }
 
         let web = self.last_web.as_ref()?;
@@ -1294,9 +1313,29 @@ impl DesktopPlatform for MacPlatform {
             }
             if let Some(bounds) = card {
                 toolbar_slot = self.composer.as_ref().and_then(|input| self.toolbar.measure(provider, input));
-                if provider == Provider::T3Code {
-                    self.toolbar.check_overlay(&ax, bounds, toolbar_slot);
-                } else {
+                if provider == Provider::Claude && toolbar_slot.is_none() {
+                    if self.last_claude_header.as_ref().and_then(ax_bounds).is_none_or(|r| r.is_empty()) {
+                        self.last_claude_header = first_match(
+                            web,
+                            |e, role| {
+                                role == "AXToolbar"
+                                    && ax_string(e, "AXDescription").as_deref() == Some("Session tools")
+                            },
+                            true,
+                        );
+                    }
+                    if let Some(header) = self.last_claude_header.as_ref() {
+                        toolbar_slot = self.toolbar.measure_claude_header(header);
+                    }
+                }
+                if matches!(provider, Provider::T3Code | Provider::Claude) {
+                    if let Some(slot) = toolbar_slot {
+                        self.toolbar.check_overlay(&ax, bounds, Some(slot));
+                    } else if provider == Provider::T3Code {
+                        self.toolbar.check_overlay(&ax, bounds, None);
+                    }
+                }
+                if provider != Provider::T3Code {
                     self.recent_card = Some((bounds, codex_controls, Instant::now()));
                 }
             } else if let Some((last, had_controls, seen)) = self.recent_card {
