@@ -115,3 +115,27 @@ fn active_provider_context_precedes_history_and_null_attempt_turns_survive() {
         (Some(60), Some(90), Some(31))
     );
 }
+
+#[test]
+fn context_follows_the_request_log_during_a_long_turn() {
+    let tmp = TempDir::new().unwrap();
+    let paths = AppPaths::for_test_home(tmp.path());
+    fs::create_dir_all(paths.t3_userdata()).unwrap();
+    let native = "00000000-0000-4000-8000-000000000009";
+    let db = Connection::open(paths.t3_state_db()).unwrap();
+    db.execute_batch(&format!(r#"
+    CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT,active_provider_thread_id TEXT);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('chat','p');
+    CREATE TABLE orchestration_v2_projection_provider_threads(provider_thread_id TEXT,thread_id TEXT,driver TEXT,payload_json TEXT);
+    INSERT INTO orchestration_v2_projection_provider_threads VALUES ('p','chat','claudeAgent',
+      '{{"nativeThreadRef":{{"nativeId":"{native}"}},"contextUsage":{{"usedTokens":748000,"maxTokens":1000000}}}}');
+    "#)).unwrap();
+    let project = paths.claude_projects_dir().join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join(format!("{native}.jsonl")), format!(
+        r#"{{"type":"assistant","sessionId":"{native}","message":{{"model":"claude-opus-5-6","usage":{{"input_tokens":4000,"cache_read_input_tokens":800000}}}}}}"#
+    ) + "\n").unwrap();
+    let mut engine = SessionEngine::new(paths, false);
+    let detail = engine.details("t3code", &["chat".into()]).remove("chat").unwrap();
+    assert_eq!((detail.context, detail.context_window), (Some(804_000), Some(1_000_000)));
+}

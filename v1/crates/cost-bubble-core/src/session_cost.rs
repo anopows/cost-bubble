@@ -521,10 +521,9 @@ fn t3_detail(
     pt: &t3_sessions::ProviderThread,
     cache_path: Option<&Path>,
 ) -> Option<TokenDetail> {
+    // T3 updates its own context figure when a turn ends. The provider's log has
+    // every request, so it stays right during a long turn.
     let mut detail = pt.context_detail();
-    if detail.context.is_some() && detail.context_window.is_some() && detail.model.is_some() {
-        return Some(detail);
-    }
     let native = pt.turns.last().and_then(|t| t.native.as_ref())
         .or_else(|| pt.attempts.last()).or(pt.native.as_ref());
     let fallback = native.filter(|id| t3_sessions::valid_thread_id(id)).and_then(|sid| match pt.driver {
@@ -539,10 +538,10 @@ fn t3_detail(
     if let Some(native) = fallback {
         detail.model = detail.model.or(native.model);
         detail.context_window = detail.context_window.or(native.context_window);
-        if detail.context.is_none() || detail.context == native.context {
+        if native.context.is_some() {
             detail.context = native.context;
-            detail.cached_input = detail.cached_input.or(native.cached_input);
-            detail.fresh_input = detail.fresh_input.or(native.fresh_input);
+            detail.cached_input = native.cached_input;
+            detail.fresh_input = native.fresh_input;
         }
     }
     (detail.context.is_some() || detail.model.is_some()).then_some(detail)
