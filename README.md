@@ -51,7 +51,7 @@ The moon appears once the cached input has probably expired and losing it could 
 
 A gauge with the percentage used replaces the cache rate when your Codex or Claude Code plan needs attention. It turns amber at **75%** of a 5-hour or weekly window, or from **50%** when your average pace would use up the window before it resets. It turns red at **90%**. The breakdown and the menu always list each window with its reset time. The menu bar adds the percentage used, such as **$63 · 92% used**, while that app has reported usage within the last five hours.
 
-Cost Bubble reads the percentages Codex and Claude Code already save on your machine. It never uses your credentials or asks their servers, so a reading only updates while the app runs. Antigravity doesn’t save its limits locally. A T3 Code chat shows every limit of each provider it has used.
+Cost Bubble reads the percentages Codex and Claude Code already save on your machine. It never uses your credentials or asks their servers, so a reading only updates while the app runs. Antigravity keeps its limits behind a private token, so the list says they are not shared. A T3 Code chat shows every limit of each provider it has used.
 
 ### High burn rate
 
@@ -63,11 +63,11 @@ Click the inline chip or hover over the floating bubble to see where the money w
 
 On macOS, a new chat shows the last 24 hours for the active provider. While the first request is waiting for usage data, a short line replaces the empty figures.
 
-- **Cache misses** are always red. They count only tokens that were cached before and had to be sent again, and only the extra paid over reading them from cache. New files and messages are not misses.
-- **What made it cost this much** lists the few things that explain the total, such as an expired cache, a long context that is reread on every request, agents or long output. Click one to light up exactly the part of the chart it paid for.
-- **Hours** open that hour’s costs. Select the hour again or press **Esc** to return to the full day.
-- **Agents** in the cost page open the individual runs. In Codex, click a run to open its thread.
-- **Context** and **Cache** plot every request, including compactions and misses.
+- **One list explains the cost and labels the chart.** Click a row to open its breakdown in place and light up its part of the chart. Click again to close it.
+- **Cache misses** lead the list in a warm color when there are any. They count only tokens that were cached before and had to be sent again, and only the extra paid over reading them from cache. New files and messages are not misses. Open the row for each miss, its cause and how long the cache lasts.
+- **Rereading context** shows how the context grew and when it was compacted. **Output**, **New input** and **Agents** list the largest requests or runs. In Codex, click a run to open its thread.
+- **Click an hour** to see only that hour.
+- **Model** groups the same chart and list by model.
 
 Press **Esc** to go back.
 

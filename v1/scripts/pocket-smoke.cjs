@@ -50,7 +50,7 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     };
     const check = async (label) => {
       const overflow = await p.evaluate(() => [...document.querySelectorAll(
-        '.twin,.twin-line,.pill-shell,.pocket,.hero,.line,.run,.reason,.limit,header,.axis')]
+        '.twin,.twin-line,.pill-shell,.pocket,.hero,.part,.part > button,.event,.fact,.thread-title,.limit,header,.axis')]
         .filter((el) => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1)
         .map((el) => [el.className || el.tagName, el.scrollWidth, el.clientWidth]));
       assert.deepEqual(overflow, [], String(label));
@@ -132,104 +132,86 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     await emit();
     assert.equal(await p.locator('.signal-line').count(), 1);
 
-    // ---- Overview
+    // ---- One page: the list is the legend and opens in place with one click
     reset();
     await emit();
     await select('.usage-chip', 'a', 'title');
-    await check('overview');
-    assert.match(await text('.ratio'), /\$2\.13[^]*33%/);
+    await check('chat');
+    const lit = () => p.evaluate(() => [...new Set([...document.querySelectorAll('.chart i.lit')].map((e) => e.dataset.k))]);
+    const away = () => p.mouse.move(210, 5);
     assert.equal(await p.locator('.chart button').count(), 7);
-    assert.equal(await p.locator('.reason').count(), 5);
-    assert.match(await text('.reason >> nth=0'), /Cache expired while idle[^]*361k[^]*\$1\.82/);
-    // Pointing previews a reason. Clicking keeps exactly its part of the chart lit.
-    const lit = () => p.evaluate(() => [...document.querySelectorAll('.chart i.lit')].map((e) => e.dataset.k));
-    await p.locator('.reason').nth(1).hover();
-    assert((await lit()).length > 3 && (await lit()).every((k) => k === 'read'));
-    await p.click('[data-reason=prefix]');
-    await fit();
-    await p.mouse.move(5, 5);
-    assert.deepEqual(await lit(), ['miss']);
-    assert.equal(await p.getAttribute('[data-reason=prefix]', 'aria-pressed'), 'true');
-    assert.match(await text('.when'), /\d\d:\d\d to \d\d:\d\d[^]*Open cache/);
-    await emit();
-    assert.deepEqual(await lit(), ['miss'], 'a refresh keeps the selection');
-    await p.click('[data-reason=idle]');
-    await fit();
-    await p.mouse.move(5, 5);
-    assert.deepEqual(await lit(), ['miss', 'miss']);
-    await check('selected reason');
-    await p.click('.when button');
-    await fit();
-    assert.equal(await p.locator('.missed').count(), 3);
-    assert.equal(await p.locator('.missed.dim').count(), 1);
-    await p.click('[data-reason=prefix]');
-    assert.equal(await p.locator('.missed.dim').count(), 2);
-    assert.match(await text('.missed-text'), /\$0\.31/);
-    await p.keyboard.press('Escape');
-    assert.equal(await p.locator('.missed.dim').count(), 0);
-    await p.keyboard.press('Escape');
+    assert.match((await text('.parts')).replace(/\s+/g, ' ').trim(),
+      /^Cache misses 457k tokens sent again, 3 times 33% \$2\.13 Rereading context 56 requests averaging \S+ tokens 31% \$1\.96 Output .* 17% \$1\.11 New input .* 13% \$0\.85 Agents 2 runs 5% \$0\.35$/);
+    // Every row's key matches its color in the chart, and no two are alike.
+    const keys = await p.evaluate(() => [...document.querySelectorAll('.part')].map((e) => {
+      const id = e.querySelector('[data-open]').dataset.open;
+      return [getComputedStyle(e.querySelector('.key')).backgroundColor, getComputedStyle(document.querySelector(`.chart i[data-k="${id}"]`)).backgroundColor];
+    }));
+    assert(keys.every(([a, b]) => a === b) && new Set(keys.map((k) => k[0])).size === 5);
+    await p.hover('[data-open=output]');
+    assert.deepEqual(await lit(), ['output']);
+    await away();
     assert.deepEqual(await lit(), []);
-    const red = await p.evaluate(() => getComputedStyle(document.querySelector('.reason.miss b')).color);
-    assert.notEqual(red, await p.evaluate(() => getComputedStyle(document.querySelector('.reason.context b')).color));
-    const openReason = async (kind) => { await p.click('.reason.' + kind); await p.click('.when button'); };
-    await openReason('context');
-    assert.match(await text('.pocket'), /tokens left/);
-    await clear();
-    await p.keyboard.press('Escape');
-    // The chat was selected through its title, so its overview is already loaded.
-    assert.equal(await p.locator('.ratio').count(), 1);
-    await openReason('agents');
-    assert.equal(await p.locator('.runs .run').count(), 2);
-    await p.click('[data-page=back]');
 
-    // ---- Cost: select an hour, open agents, compare models
-    await p.locator('.chart button').nth(4).click();
+    await p.click('[data-open=miss]');
     await fit();
-    assert.match(await text('.hero'), /\$1\.10\s*in this hour/);
-    assert.match(await text('.filter'), /\d\d:\d\d to \d\d:\d\d/);
-    assert.equal(await p.locator('.runs').count(), 0);
-    await p.click('[data-page=agents]');
+    await away();
+    assert.deepEqual(await lit(), ['miss']);
+    await check('misses open');
+    assert.match((await text('.inside')).replace(/\s+/g, ' ').trim(),
+      /\d\d:\d\d Expired after 2 h idle, 240k tokens \$1\.20 .*1\.2 h idle, 121k tokens \$0\.62 .*Lost mid-chat, 96k tokens \$0\.31 .*Compacted at .*Cache lasts about 1 h without use If it expires, next request \+\$1\.36/);
+    assert.equal(await p.locator('.plot .missed').count(), 3);
+    await emit();
+    assert.deepEqual(await lit(), ['miss'], 'a refresh keeps the open row');
+    // Opening another row closes the first. Clicking again closes it.
+    await p.click('[data-open=read]');
     await fit();
-    assert.match(await text('.runs'), /reviewer[^]*4 requests[^]*\$0\.22[^]*docs lookup[^]*\$0\.13/);
-    await check('hour with agents');
+    assert.equal(await p.locator('.inside').count(), 1);
+    assert.match(await text('.inside'), /Context now\s*142k of 258k, 55%/);
+    await check('context open');
+    await p.click('[data-open=read]');
+    assert.equal(await p.locator('.inside').count(), 0);
+    for (const part of ['new', 'output']) {
+      await p.click(`[data-open=${part}]`);
+      await fit();
+      await check([part, 'open']);
+      assert.equal(await p.locator('.inside .event').count(), 5);
+      assert.match(await text('.inside .event >> nth=4'), /52 other requests/);
+    }
+    await p.click('[data-open=agents]');
+    await fit();
+    assert.match(await text('.inside'), /reviewer[^]*4 requests[^]*\$0\.22[^]*docs lookup[^]*\$0\.13/);
     await clear();
-    await p.locator('.runs .run').first().click();
+    await p.click('.inside .link');
     assert.deepEqual((await sent('click_subagent'))[0][1], { subId: 'one' });
-    await p.locator('.chart button').nth(6).click();
-    assert.match(await text('.runs'), /No agents in this hour/);
-    await p.click('[data-page=models]');
-    assert.match(await text('.pocket'), /in this hour[^]*gpt-6\.3-astra[^]*100%/);
-    await p.keyboard.press('Escape'); // Clears the hour first.
+
+    // An hour filters the same page, including the open breakdown.
+    await p.locator('.chart button').nth(5).click();
+    await fit();
+    assert.match(await text('.hero'), /\$1\.72\s*\d\d:\d\d to \d\d:\d\d/);
+    assert.equal(await p.locator('[data-open=agents]').count(), 0);
+    await p.click('[data-open=miss]');
+    await fit();
+    assert.equal(await p.locator('.inside .event').count(), 1);
+    await check('hour open');
+    await p.keyboard.press('Escape');
+    assert.equal(await p.locator('.inside').count(), 0);
+    await p.keyboard.press('Escape');
     assert.match(await text('.hero'), /last 24h/);
-    assert.match(await text('.pocket'), /gpt-6\.3-astra\s*95%[^]*gpt-6\.2-sol\s*5%/);
-    await p.keyboard.press('Escape');
-    assert.match(await text('header'), /Chat cost/);
-    assert.match(await text('.pocket'), /Cache misses\s*33%[^]*New input\s*13%[^]*Cache reads\s*31%[^]*Output[^]*Agents 2/);
-    await p.keyboard.press('Escape');
-    assert.equal(await p.locator('.ratio').count(), 1);
+    await p.locator('.chart button').first().click();
+    await p.click('.hero button');
+    assert.match(await text('.hero'), /last 24h/);
 
-    // ---- Cache and context
-    await p.click('.ratio');
+    // The same page by model
+    await p.click('[data-by=model]');
     await fit();
-    await check('cache');
-    assert.equal(await p.locator('.missed').count(), 3);
-    assert.match(await text('.pocket'), /96%[^]*\$1\.20 miss at[^]*Cache lost mid-chat[^]*Cache lasts about[^]*1 h[^]*If it expires[^]*\+\$1\.36/);
-    row.cacheIdle = true;
-    await emit();
-    assert.match(await text('.pocket'), /Probably expired/);
-    row.cacheIdle = false;
-    await p.keyboard.press('Escape');
-    await openReason('context');
-    await fit();
-    await check('context');
-    assert.match(await text('.pocket'), /116k\s*tokens left[^]*55% used[^]*Compacted[^]*Rereading long context/);
-    row.contextWindow = null;
-    await emit();
-    assert.match(await text('.hero'), /142k\s*tokens used[^]*Limit unknown/);
-    row.contextWindow = 258400;
+    assert.match((await text('.parts')).replace(/\s+/g, ' ').trim(), /gpt-6\.3-astra 95% \$6\.05 gpt-6\.2-sol 5% \$0\.35/);
+    await p.click('[data-open="gpt-6.2-sol"]');
+    await away();
+    assert.deepEqual(await lit(), ['gpt-6.2-sol']);
+    await p.click('[data-by=cost]');
 
-    // ---- Chats: ranked, other chats return to the list
-    await p.keyboard.press('Escape');
+    // ---- Chats: ranked, one click to a chat's costs, back to the list
     row.title = '<img src=x onerror=window.bad=1>';
     await emit();
     await select('[data-part="today"]', 'a', 'today');
@@ -237,20 +219,22 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     assert.match(await text('.thread-list'), /Fix toolbar[^]*Release notes[^]*<img src=x[^]*Investigate[^]*52%[^]*Pricing/);
     assert.equal(await p.locator('img').count(), 0);
     assert.equal(await p.evaluate(() => window.bad), undefined);
-    await select('[data-row-id="o0"] [data-part="price"]', 'o0', 'price');
+    await select('[data-row-id="o0"] .thread-title', 'o0', 'price');
     assert.match(await text('header'), /Fix toolbar spacing/);
-    await select('[data-page=back]', 'a', 'today');
+    assert.equal(await p.locator('.parts').count(), 1);
+    await select('[data-go=back]', 'a', 'today');
     await clear();
-    await p.click('[data-row-id="o1"] .thread-title');
+    await p.click('[data-row-id="o1"] .visit');
     assert.deepEqual((await sent('click_row'))[0][1], { rowId: 'o1', part: 'title' });
-    await p.click('.sort');
+    await p.click('[data-cmd=toggle_order]');
     assert.equal((await sent('toggle_order')).length, 1);
-    await select('[data-page=back]', 'a', 'title');
+    await select('[data-go=back]', 'a', 'title');
+    assert.equal(await p.locator('[data-go=back]').count(), 0);
     s.rows.push(...Array.from({ length: 35 }, (_, i) => ({ ...s.rows[1], id: 'x' + i })));
     await select('[data-part="today"]', 'a', 'today');
     assert(await p.locator('.thread-list').evaluate((e) => e.scrollHeight > e.clientHeight));
 
-    // ---- States without data
+    // ---- States without data or misses
     reset();
     s.breakdown.timeline = null;
     await emit();
@@ -258,21 +242,25 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     assert.match(await text('.pocket'), /Reading this chat/);
     const empty = pillState().breakdown.timeline;
     for (const h of empty.hours) for (const k of Object.keys(h)) h[k] = 0;
-    s.breakdown.timeline = { ...empty, points: [], models: [], agents: [], reasons: [] };
+    s.breakdown.timeline = { ...empty, points: [], models: [], agents: [] };
     await emit();
     assert.match(await text('.pocket'), /No priced requests/);
     const clean = pillState().breakdown.timeline;
     clean.hours.forEach((h) => { h.miss = 0.0001; });
     clean.points.forEach((x) => { Object.assign(x, { miss: 0, cause: null }); });
-    clean.reasons = [];
     s.breakdown.timeline = clean;
     await emit();
-    assert.match(await text('.ratio'), /No cache misses/);
-    assert(!/%/.test(await text('.ratio')));
-    assert(!/What made it/.test(await text('.pocket')));
-    await p.click('.ratio');
-    assert.match(await text('.axis'), /Compacted once/);
-    assert.equal(await p.locator('.plot .mark').count(), 1);
+    assert.equal(await p.locator('.part.bad').count(), 0);
+    assert.match(await text('.part.none'), /^\s*No cache misses\s*$/);
+    assert.match(await text('.part >> nth=0'), /Rereading context/);
+    await p.click('[data-open=miss]');
+    await fit();
+    assert.match(await text('.inside'), /Compacted at/);
+    row.cacheIdle = true;
+    await emit();
+    assert.match(await text('.inside'), /Probably expired, next request/);
+
+    row.cacheIdle = false;
     await p.keyboard.press('Escape');
 
     // ---- Limits: every window of every provider the chat used
@@ -288,6 +276,9 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     assert.equal(await p.locator('.limit').count(), 5);
     assert.match(await text('.limits'), /Claude 5-hour\s*78%[^]*Claude weekly\s*41%[^]*Codex 5-hour\s*3%[^]*Codex weekly\s*12%[^]*\$1,240 of \$2,000/);
     assert.match(await text('.usage-chip'), /Claude Code\s*78%/);
+    s.breakdown.timeline.providers = ['claude', 'codex', 'antigravity'];
+    await emit();
+    assert.match(await text('.limits'), /Antigravity doesn’t share limits/);
     s.update = '9.9.9';
     s.notice = 'Couldn’t open this chat';
     await emit();
@@ -327,7 +318,7 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     await emit();
     await p.locator('.chart button').first().focus();
     await p.keyboard.press('Enter');
-    assert.equal(await p.locator('.filter').count(), 1);
+    assert.match(await text('.hero'), /Show all 24 h/);
 
     // ---- Floating strip beside an editor, in both directions
     for (const opensUp of [true, false]) {
@@ -336,16 +327,16 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
       await emit();
       await check('strip');
       assert.match(await text('.twin'), /\$6\.40[^]*\$28\.90 24h[^]*142k \/ 258k[^]*55%[^]*Cache 96%/);
-      for (const [part, title] of [['tokens', 'Context'], ['cache', 'Cache'], ['price', 'Chat cost'], ['today', 'Chats']]) {
+      for (const [part, expected] of [['tokens', /Context now/], ['cache', /Cache lasts about/], ['price', /\$18\.90 all time/], ['today', /Codex chats/]]) {
         await select(`.twin [data-part="${part}"]`, 'a', part);
-        assert.match(await text('header'), new RegExp(title));
+        assert.match(await text('.pocket'), expected);
         assert.equal(await p.locator(`.twin [data-part="${part}"]`).getAttribute('aria-pressed'), 'true');
         const strip = await p.locator('.twin-line').boundingBox();
         const edge = opensUp ? p.viewportSize().height - strip.y - strip.height : strip.y;
         assert(Math.abs(edge - 1) < 1, 'the strip stays against the editor');
       }
       await clear();
-      await p.click('[data-page=back]');
+      await p.click('[data-go=back]');
       assert.equal((await sent('dismiss_detail')).length, 1);
     }
     await collapse();
@@ -368,7 +359,7 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     await check('bubble warning');
     s.expanded = true;
     await emit();
-    assert.equal(await p.locator('.ratio').count(), 1);
+    assert.equal(await p.locator('.parts').count(), 1);
     await select('.alert', 'a', 'cache');
     assert.match(await text('.pocket'), /Probably expired/);
 

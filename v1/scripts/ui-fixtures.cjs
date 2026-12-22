@@ -17,11 +17,23 @@ function timeline() {
   const agents = at({ 20: .35 });
   const hours = zero().map((_, i) => ({ miss: miss[i], new: fresh[i], read: read[i], output: output[i], agents: agents[i] }));
   const total = hours.map((h) => sum(Object.values(h)));
-  const points = Array.from({ length: 64 }, (_, i) => ({
-    ts: since + 50400 + i * 550, tokens: i < 30 ? 40000 + i * 6100 : 62000 + (i - 30) * 2400,
-    hit: [12, 28, 50].includes(i) ? 4 : 97, miss: { 12: .31, 28: .62, 50: 1.2 }[i] ?? 0, compacted: i === 30, cause: { 12: 'prefix', 28: 'idle', 50: 'idle' }[i] ?? null,
-  }));
-  const reason = (kind, title, detail, h, id = kind) => ({ id, kind, title, detail, hours: h, cost: sum(h) });
+  // Requests whose parts add up to the hours above.
+  const lost = { 15: ['prefix', 96000, 240], 19: ['idle', 121000, 4200], 22: ['idle', 240000, 7260] };
+  const points = [];
+  hours.forEach((h, i) => {
+    if (!sum(Object.values(h))) return;
+    for (let k = 0; k < 8; k++) {
+      const big = k === 2;
+      const part = big ? .5 : .5 / 7;
+      points.push({
+        ts: since + i * 3600 + 200 + k * 400, tokens: i < 19 ? 40000 + points.length * 7000 : 62000 + (points.length - 24) * 2600,
+        hit: big && lost[i] ? 4 : 97, added: Math.round(h.new * part * 2e5), addedCost: h.new * part,
+        written: Math.round(h.output * part * 4e4), writtenCost: h.output * part,
+        miss: big ? h.miss : 0, lost: big && lost[i] ? lost[i][1] : 0, cause: big && lost[i] ? lost[i][0] : null,
+        pause: big && lost[i] ? lost[i][2] : 60, compacted: i === 19 && k === 0,
+      });
+    }
+  });
   return {
     since, hours, points, calls: 70, providers: ['codex'],
     models: [
@@ -31,13 +43,6 @@ function timeline() {
     agents: [
       { id: 'one', role: 'reviewer', model: 'gpt-6.2-sol', calls: 4, misses: 0, hours: at({ 20: .22 }), first: since + 72300, last: since + 73100 },
       { id: 'two', role: 'docs lookup', model: 'gpt-6.2-sol', calls: 2, misses: 0, hours: at({ 20: .13 }), first: since + 74000, last: since + 74000 },
-    ],
-    reasons: [
-      reason('miss', 'Cache expired while idle', 'Twice, 361k tokens sent again after up to 2 h', at({ 19: .62, 22: 1.2 }), 'idle'),
-      reason('context', 'Long context', '31 of 64 requests averaged 186k tokens', read.map((v) => v * .8)),
-      reason('output', 'Output', '38k written, 1 answer over 8k', output),
-      reason('agents', '2 agents', '6 requests, most by reviewer', agents),
-      reason('miss', 'Cache lost mid-chat', 'Once, 96k tokens sent again', at({ 15: .31 }), 'prefix'),
     ],
   };
 }

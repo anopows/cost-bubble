@@ -434,105 +434,113 @@ body {
 .pill-shell .bubble .alert.critical { color: var(--red); }
 .bubble .alert svg { width: 1.15em; height: 1.15em; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 
-/* ---- Panel. Red means a lost cache. Everything else stays neutral. */
+/* ---- Panel. A warm color is only ever a lost cache. The other parts share the
+   cool side at similar strength. Both sets pass the contrast and color-vision checks. */
 .pill-shell {
-  --miss: #ef5350; --new: #9aa3b2; --read: #596273; --output: #c9ced8; --agents: #7588a8;
-  --m1: #3987e5; --m2: #d95926; --m3: #199e70; --m4: #9085e9;
-  --rule: rgba(var(--fg-rgb), .12); --track: rgba(var(--fg-rgb), .14); --accent: #8fc1ff; --warn: #ffc355;
+  --miss: #d96a55; --read: #4f86d4; --new: #2f9e6e; --output: #9b7fd8; --agents: #ab8530; --bad: #f0957f;
+  --m1: #4f86d4; --m2: #ab8530; --m3: #2f9e6e; --m4: #9b7fd8;
+  --rule: rgba(var(--fg-rgb), .11); --track: rgba(var(--fg-rgb), .14); --hover: rgba(var(--fg-rgb), .06); --accent: #8fc1ff; --warn: #ffc355;
 }
 :root[data-theme='light'] .pill-shell {
-  --miss: #cf2e2e; --new: #7c8696; --read: #aeb6c3; --output: #565f6e; --agents: #6681ab;
-  --m1: #2a78d6; --m2: #c94f1d; --m3: #12906a; --m4: #6d5bd0;
+  --miss: #c9503a; --read: #3a74c4; --new: #1a8a58; --output: #7a5cc0; --agents: #96701a; --bad: #a93c28;
+  --m1: #3a74c4; --m2: #96701a; --m3: #1a8a58; --m4: #7a5cc0;
   --accent: #1c5fb0; --warn: #8f4e00;
 }
 .pill-shell.composer.inline.expanded #natural { width: calc(var(--panel-width) - 2px); }
-.pocket { padding: 0 1.1em .9em; font-size: 1.06em; overflow-wrap: anywhere; }
-.pocket svg { width: 1.3em; height: 1.3em; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
-.pocket small { font-size: .92em; }
+.pocket { padding: 0 1.1em .8em; font-size: 1.06em; overflow-wrap: anywhere; }
+.pocket svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.pocket small { font-size: .9em; }
 .pocket b { font-weight: 600; }
-.pocket header { display: flex; align-items: center; gap: .5em; height: 3.1em; margin: 0 -.5em; }
-.pocket header > b { flex: none; padding-left: .5em; }
-.pocket header > button + b { padding-left: 0; }
-.pocket header .chat-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pocket header > span { flex: 1; min-width: 0; color: var(--quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pocket header button { width: 2.2em; height: 2.2em; justify-content: center; color: var(--quiet); flex: none; }
-.pocket header button[data-cmd=close_list] { margin-left: -.4em; }
-.hero { display: flex; align-items: baseline; justify-content: space-between; gap: .8em; margin-bottom: .55em; }
+.pocket header { display: flex; align-items: center; gap: .3em; height: 3em; margin: 0 -.5em; }
+.pocket .chat-name { flex: 1; min-width: 0; padding-left: .5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pocket header button + .chat-name { padding-left: 0; }
+.pocket header button { width: 2.1em; height: 2.1em; justify-content: center; color: var(--quiet); flex: none; }
+
+.hero { display: flex; align-items: baseline; justify-content: space-between; gap: .8em; margin-bottom: .6em; }
 .hero strong { font-size: 2.3em; line-height: 1.15; font-weight: 620; letter-spacing: -.035em; white-space: nowrap; }
 .hero strong small { font-size: .435em; font-weight: 400; letter-spacing: 0; margin-left: .5em; }
 .hero > span { color: var(--quiet); font-size: .92em; text-align: right; }
-.key { display: inline-block; width: .62em; height: .62em; border-radius: .16em; margin-right: .55em; flex: none; }
-.pocket section { border-top: 1px solid var(--rule); margin-top: .8em; padding-top: .55em; }
-.pocket h3 { display: flex; justify-content: space-between; font-size: .92em; font-weight: 450; color: var(--quiet); padding: .1em 0 .25em; }
-.pocket .line, .pocket .run, .pocket .reason {
-  display: flex; align-items: center; gap: .9em; width: 100%; min-height: 2.35em; text-align: left; border-radius: 6px;
-}
-.pocket button:is(.line, .run, .reason, .ratio) { width: calc(100% + 1em); margin-inline: -.5em; padding-inline: .5em; }
-.pocket :is(.line, .run, .reason) > span { flex: 1; min-width: 0; }
-.pocket .line > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pocket :is(.line, .run, .reason) > b { text-align: right; white-space: nowrap; flex: none; }
-.pocket .go::after { content: '›'; color: var(--quiet); margin-left: -.35em; }
-.pocket .go.open::after { transform: rotate(90deg); }
-.pocket :is(.run, .reason) { padding-block: .32em; }
-.pocket :is(.run, .reason) > span > small { display: block; }
-.pocket .runs { padding-left: 1.17em; margin-bottom: .3em; }
-.pocket :is(.warning, .limit.warning b, .limit.warning small) { color: var(--warn); }
-.pocket .limit.critical :is(b, small) { color: var(--red); }
-.pocket .empty, .pocket .note { color: var(--quiet); margin: .6em 0; font-size: .92em; }
-.pocket .note.warning { color: var(--warn); }
-.pocket .release { color: var(--accent); font-weight: 550; }
-
-.pocket .ratio { display: flex; justify-content: space-between; width: 100%; min-height: 2.35em; margin-bottom: .5em; }
-.pocket .ratio > b { font-size: 1.25em; color: var(--miss); }
-.pocket .ratio.none { color: var(--quiet); }
-.pocket .ratio.none .key { background: var(--track) !important; }
-.reason.miss > b { color: var(--miss); }
+.pocket .hero button { display: inline-flex; color: var(--accent); font-size: .92em; padding: .15em 0 .15em .4em; }
 
 .chart { display: flex; align-items: flex-end; gap: 2px; height: calc(var(--h) + 1px); border-bottom: 1px solid var(--rule); }
 .chart > * { flex: 1; min-width: 0; height: 100%; }
 .pocket .chart button { display: flex; flex-direction: column-reverse; align-items: stretch; justify-content: flex-start; gap: 1px; position: relative; border-radius: 3px 3px 0 0; }
-.chart i { display: block; flex: none; }
+.chart i { display: block; flex: none; transition: opacity .12s; }
 .chart i:last-of-type { border-radius: 2px 2px 0 0; }
 .chart button span { display: none; position: absolute; bottom: calc(100% + 2px); left: 50%; transform: translateX(-50%); z-index: 2; padding: .15em .5em; border-radius: 5px; background: var(--ink); color: rgb(var(--surface-rgb)); font-size: .85em; white-space: nowrap; pointer-events: none; }
 .chart button:is(:hover, .pointed) span { display: block; }
 .chart > :nth-child(-n + 7) span { left: 0; transform: none; }
 .chart > :nth-last-child(-n + 7) span { left: auto; right: 0; transform: none; }
-.chart.filtered button[aria-pressed=false] i { opacity: .3; }
-.chart i { transition: opacity .12s; }
-.chart.focused i:not(.lit) { opacity: .22; }
-.chart.focused i.lit { box-shadow: 0 0 0 1px var(--ink); }
-@media (prefers-reduced-motion: reduce) { .chart i { transition: none; } }
+.chart.focused i:not(.lit), .chart.filtered button[aria-pressed=false] i { opacity: .2; }
 .pocket .axis { display: flex; justify-content: space-between; color: var(--quiet); font-size: .85em; margin-top: .25em; }
-.pocket .filter { display: flex; justify-content: space-between; width: 100%; margin-top: .6em; padding: .4em .7em; background: rgba(var(--fg-rgb), .07); font-weight: 550; }
-.pocket .filter span { color: var(--accent); font-weight: 450; }
 
-.pocket .plot { width: 100%; height: 100px; display: block; overflow: visible; }
+/* The list is the chart's legend and opens in place. */
+.pocket .switch { display: flex; gap: .2em; margin: .75em 0 .3em -.5em; }
+.pocket .switch button { padding: .2em .55em; color: var(--quiet); font-size: .92em; }
+.pocket .switch [aria-pressed=true] { color: var(--ink); font-weight: 600; background: var(--hover); }
+.parts { margin: 0 -.5em; }
+.part { border-radius: 8px; }
+.part.open { background: var(--hover); }
+.pocket .part > button { display: flex; align-items: center; gap: .65em; width: 100%; min-height: 2.9em; padding: .3em .5em; text-align: left; border-radius: 8px; }
+.part.none > button { min-height: 2.2em; color: var(--quiet); }
+.part > button > span { flex: 1; min-width: 0; }
+.part > button small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.part em { font-style: normal; color: var(--quiet); font-size: .92em; min-width: 2.6em; text-align: right; }
+.part b { min-width: 3.9em; text-align: right; white-space: nowrap; }
+.part.bad em { color: var(--bad); font-weight: 600; }
+.part > button > svg { color: var(--quiet); width: 1em; height: 1em; transition: transform .14s; }
+.part.open > button > svg { transform: rotate(180deg); }
+.key { width: .7em; height: .7em; border-radius: .2em; flex: none; }
+.part.none .key { opacity: .45; }
+.inside { padding: 0 .5em .7em 1.85em; }
+.pocket .event { display: flex; align-items: baseline; gap: .7em; width: 100%; padding: .22em 0; text-align: left; }
+.event > small { flex: none; width: 3em; }
+.event > span { flex: 1; min-width: 0; }
+.event > span > small { display: block; }
+.event > b { font-weight: 500; }
+.pocket .event.link:is(:hover, .pointed) > span { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--quiet); }
+.pocket .event.link:is(:hover, .pointed) { background: none; }
+.fact { display: flex; justify-content: space-between; gap: .8em; padding: .25em 0; }
+.fact span { color: var(--quiet); }
+.fact b { font-weight: 500; text-align: right; }
+.pocket h4 { font-size: .9em; font-weight: 450; color: var(--quiet); margin: .5em 0 .35em; }
+.pocket .plot { width: 100%; height: 72px; display: block; overflow: visible; margin-top: .2em; }
+.inside .axis { margin-bottom: .35em; }
 .plot path { vector-effect: non-scaling-stroke; }
-.plot .curve { stroke: var(--accent); stroke-width: 2; }
-.plot .area { fill: var(--accent); opacity: .16; stroke: none; }
+.plot .curve { stroke: var(--read); stroke-width: 1.8; }
+.plot .area { fill: var(--read); opacity: .16; stroke: none; }
 .plot .ceiling { stroke: var(--quiet); stroke-width: 1; stroke-dasharray: 3 4; }
-.plot .mark { stroke: var(--quiet); stroke-width: 1; }
-.plot .missed { stroke: var(--miss); stroke-width: 2; }
-.plot .missed.dim { opacity: .22; }
-.missed-text { color: var(--miss); }
-.pocket :is(.reason, .run)[aria-pressed=true] { background: rgba(var(--fg-rgb), .1); }
-.pocket .when { display: flex; align-items: center; justify-content: space-between; gap: .8em; padding: .1em 0 .5em; }
-.pocket .when button { color: var(--accent); padding: .2em .4em; margin-right: -.4em; white-space: nowrap; font-size: .92em; }
+.plot .mark { stroke: var(--quiet); stroke-width: 1; opacity: .55; }
+.plot .missed { stroke: var(--miss); stroke-width: 1.8; }
 
+.pocket section { border-top: 1px solid var(--rule); margin-top: .7em; padding-top: .6em; }
+.pocket h3 { display: flex; justify-content: space-between; font-size: .92em; font-weight: 450; color: var(--quiet); padding-bottom: .4em; }
 .windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(11em, 1fr)); gap: .6em 1.3em; }
 .limit > div { display: flex; justify-content: space-between; gap: .5em; margin-bottom: .3em; }
-.track { display: block; height: .45em; border-radius: .25em; background: var(--track); overflow: hidden; }
+.track { display: block; height: .4em; border-radius: .2em; background: var(--track); overflow: hidden; }
 .track i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 .limit.warning .track i { background: var(--warn); }
 .limit.critical .track i { background: var(--red); }
 .limit small { display: block; margin-top: .25em; }
+.pocket :is(.warning, .fact.warning span, .limit.warning b, .limit.warning small) { color: var(--warn); }
+.pocket .limit.critical :is(b, small) { color: var(--red); }
+.pocket .note { color: var(--quiet); margin: .55em 0 .2em; font-size: .92em; }
+.pocket .note.warning { color: var(--warn); }
+.pocket :is(.everything, .release) { display: flex; align-items: center; gap: .6em; width: calc(100% + 1em); min-height: 2.5em; margin: .7em -.5em 0; padding: 0 .5em; text-align: left; position: relative; }
+.pocket .everything::before { content: ''; position: absolute; inset: -.35em .5em auto; border-top: 1px solid var(--rule); }
+.pocket :is(.everything, .release) span { flex: 1; }
+.pocket .everything svg { width: 1em; height: 1em; color: var(--quiet); }
+.pocket .release { color: var(--accent); font-weight: 550; margin: 0 -.5em .3em; }
 
-.pocket .sort { color: var(--quiet); font-size: .92em; padding: .2em 0 .2em .4em; }
-.thread-list { max-height: 24em; overflow-y: auto; scrollbar-width: thin; }
-.thread-entry { display: flex; align-items: center; min-height: 2.35em; }
-.thread-entry button { min-height: 2.35em; }
-.thread-title { flex: 1; min-width: 0; text-align: left; }
-.thread-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pocket .thread-entry .go { gap: .9em; flex: none; padding-left: .8em; }
-.now { display: inline-block; width: .55em; height: .55em; border-radius: 50%; background: var(--emerald); margin-right: .55em; flex: none; }
+.thread-list { max-height: 24em; overflow-y: auto; scrollbar-width: thin; margin: 0 -.5em; }
+.thread-entry { display: flex; align-items: center; }
+.thread-entry > span { width: 2em; flex: none; }
+.pocket .thread-title { flex: 1; min-width: 0; min-height: 2.45em; gap: .8em; padding: 0 .5em; text-align: left; }
+.thread-title span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-title b { min-width: 3.9em; text-align: right; }
+.pocket .visit { width: 2em; height: 2.1em; flex: none; justify-content: center; color: var(--quiet); }
+.pocket .visit svg { width: 1.05em; height: 1.05em; }
+.now { display: inline-block; width: .5em; height: .5em; border-radius: 50%; background: var(--accent); flex: none; }
+.pocket .thread-title .now { margin-right: -.3em; }
 .note .now { margin: 0 .2em; }
+@media (prefers-reduced-motion: reduce) { .chart i, .part > button > svg { transition: none; } }

@@ -91,23 +91,27 @@ export interface AgentRun {
   last: number;
 }
 
-export interface Reason {
-  id: string;
-  kind: 'miss' | 'context' | 'agents' | 'output' | 'new';
-  title: string;
-  detail: string;
-  hours: number[];
-  cost: number;
+/** One main request, with what it added, wrote and had to send again. */
+export interface Point {
+  ts: number;
+  tokens: number;
+  hit: number;
+  added: number;
+  addedCost: number;
+  written: number;
+  writtenCost: number;
+  miss: number;
+  lost: number;
+  cause: 'idle' | 'model' | 'prefix' | null;
+  pause: number;
+  compacted: boolean;
 }
-
-export interface Point { ts: number; tokens: number; hit: number; miss: number; compacted: boolean; cause: string | null }
 
 export interface Timeline {
   since: number;
   hours: Parts[];
   models: ModelShare[];
   agents: AgentRun[];
-  reasons: Reason[];
   points: Point[];
   providers: string[];
   calls: number;

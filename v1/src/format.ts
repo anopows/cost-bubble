@@ -3,9 +3,9 @@ export const esc = (text: string) =>
 
 export function compact(n: number): string {
   const v = Math.max(0, Math.round(n));
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (v >= 1_000_000) return `${Number((v / 1_000_000).toFixed(1))}M`;
   if (v >= 10_000) return `${Math.round(v / 1000)}k`;
-  if (v >= 1_000) return `${(v / 1000).toFixed(1)}k`;
+  if (v >= 1_000) return `${Number((v / 1000).toFixed(1))}k`;
   return String(v);
 }
 
@@ -29,5 +29,6 @@ export const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
 
 export function duration(seconds: number) {
   const minutes = Math.round(seconds / 60);
-  return minutes < 60 ? minutes + ' min' : (minutes / 60).toFixed(minutes % 60 ? 1 : 0) + ' h';
+  if (minutes < 60) return minutes + ' min';
+  return minutes < 2880 ? Number((minutes / 60).toFixed(1)) + ' h' : Math.round(minutes / 1440) + ' days';
 }

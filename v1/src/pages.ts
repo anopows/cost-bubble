@@ -1,134 +1,227 @@
 import { clock, compact, dollars, duration, esc, share, sum } from './format';
 import { hourly, planNames, readingAge, usedPercent, windowNote } from './limits';
-import { AgentRun, DisplayRow, ModelShare, Parts, PillState, Reason, Timeline } from './types';
+import { DisplayRow, Parts, PillState, Point, Timeline } from './types';
 
-export type Page = 'main' | 'threads' | 'mix' | 'models' | 'tokens' | 'cache';
-export interface View { page: Page; hour: number | null; agents: boolean; reason: string | null }
+export type Part = keyof Parts;
+/** The panel is one page about a chat, plus the list of chats. */
+export interface View {
+  page: 'main' | 'threads';
+  by: 'cost' | 'model';
+  /** Limits everything to one hour of the chart. */
+  hour: number | null;
+  /** The part or model whose breakdown is open. */
+  open: string | null;
+}
 
 export const labels = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity', t3code: 'T3 Code' };
-const names: Record<Page, string> = {
-  main: 'This chat', threads: 'Chats', mix: 'Chat cost', models: 'Models', tokens: 'Context', cache: 'Cache',
-};
 export const atLeast = (amount: string, partial: boolean) => (partial ? '≥ ' : '') + esc(amount);
+export const selectedRow = (s: PillState) => s.rows.find((r) => r.id === s.activeDetailRowId) ?? s.rows[0];
 
 const icon = (path: string) => `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${path}"/></svg>`;
 
 export function header(s: PillState, row: DisplayRow, view: View) {
-  const scope = view.page === 'threads' ? labels[s.provider] : row.id === '__idle__' ? '' : row.title;
-  const name = view.page === 'main' ? '' : names[view.page];
-  return `<header>${view.page === 'main' ? '' : `<button data-page="back" aria-label="Back">${icon('M10 3 5 8l5 5')}</button>`}
-    ${name ? `<b>${name}</b><span>${esc(scope)}</span>` : `<b class="chat-name">${esc(scope || 'New chat')}</b>`}
+  const list = view.page === 'threads';
+  const back = list || row.id !== s.rows[0].id;
+  return `<header>${back ? `<button data-go="back" aria-label="Back">${icon('M10 3 5 8l5 5')}</button>` : ''}
+    <b class="chat-name">${list ? labels[s.provider] + ' chats' : row.id === '__idle__' ? 'New chat' : esc(row.title)}</b>
     <button data-cmd="menu" aria-label="Options">${icon('M3.5 8h.01M8 8h.01M12.5 8h.01')}</button>
     <button data-cmd="close_list" aria-label="Close">${icon('m4 4 8 8m0-8-8 8')}</button></header>`;
 }
 
 const hero = (value: string, note: string, aside = '') =>
   `<div class="hero"><strong>${value}<small>${note}</small></strong><span>${aside}</span></div>`;
+const fact = (name: string, value: string, cls = '') => `<div class="fact ${cls}"><span>${name}</span><b>${value}</b></div>`;
 
-const line = (name: string, note: string, value: string, attrs = '', cls = '') => {
-  const body = `<span>${name}</span><small>${note}</small><b>${value}</b>`;
-  return attrs ? `<button class="line go ${cls}" ${attrs}>${body}</button>` : `<div class="line ${cls}">${body}</div>`;
-};
+// ---- Where the money went
 
-// ---- Hour chart
-
-const parts = ['miss', 'new', 'read', 'output', 'agents'] as const;
-export const partNames: Record<keyof Parts, string> = {
-  miss: 'Cache misses', new: 'New input', read: 'Cache reads', output: 'Output', agents: 'Agents',
+// Bottom to top in the chart. Colors belong to a part, never to its rank.
+const parts: Part[] = ['miss', 'read', 'new', 'output', 'agents'];
+const names: Record<Part, string> = {
+  miss: 'Cache misses', read: 'Rereading context', new: 'New input', output: 'Output', agents: 'Agents',
 };
 const total = (p: Parts) => sum(parts.map((k) => p[k]));
-const chip = (color: string) => `<i class="key" style="background:var(--${color})"></i>`;
-
-/** Hour labels follow the clock the reader sees, although the window is rolling. */
+const hourOf = (t: Timeline, ts: number) => Math.max(0, Math.min(23, Math.floor((ts - t.since) / 3600)));
+/** Labels follow the reader's clock, although the window is rolling. */
 const hourRange = (t: Timeline, i: number) => clock(t.since + i * 3600) + ' to ' + clock(t.since + (i + 1) * 3600);
+const plural = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
 
-function chart(t: Timeline, stacks: [color: string, value: number][][], hour: number | null) {
-  const height = 78;
-  const max = Math.max(...stacks.map((s) => sum(s.map((x) => x[1]))), 1e-9);
-  const bars = stacks.map((stack, i) => {
-    const value = sum(stack.map((x) => x[1]));
+interface Series { id: string; color: string; name: string; hours: number[] }
+
+function series(t: Timeline, by: View['by']): Series[] {
+  if (by === 'cost') return parts.map((id) => ({ id, color: id, name: names[id], hours: t.hours.map((h) => h[id]) }));
+  // Fold the tail instead of repeating a color.
+  const shown = t.models.length <= 4 ? t.models : t.models.slice(0, 3);
+  const rows = shown.map((m, i) => ({ id: m.name, color: 'm' + (i + 1), name: m.name.split('/').pop()!, hours: m.hours }));
+  if (shown.length < t.models.length) {
+    const rest = t.models.slice(3);
+    rows.push({ id: 'other', color: 'm4', name: `${rest.length} others`, hours: t.hours.map((_, i) => sum(rest.map((m) => m.hours[i]))) });
+  }
+  return rows;
+}
+
+function chart(t: Timeline, rows: Series[], view: View) {
+  const height = 84;
+  const totals = t.hours.map((_, i) => sum(rows.map((r) => r.hours[i])));
+  const max = Math.max(...totals, 1e-9);
+  const bars = totals.map((value, i) => {
+    if (value <= 0) return '<div></div>';
     const text = `${hourRange(t, i)}, ${dollars(value)}`;
-    const fill = stack.filter((x) => x[1] > 0)
-      .map(([color, v]) => `<i data-k="${color}" style="height:${Math.max(1, (height * v) / max).toFixed(1)}px;background:var(--${color})"></i>`).join('');
-    return value > 0
-      ? `<button data-hour="${i}" aria-label="${text}" aria-pressed="${hour === i}">${fill}<span>${text}</span></button>`
-      : '<div></div>';
+    const fill = rows.filter((r) => r.hours[i] > 0).map((r) =>
+      `<i data-k="${esc(r.id)}" style="height:${Math.max(1, (height * r.hours[i]) / max).toFixed(1)}px;background:var(--${r.color})"></i>`).join('');
+    return `<button data-hour="${i}" aria-label="${text}" aria-pressed="${view.hour === i}">${fill}<span>${text}</span></button>`;
   }).join('');
-  return `<div class="chart${hour === null ? '' : ' filtered'}" style="--h:${height}px">${bars}</div>
+  return `<div class="chart${view.hour === null ? '' : ' filtered'}" style="--h:${height}px">${bars}</div>
     <div class="axis"><span>24 h ago</span><span>12 h</span><span>Now</span></div>`;
 }
 
-const costChart = (t: Timeline, hour: number | null) => chart(t, t.hours.map((h) => parts.map((k) => [k, h[k]])), hour);
+const average = (points: Point[]) => compact(sum(points.map((p) => p.tokens)) / Math.max(1, points.length));
 
-const loading = '<p class="empty">Reading this chat…</p>';
-const none = '<p class="empty">No priced requests in the last 24 hours.</p>';
+function summary(id: Part, t: Timeline, points: Point[], agents: number) {
+  if (id === 'miss') {
+    const lost = points.filter((p) => p.miss > 0);
+    return lost.length ? `${compact(sum(lost.map((p) => p.lost)))} tokens sent again, ${lost.length === 1 ? 'once' : lost.length + ' times'}` : 'In agents';
+  }
+  if (id === 'read') return `${plural(points.length, 'request')} averaging ${average(points)} tokens`;
+  if (id === 'new') return `${compact(sum(points.map((p) => p.added)))} tokens added`;
+  if (id === 'output') return `${compact(sum(points.map((p) => p.written)))} tokens written`;
+  return plural(agents, 'run');
+}
+
+// ---- Breakdowns, opened below their row
+
+const event = (time: string, text: string, cost: number) =>
+  `<div class="event"><small>${time}</small><span>${text}</span><b>${dollars(cost)}</b></div>`;
+
+function largest(points: Point[], cost: (p: Point) => number, text: (p: Point) => string, note: string) {
+  const top = points.filter((p) => cost(p) > 0).sort((a, b) => cost(b) - cost(a)).slice(0, 4);
+  const rest = sum(points.map(cost)) - sum(top.map(cost));
+  return top.map((p) => event(clock(p.ts), text(p), cost(p))).join('') +
+    (points.length > top.length && rest >= 0.005 ? event('', `${plural(points.length - top.length, note)}`, rest) : '');
+}
+
+function plot(points: Point[], value: (p: Point) => number, max: number, extra: string, label: string, fill: boolean) {
+  const at = (i: number) => (points.length < 2 ? i * 300 : (300 * i) / (points.length - 1)).toFixed(1);
+  const y = (v: number) => (96 - (92 * Math.min(v, max)) / max).toFixed(1);
+  const line = (points.length < 2 ? [points[0], points[0]] : points).map((p, i) => `${at(i)} ${y(value(p))}`).join(' ');
+  const marks = points.map((p, i) => p.compacted ? `<path class="mark" d="M${at(i)} 4V96"/>`
+    : !fill && p.miss > 0 ? `<path class="missed" d="M${at(i)} 4V96"/>` : '').join('');
+  return `<svg class="plot" viewBox="0 0 300 100" preserveAspectRatio="none" role="img" aria-label="${label}">
+    ${fill ? `<path class="area" d="M0 100 L${line} L300 100Z"/>` : ''}<path class="curve" d="M${line}"/>${extra}${marks}</svg>`;
+}
+
+/** Keep every notable request when a long chat has more points than pixels. */
+function thin(points: Point[], limit = 180) {
+  if (points.length <= limit) return points;
+  const step = points.length / limit;
+  return points.filter((p, i) => p.compacted || p.miss > 0 || i === points.length - 1 || Math.floor(i / step) !== Math.floor((i - 1) / step));
+}
+
+const causes = {
+  idle: (p: Point) => `Expired after ${duration(p.pause)} idle`,
+  model: () => 'Switched model',
+  prefix: () => 'Lost mid-chat',
+};
+
+function breakdown(id: Part, s: PillState, row: DisplayRow, t: Timeline, points: Point[], hour: number | null) {
+  const all = thin(t.points);
+  const compactions = t.points.filter((p) => p.compacted);
+  const compacted = compactions.length ? `Compacted ${compactions.length === 1 ? 'at ' + clock(compactions[0].ts) : compactions.length + ' times'}` : '';
+  const axis = (middle: string, end: string) => `<div class="axis"><span>${clock(all[0].ts)}</span><span>${middle}</span><span>${end}</span></div>`;
+  if (id === 'miss') {
+    const agents = sum(t.agents.map((a) => a.misses));
+    const extra = row.latest?.rewriteExtra;
+    const lasts = row.latest?.idleAfter;
+    return largest(points, (p) => p.miss, (p) => `${causes[p.cause ?? 'prefix'](p)}, ${compact(p.lost)} tokens`, 'smaller miss') +
+      (hour === null && agents >= 0.01 ? event('', 'In agents', agents) : '') +
+      (all.length ? `<h4>Cache hits by request</h4>${plot(all, (p) => p.hit, 100, '', 'Cache hit rate by request', false)}${axis(compacted, Math.round(all.at(-1)!.hit) + '%')}` : '') +
+      (lasts ? fact('Cache lasts about', duration(lasts) + ' without use') : '') +
+      (extra != null && extra >= 0.01 ? fact(row.cacheIdle ? 'Probably expired, next request' : 'If it expires, next request', '+' + dollars(extra), row.cacheIdle ? 'warning' : '') : '');
+  }
+  if (id === 'read') {
+    if (!all.length) return '';
+    const limit = row.contextWindow;
+    const max = Math.max(limit ?? 0, ...all.map((p) => p.tokens), 1);
+    const used = row.contextTokens ?? all.at(-1)!.tokens;
+    return plot(all, (p) => p.tokens, max, limit ? `<path class="ceiling" d="M0 ${(96 - (92 * limit) / max).toFixed(1)}H300"/>` : '',
+        `Context by request, now ${compact(used)} tokens`, true) + axis(compacted, compact(all.at(-1)!.tokens)) +
+      fact('Context now', limit ? `${compact(used)} of ${compact(limit)}, ${share(used, limit)}` : compact(used), limit && used >= limit * 0.9 ? 'warning' : '');
+  }
+  if (id === 'new') return largest(points, (p) => p.addedCost, (p) => `${compact(p.added)} tokens${p.compacted ? ' after compaction' : ''}`, 'other request');
+  if (id === 'output') return largest(points, (p) => p.writtenCost, (p) => `${compact(p.written)} tokens`, 'other request');
+  const cost = (hours: number[]) => (hour === null ? sum(hours) : hours[hour]);
+  return t.agents.filter((a) => cost(a.hours) > 0).map((a) => {
+    const body = `<small>${clock(a.first)}</small><span>${esc(a.role)}<small>${esc(a.model)}, ${plural(a.calls, 'request')}${a.misses >= 0.01 ? `, ${dollars(a.misses)} misses` : ''}</small></span><b>${dollars(cost(a.hours))}</b>`;
+    return s.breakdown?.clickableAgents
+      ? `<button class="event link" data-helper="${esc(a.id)}">${body}</button>` : `<div class="event">${body}</div>`;
+  }).join('') || '<p class="note">No agents in this hour.</p>';
+}
+
+// ---- Chat page
+
+function rowsFor(s: PillState, row: DisplayRow, t: Timeline, all: Series[], view: View) {
+  const cost = (r: Series) => (view.hour === null ? sum(r.hours) : r.hours[view.hour]);
+  const spent = sum(all.map(cost));
+  const points = view.hour === null ? t.points : t.points.filter((p) => hourOf(t, p.ts) === view.hour);
+  const agents = t.agents.filter((a) => (view.hour === null ? sum(a.hours) : a.hours[view.hour]) > 0).length;
+  // Largest first, but a real miss always leads. Less than a cent is noise.
+  const missed = (r: Series) => r.id === 'miss' && cost(r) >= 0.01;
+  const visible = all.filter((r) => cost(r) >= 0.005 || r.id === 'miss')
+    .sort((a, b) => Number(missed(b)) - Number(missed(a)) || cost(b) - cost(a));
+  return visible.map((r) => {
+    const open = view.open === r.id;
+    const none = r.id === 'miss' && !missed(r);
+    const detail = view.by === 'cost' ? (none ? '' : summary(r.id as Part, t, points, agents)) : '';
+    const body = view.by === 'cost' && open ? breakdown(r.id as Part, s, row, t, points, view.hour) : '';
+    return `<div class="part${open ? ' open' : ''}${missed(r) ? ' bad' : ''}${none ? ' none' : ''}">
+      <button data-open="${esc(r.id)}" aria-expanded="${open}"><i class="key" style="background:var(--${r.color})"></i>
+        <span>${none ? 'No cache misses' : esc(r.name)}${detail ? `<small>${detail}</small>` : ''}</span>
+        ${none ? '' : `<em>${share(cost(r), spent)}</em><b>${dollars(cost(r))}</b>`}${view.by === 'cost' ? icon('m5 6.5 3 3 3-3') : ''}</button>
+      ${body ? `<div class="inside">${body}</div>` : ''}</div>`;
+  }).join('');
+}
+
+function chatPage(s: PillState, row: DisplayRow, view: View) {
+  const other = row.id !== s.rows[0].id;
+  const all = other ? '' : `<button class="everything" data-row-id="${esc(s.rows[0].id)}" data-part="today">
+    <span>All ${labels[s.provider]} chats</span><b>${atLeast(s.headerTotal, s.partial)}</b>${icon('m6.5 5 3 3-3 3')}</button>`;
+  if (row.id === '__idle__') return limitRows(s) + all;
+  const t = s.breakdown?.timeline;
+  const life = `${esc(s.breakdown?.lifetime || '—')} all time`;
+  const amount = atLeast(row.amount, row.partial);
+  if (!t) return hero(amount, 'last 24h', life) + '<p class="note">Reading this chat…</p>' + all;
+  const spent = sum(t.hours.map(total));
+  if (spent <= 0) return hero(amount, 'last 24h', life) + '<p class="note">No priced requests in the last 24 hours.</p>' + limitRows(s) + all;
+  const rows = series(t, view.by);
+  const near = row.contextWindow && row.contextTokens != null && row.contextTokens >= row.contextWindow * 0.9;
+  const tab = (by: View['by'], text: string) => `<button data-by="${by}" aria-pressed="${view.by === by}">${text}</button>`;
+  return (view.hour === null ? hero(amount, 'last 24h', life)
+      : hero(dollars(total(t.hours[view.hour])), hourRange(t, view.hour), `<button data-hour="${view.hour}">Show all 24 h</button>`)) +
+    chart(t, rows, view) +
+    (near ? `<p class="note warning">Context is nearly full.${s.provider === 'codex' ? ' Codex may compact earlier messages.' : ''}</p>` : '') +
+    `<div class="switch" role="group" aria-label="Group by">${tab('cost', 'Cost')}${tab('model', 'Model')}</div>
+    <div class="parts">${rowsFor(s, row, t, rows, view)}</div>` + limitRows(s) + all;
+}
 
 // ---- Limits
 
 export function limitRows(s: PillState) {
   const plans = s.limits ?? [];
-  const hot = s.burn?.hot
-    ? `<div class="line warning"><span>High burn rate</span><small>last 15 min</small><b>${hourly(s.burn)}</b></div>` : '';
-  if (!plans.length) return hot && `<section class="limits">${hot}</section>`;
+  const silent = (s.breakdown?.timeline?.providers ?? []).filter((p) => !plans.some((plan) => plan.provider === p))
+    .map((p) => planNames[p as keyof typeof planNames]).filter(Boolean);
+  const hot = s.burn?.hot ? fact('High burn rate, last 15 min', hourly(s.burn), 'warning') : '';
+  const quiet = silent.length ? `<p class="note">${silent.join(' and ')} ${silent.length > 1 ? 'don’t' : 'doesn’t'} share limits.</p>` : '';
+  if (!plans.length && !hot && !quiet) return '';
   // Every window, but only for providers this chat has used.
   const rows = plans.flatMap((plan) => plan.windows.map((w) => ({
     plan, w, name: plans.length === 1 ? w.label
       : `${plan.provider === 'claude' ? 'Claude' : planNames[plan.provider]} ${w.label[0].toLowerCase() + w.label.slice(1)}`,
   })));
-  const title = plans.length === 1 ? planNames[plans[0].provider] + ' limits' : 'Limits used by this chat';
-  return `<section class="limits"><h3>${title}<small>${plans.length === 1 ? readingAge(plans[0]) : ''}</small></h3>
+  const title = plans.length === 1 ? planNames[plans[0].provider] + ' limits' : 'Limits';
+  return `<section class="limits">${plans.length ? `<h3>${title}<small>${plans.length === 1 ? readingAge(plans[0]) : ''}</small></h3>
     <div class="windows">${rows.map(({ plan, w, name }) => `<div class="limit ${w.level}">
       <div><span>${esc(name)}</span><b>${usedPercent(w)}</b></div>
       <span class="track"><i style="width:${Math.min(100, w.used)}%"></i></span>
-      <small>${esc(windowNote(w, plan.credits))}${plans.length > 1 && readingAge(plan) ? ' · ' + readingAge(plan).toLowerCase() : ''}</small></div>`).join('')}</div>${hot}</section>`;
-}
-
-// ---- Overview
-
-/** The part of each hour's bar that a reason paid for, and where to read more. */
-export const reasonPart: Record<Reason['kind'], keyof Parts> = {
-  miss: 'miss', context: 'read', agents: 'agents', output: 'output', new: 'new',
-};
-const more: Record<Reason['kind'], [page: string, label: string]> = {
-  miss: ['cache', 'Open cache'], context: ['tokens', 'Open context'], agents: ['agents', 'Open agent runs'],
-  output: ['mix', 'Open chat cost'], new: ['mix', 'Open chat cost'],
-};
-
-function reasonRow(t: Timeline, r: Reason, selected: boolean) {
-  const peak = r.hours.indexOf(Math.max(...r.hours));
-  const count = r.hours.filter((v) => v > 0).length;
-  const when = count === 1 ? hourRange(t, peak) : `Most in ${hourRange(t, peak)}, ${dollars(r.hours[peak])}`;
-  return `<button class="reason ${r.kind}" data-reason="${r.id}" aria-pressed="${selected}">
-      <span>${esc(r.title)}<small>${esc(r.detail)}</small></span><b>${dollars(r.cost)}</b></button>` +
-    (selected ? `<div class="when"><small>${when}</small><button data-page="${more[r.kind][0]}" data-keep="1">${more[r.kind][1]} ›</button></div>` : '');
-}
-
-function overview(s: PillState, row: DisplayRow, view: View) {
-  const all = atLeast(s.headerTotal, s.partial);
-  const everything = line(`All ${labels[s.provider]} chats`, 'last 24h', all, `data-row-id="${esc(s.rows[0].id)}" data-part="today"`);
-  if (row.id === '__idle__') return everything + limitRows(s);
-  const t = s.breakdown?.timeline;
-  const top = hero(atLeast(row.amount, row.partial), 'last 24h', `${esc(s.breakdown?.lifetime || '—')} all time`);
-  if (!t) return top + loading + everything;
-  const spent = sum(t.hours.map(total));
-  if (spent <= 0) return top + none + limitRows(s) + everything;
-  const miss = sum(t.hours.map((h) => h.miss));
-  const ratio = share(miss, spent);
-  // Less than a cent is not worth a warning color.
-  const missed = miss >= 0.01;
-  return `${top}
-    <button class="ratio${missed ? '' : ' none'}" data-page="cache">
-      <span>${chip('miss')}${missed ? `<b>${dollars(miss)}</b> from cache misses` : 'No cache misses'}</span><b>${missed ? ratio : ''}</b></button>
-    ${costChart(t, null)}
-    ${nearLimit(s, row)}
-    ${t.reasons.length ? `<section><h3>What made it cost this much</h3>
-      ${t.reasons.slice(0, 5).map((r) => reasonRow(t, r, view.reason === r.id)).join('')}</section>` : ''}
-    ${limitRows(s)}<section>${everything}</section>`;
-}
-
-function nearLimit(s: PillState, row: DisplayRow) {
-  if (!row.contextWindow || row.contextTokens == null || row.contextTokens < row.contextWindow * 0.9) return '';
-  return `<p class="note warning">Context is nearly full.${s.provider === 'codex' ? ' Codex may compact earlier messages.' : ''}</p>`;
+      <small>${esc(windowNote(w, plan.credits))}${plans.length > 1 && readingAge(plan) ? ' · ' + readingAge(plan).toLowerCase() : ''}</small></div>`).join('')}</div>` : ''}${quiet}${hot}</section>`;
 }
 
 // ---- Chats
@@ -143,120 +236,17 @@ function threads(s: PillState) {
   const entry = (r: DisplayRow) => {
     const low = r.cacheHitPercent != null && r.cacheHitPercent < 60;
     return `<div class="thread-entry" data-row-id="${esc(r.id)}">
-      <button class="thread-title" data-part="title" title="${esc(r.title)}">${r.current ? '<i class="now" aria-label="This chat"></i>' : ''}<span>${esc(r.title)}</span></button>
-      <button class="go" data-part="price" aria-label="Cost of ${esc(r.title)}, ${atLeast(r.amount, r.partial)}">
-        <small class="${low ? 'warning' : ''}">${r.cacheHitPercent == null ? '—' : r.cacheHitPercent + '%'}</small><b>${atLeast(r.amount, r.partial)}</b></button></div>`;
+      <button class="thread-title" data-part="price" title="${esc(r.title)}">${r.current ? '<i class="now" aria-label="This chat"></i>' : ''}<span>${esc(r.title)}</span>
+        <small class="${low ? 'warning' : ''}">${r.cacheHitPercent == null ? '—' : r.cacheHitPercent + '%'}</small><b>${atLeast(r.amount, r.partial)}</b></button>
+      ${r.current ? '<span></span>' : `<button class="visit" data-part="title" aria-label="Open ${esc(r.title)} in ${labels[s.provider]}">${icon('M6 4h6v6M12 4 4.5 11.5')}</button>`}</div>`;
   };
   return `<div class="hero"><strong>${atLeast(s.headerTotal, s.partial)}<small>last 24h</small></strong>
-      <button class="sort" data-cmd="toggle_order" aria-label="Sorted by ${esc(s.order)}. Change order">${esc(s.order)} ▾</button></div>
+      <button data-cmd="toggle_order" aria-label="Sorted by ${esc(s.order)}. Change order">${esc(s.order)} ▾</button></div>
     <div class="thread-list">${recent.map(entry).join('') ||
-      `<p class="empty">${s.headerTotal === '…' ? 'Loading chats…' : 'No usage in the last 24 hours.'}</p>`}
+      `<p class="note">${s.headerTotal === '…' ? 'Loading chats…' : 'No usage in the last 24 hours.'}</p>`}
       ${older.length ? '<h3>Older</h3>' + older.map(entry).join('') : ''}</div>
     ${recent.length ? `<p class="note">Percent is cache hits.${recent.some((r) => r.current) ? ' <i class="now"></i> is this chat.' : ''}</p>` : ''}
     ${s.rows[0].id === '__idle__' ? limitRows(s) : ''}`;
-}
-
-// ---- Cost and models
-
-function filterBar(t: Timeline, hour: number | null) {
-  return hour === null ? '' : `<button class="filter" data-hour="${hour}" aria-label="Show all 24 hours">${hourRange(t, hour)}<span>Show all 24 h</span></button>`;
-}
-
-function agentRuns(s: PillState, agents: AgentRun[], hour: number | null) {
-  const cost = (a: AgentRun) => (hour === null ? sum(a.hours) : a.hours[hour]);
-  return agents.filter((a) => cost(a) > 0).map((a) => {
-    const time = clock(a.first) === clock(a.last) ? clock(a.first) : clock(a.first) + ' to ' + clock(a.last);
-    const misses = a.misses >= 0.01 ? `, ${dollars(a.misses)} misses` : '';
-    const body = `<span>${esc(a.role)}<small>${esc(a.model)} · ${a.calls} request${a.calls === 1 ? '' : 's'} · ${time}${misses}</small></span><b>${dollars(cost(a))}</b>`;
-    return s.breakdown?.clickableAgents
-      ? `<button class="run go" data-helper="${esc(a.id)}">${body}</button>` : `<div class="run">${body}</div>`;
-  }).join('');
-}
-
-function costPage(s: PillState, row: DisplayRow, view: View) {
-  const t = s.breakdown?.timeline;
-  if (!t) return hero(atLeast(row.amount, row.partial), 'last 24h') + loading;
-  const hours = view.hour === null ? t.hours : [t.hours[view.hour]];
-  const shown = Object.fromEntries(parts.map((k) => [k, sum(hours.map((h) => h[k]))])) as unknown as Parts;
-  const spent = total(shown);
-  const amount = view.hour === null ? atLeast(row.amount, row.partial) : dollars(spent);
-  if (sum(t.hours.map(total)) <= 0) return hero(amount, 'last 24h') + none;
-  return hero(amount, view.hour === null ? 'last 24h' : 'in this hour', `${esc(s.breakdown?.lifetime || '—')} all time`) +
-    costChart(t, view.hour) + filterBar(t, view.hour) +
-    '<section>' + parts.map((k) => {
-      if (k === 'agents') {
-        if (!t.agents.length) return '';
-        const runs = agentRuns(s, t.agents, view.hour);
-        const count = runs ? runs.split('class="run').length - 1 : 0;
-        const name = `${chip(k)}Agents${count ? ` <small>${count}</small>` : ''}`;
-        // Misses inside agents already belong to the red row above.
-        return `<button class="line go${view.agents ? ' open' : ''}" data-page="agents" aria-expanded="${view.agents}">
-          <span>${name}</span><small>${share(shown[k], spent)}</small><b>${dollars(shown[k])}</b></button>` +
-          (view.agents ? `<div class="runs">${runs || '<p class="empty">No agents in this hour.</p>'}</div>` : '');
-      }
-      return line(chip(k) + partNames[k], share(shown[k], spent), dollars(shown[k]),
-        k === 'miss' && shown.miss > 0 ? 'data-page="cache"' : '');
-    }).join('') + '</section>' +
-    `<section>${line('By model', String(t.models.length), esc(shortModel(t.models[0]?.name ?? '—')), 'data-page="models"')}</section>`;
-}
-
-const shortModel = (name: string) => name.split('/').pop()!;
-
-function modelsPage(s: PillState, row: DisplayRow, view: View) {
-  const t = s.breakdown?.timeline;
-  if (!t) return loading;
-  if (!t.models.length) return none;
-  // Keep each model's color when an hour is selected. Fold the tail, never repeat a color.
-  const visible: ModelShare[] = t.models.length <= 4 ? t.models : [...t.models.slice(0, 3), {
-    name: 'Other', hours: t.since ? Array.from({ length: 24 }, (_, i) => sum(t.models.slice(3).map((m) => m.hours[i]))) : [],
-  }];
-  const cost = (m: ModelShare) => (view.hour === null ? sum(m.hours) : m.hours[view.hour]);
-  const spent = sum(visible.map(cost));
-  return hero(view.hour === null ? atLeast(row.amount, row.partial) : dollars(spent), view.hour === null ? 'last 24h' : 'in this hour') +
-    chart(t, Array.from({ length: 24 }, (_, i) => visible.map((m, k) => ['m' + (k + 1), m.hours[i]] as [string, number])), view.hour) +
-    filterBar(t, view.hour) + '<section>' +
-    visible.map((m, k) => line(chip('m' + (k + 1)) + esc(shortModel(m.name)), share(cost(m), spent), dollars(cost(m)))).join('') + '</section>';
-}
-
-// ---- Context and cache, by request
-
-function thin<T extends { compacted: boolean; miss: number }>(points: T[], limit = 180) {
-  if (points.length <= limit) return points;
-  const step = points.length / limit;
-  return points.filter((p, i) => p.compacted || p.miss > 0 || i === points.length - 1 || Math.floor(i / step) !== Math.floor((i - 1) / step));
-}
-
-function plot(values: number[], max: number, extra: string, label: string, fill: boolean) {
-  const x = (i: number) => (values.length < 2 ? 300 : (300 * i) / (values.length - 1));
-  const y = (v: number) => 96 - (92 * Math.min(v, max)) / max;
-  const points = (values.length < 2 ? [values[0], values[0]] : values)
-    .map((v, i) => `${values.length < 2 ? i * 300 : x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(' ');
-  return `<svg class="plot" viewBox="0 0 300 100" preserveAspectRatio="none" role="img" aria-label="${label}">
-    ${fill ? `<path class="area" d="M0 100 L${points} L300 100Z"/>` : ''}<path class="curve" d="M${points}"/>${extra}</svg>`;
-}
-
-function contextPage(s: PillState, row: DisplayRow) {
-  const { contextTokens: used, contextWindow: limit } = row;
-  const known = used != null && limit != null && limit > 0;
-  const percent = known ? Math.round((100 * used) / limit) : null;
-  const top = known
-    ? hero(compact(Math.max(0, limit - used)), 'tokens left', `<span class="${percent! >= 90 ? 'warning' : ''}">${percent}% used</span>`)
-    : hero(used == null ? '—' : compact(used), 'tokens used', 'Limit unknown');
-  const t = s.breakdown?.timeline;
-  if (!t) return top + loading;
-  const points = thin(t.points);
-  if (!points.length) return top + `<p class="empty">No requests in the last 24 hours.</p>`;
-  const max = Math.max(limit ?? 0, ...points.map((p) => p.tokens), 1);
-  const compacted = points.filter((p) => p.compacted);
-  const marks = points.map((p, i) => p.compacted
-    ? `<path class="mark" d="M${((300 * i) / Math.max(1, points.length - 1)).toFixed(1)} 0V100"/>` : '').join('');
-  const long = t.reasons.find((r) => r.kind === 'context');
-  const last = compacted.at(-1);
-  return top + plot(points.map((p) => p.tokens), max, (limit ? `<path class="ceiling" d="M0 ${(96 - (92 * limit) / max).toFixed(1)}H300"/>` : '') + marks,
-      `Context over ${t.points.length} requests, now ${compact(points.at(-1)!.tokens)} tokens${compacted.length ? `, compacted ${compacted.length} times` : ''}`, true) +
-    `<div class="axis"><span>${clock(points[0].ts)}</span><span>${last ? 'Compacted ' + clock(last.ts) : ''}</span><span>${compact(points.at(-1)!.tokens)}</span></div>
-    <section>${line('Limit', '', limit ? compact(limit) : 'Unknown')}
-      ${long ? `<div class="run"><span>Rereading long context<small>${esc(long.detail)}</small></span><b>${dollars(long.cost)}</b></div>` : ''}</section>`;
 }
 
 export function hitRate(row: DisplayRow) {
@@ -267,39 +257,5 @@ export function hitRate(row: DisplayRow) {
   return rate === 60 && last.cached * 100 < last.input * 60 ? '&lt;60%' : rate + '%';
 }
 
-function cachePage(s: PillState, row: DisplayRow, view: View) {
-  const recent = row.cacheHitPercent == null ? '' : row.cacheHitPercent + '% over 24h';
-  const top = hero(hitRate(row), 'of last input cached', recent);
-  const t = s.breakdown?.timeline;
-  if (!t) return top + loading;
-  const points = thin(t.points);
-  if (!points.length) return top + `<p class="empty">No requests in the last 24 hours.</p>`;
-  const spent = sum(t.hours.map(total));
-  const miss = sum(t.hours.map((h) => h.miss));
-  const shown = points.filter((p) => !view.reason || p.cause === view.reason);
-  const worst = (shown.length ? shown : points).reduce((a, b) => (b.miss > a.miss ? b : a));
-  const at = (i: number) => ((300 * i) / Math.max(1, points.length - 1)).toFixed(1);
-  // A compacted prompt is new, so its dip is expected and not a miss.
-  const compactions = points.filter((p) => p.compacted).length;
-  const marks = points.map((p, i) => (p.compacted ? `<path class="mark" d="M${at(i)} 4V96"/>` : p.miss > 0 ? `<path class="missed${view.reason && view.reason !== p.cause ? ' dim' : ''}" d="M${at(i)} 4V96"/>` : '')).join('');
-  const causes = t.reasons.filter((r) => r.kind === 'miss');
-  const agents = sum(t.agents.map((a) => a.misses));
-  const extra = row.latest?.rewriteExtra;
-  const lasts = row.latest?.idleAfter;
-  return top + plot(points.map((p) => p.hit), 100, marks, `Cache hit rate over ${t.points.length} requests, ${points.filter((p) => p.miss > 0).length} misses`, false) +
-    `<div class="axis"><span>${clock(points[0].ts)}</span><span class="${worst.miss > 0 ? 'missed-text' : ''}">${worst.miss > 0 ? `${dollars(worst.miss)} miss at ${clock(worst.ts)}`
-      : compactions ? `Compacted ${compactions === 1 ? 'once' : compactions + ' times'}` : 'No misses'}</span><span>${Math.round(points.at(-1)!.hit)}%</span></div>
-    <section>${line(chip('miss') + 'Cache misses', share(miss, spent) + ' of chat', dollars(miss))}
-      ${causes.map((r) => `<button class="run" data-reason="${r.id}" aria-pressed="${view.reason === r.id}"><span>${esc(r.title)}<small>${esc(r.detail)}</small></span><b>${dollars(r.cost)}</b></button>`).join('')}
-      ${agents >= 0.01 ? `<div class="run"><span>In agents</span><b>${dollars(agents)}</b></div>` : ''}</section>
-    ${lasts || row.cacheIdle ? `<section>${lasts ? line('Cache lasts about', 'without use', duration(lasts)) : ''}
-      ${extra != null && extra >= 0.01 ? line(row.cacheIdle ? 'Probably expired' : 'If it expires', 'next request', '+' + dollars(extra), '', row.cacheIdle ? 'warning' : '') : ''}</section>` : ''}`;
-}
-
-export function pageBody(s: PillState, row: DisplayRow, view: View) {
-  if (view.page === 'threads') return threads(s);
-  if (row.id === '__idle__' || view.page === 'main') return overview(s, row, view);
-  if (view.page === 'mix') return costPage(s, row, view);
-  if (view.page === 'models') return modelsPage(s, row, view);
-  return view.page === 'tokens' ? contextPage(s, row) : cachePage(s, row, view);
-}
+export const pageBody = (s: PillState, row: DisplayRow, view: View) =>
+  view.page === 'threads' ? threads(s) : chatPage(s, row, view);

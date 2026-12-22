@@ -24,18 +24,18 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     const settle = async () => {
       await p.waitForTimeout(60);
       const height = await p.evaluate(() => window.trayHeight);
-      await p.setViewportSize({ width: 324, height: Math.min(720, height) });
+      await p.setViewportSize({ width: 324, height: Math.min(780, height) });
       assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       return height;
     };
 
     await p.waitForSelector('#count:text("8 chats")');
     const height = await settle();
-    assert(height < 480, 'height ' + height);
+    assert(height < 500, 'height ' + height);
     assert.equal(await text('.amount'), '$53.55');
     assert.equal(await p.locator('#chart span').count(), 24);
     assert.match(await p.locator('#chart span').nth(20).getAttribute('title'), /\d\d:\d\d to \d\d:\d\d, \$7\.30/);
-    assert.match((await text('#limits')).replace(/\s+/g, ' '), /Codex 5-hour 31% Weekly 8% Claude 5-hour 78% Resets \d\d:\d\d Weekly 41%/);
+    assert.match((await text('#limits')).replace(/\s+/g, ' '), /Codex 5-hour 31% Weekly 8% Claude 5-hour 78% Resets \d\d:\d\d Weekly 41% Antigravity Doesn’t share its limits/);
     const bottom = () => p.locator('#quit').evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight);
     assert(await bottom());
 
@@ -97,7 +97,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     await emit('tray-open');
     await p.waitForSelector('.burn');
     const tallest = await settle();
-    assert(tallest <= 720, 'height ' + tallest);
+    assert(tallest <= 780, 'height ' + tallest);
     assert(await bottom());
     assert.match(await text('#limits'), /\$18\/h[^]*On paid credits[^]*25 h ago[^]*Budget 62%[^]*\$1,240 of \$2,000/);
     await p.click('#install');
@@ -110,7 +110,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     // Settings, including from the chip's own menu
     await emit('tray-show-settings');
     await p.waitForSelector('#budgets input');
-    assert((await settle()) <= 720);
+    assert((await settle()) <= 780);
     assert.equal(await p.locator('#budgets input').count(), 4);
     assert.equal(await p.inputValue('[aria-label^="Claude Code"]'), '2000');
     assert.equal(await p.getAttribute('[data-theme=light]', 'aria-pressed'), 'true');

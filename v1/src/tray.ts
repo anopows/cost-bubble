@@ -60,16 +60,16 @@ function chart(hours: number[]) {
   box.setAttribute('aria-label', `Hourly spend, highest ${dollars(max)} from ${clock(start + peak * 3600)}`);
 }
 
-function plans(limits: PlanLimits[], burn?: Burn) {
+function plans(limits: PlanLimits[], silent: string[], burn?: Burn) {
   const box = $('#limits');
   box.replaceChildren();
-  box.hidden = !limits.length && !burn?.hot;
+  box.hidden = !limits.length && !silent.length && !burn?.hot;
   if (burn?.hot) {
     const row = element(box, 'div', 'burn');
     element(row, 'span', '', 'High burn rate');
     element(row, 'b', '', hourly(burn));
   }
-  if (limits.length) element(box, 'div', 'caption', 'Limits');
+  if (limits.length || silent.length) element(box, 'div', 'caption', 'Limits');
   for (const plan of limits) {
     const row = element(box, 'div', 'plan');
     element(row, 'span', '', plan.provider === 'claude' ? 'Claude' : planNames[plan.provider]);
@@ -84,6 +84,12 @@ function plans(limits: PlanLimits[], burn?: Burn) {
     }
     const age = readingAge(plan);
     if (age) element(windows, 'small', 'age', age);
+  }
+  // Say why a used app is missing instead of leaving a gap.
+  for (const name of silent) {
+    const row = element(box, 'div', 'plan');
+    element(row, 'span', '', name);
+    element(row, 'small', 'silent', 'Doesn’t share its limits');
   }
 }
 
@@ -129,7 +135,9 @@ function render(snapshot: Snapshot) {
   });
   $('#apps').hidden = data.groups.every((g) => g.amount === '$0.00');
   chart(data.hours);
-  plans(data.limits ?? [], data.burn);
+  const limits = data.limits ?? [];
+  plans(limits, data.groups.filter((g) => g.rows.length && g.provider !== 't3code' && !limits.some((l) => l.provider === g.provider))
+    .map((g) => g.name), data.burn);
   if (page === 'details') details(selected);
 }
 

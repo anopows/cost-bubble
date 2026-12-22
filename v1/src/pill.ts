@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { compact, dollars, esc } from './format';
 import { alerting, hourly, planNames, usedPercent, windowNote } from './limits';
-import { atLeast, header, hitRate, labels, Page, pageBody, reasonPart, View } from './pages';
+import { atLeast, header, hitRate, labels, pageBody, selectedRow, View } from './pages';
 import { DisplayRow, PillState, RowPart } from './types';
 
 const appEl = document.getElementById('app')!;
@@ -19,9 +19,11 @@ let downY = 0;
 let pressedStrip = false;
 let pressedRow: { id: string; part: RowPart } | null = null;
 
-const view: View = { page: 'main', hour: null, agents: false, reason: null };
-const pages: Record<RowPart, Page> = {
-  title: 'main', price: 'mix', today: 'threads', tokens: 'tokens', cache: 'cache',
+const start: View = { page: 'main', by: 'cost', hour: null, open: null };
+const view: View = { ...start };
+// Every target on the strip leads to a place on the same page.
+const places: Record<RowPart, Partial<View>> = {
+  title: {}, price: {}, today: { page: 'threads' }, tokens: { open: 'read' }, cache: { open: 'miss' },
 };
 const metric = (n: number | null) => (n === null ? '—' : compact(n));
 
@@ -171,11 +173,9 @@ function twin(row: DisplayRow, s: PillState) {
 
 // ---- Panel
 
-const selectedRow = (s: PillState) => s.rows.find((r) => r.id === s.activeDetailRowId) ?? s.rows[0];
-
-function show(page: Page, hour: number | null = null, agents = false, reason: string | null = null) {
-  const moved = page !== view.page;
-  Object.assign(view, { page, hour, agents, reason });
+function show(next: Partial<View>) {
+  const moved = next.page !== undefined && next.page !== view.page;
+  Object.assign(view, next);
   if (moved) shell.scrollTop = 0;
   render();
 }
@@ -183,15 +183,14 @@ function show(page: Page, hour: number | null = null, agents = false, reason: st
 function goBack() {
   const s = state;
   if (!s) return;
-  if (view.page === 'models') return show('mix', view.hour);
   const current = s.rows[0];
   // Another chat was opened from the list, so return there.
-  if (view.page !== 'threads' && selectedRow(s).id !== current.id) {
+  if (view.page === 'main' && selectedRow(s).id !== current.id) {
     void invoke('click_row', { rowId: current.id, part: 'today' });
     return;
   }
   // The native selection also owns the chat's data. Wait for its replacement
-  // before showing the active chat's overview.
+  // before showing the active chat.
   if (s.inline && s.activeDetailPart && s.activeDetailPart !== 'title') {
     if (current.id === '__idle__') void invoke('hud_command', { cmd: 'close_list' });
     else void invoke('click_row', { rowId: current.id, part: 'title' });
@@ -201,43 +200,39 @@ function goBack() {
     void invoke('dismiss_detail');
     return;
   }
-  show('main');
+  show({ ...start });
 }
 
 function escapePanel() {
-  if (view.hour !== null) show(view.page, null, view.agents);
-  else if (view.reason) show(view.page, null, view.agents);
-  else if (view.page !== 'main') goBack();
+  if (view.page === 'main' && view.open) show({ open: null });
+  else if (view.page === 'main' && view.hour !== null) show({ hour: null });
+  else if (view.page === 'threads' || (state && selectedRow(state).id !== state.rows[0].id)) goBack();
   else void invoke('hud_command', { cmd: 'close_list' });
 }
 
-/** Handles navigation inside the panel. Returns false for anything else. */
+/** Handles clicks that only change what the panel shows. */
 function activate(el: HTMLElement): boolean {
-  const { page, helper, hour, reason, keep } = el.dataset;
-  if (hour !== undefined) {
-    const next = Number(hour);
-    if (view.page === 'main') show('mix', next);
-    else show(view.page, view.hour === next ? null : next, view.agents);
-  } else if (reason) show(view.page, null, view.agents, view.reason === reason ? null : reason);
+  const { go, helper, hour, open, by } = el.dataset;
+  if (hour !== undefined) show({ hour: view.hour === Number(hour) ? null : Number(hour) });
+  else if (open) show({ open: view.open === open ? null : open });
+  else if (by) show({ by: by as View['by'], open: null });
   else if (helper) void invoke('click_subagent', { subId: helper });
-  else if (page === 'back') goBack();
-  else if (page === 'agents') show('mix', view.page === 'mix' ? view.hour : null, view.page !== 'mix' || !view.agents);
-  else if (page === 'models') show('models', view.hour);
-  else if (page) show(page as Page, null, false, keep && page === 'cache' ? view.reason : null);
+  else if (go === 'back') goBack();
   else return false;
   return true;
 }
 
-// Show which part of which hours a reason paid for. A selected reason stays lit
-// and pointing at another one previews it.
+// Light up one part of the chart. The open row stays lit and pointing at
+// another one previews it.
 function highlight(el?: Element | null) {
-  if (view.page !== 'main') return;
-  const id = el?.closest<HTMLElement>('.reason')?.dataset.reason ?? view.reason;
-  const reason = state?.breakdown?.timeline?.reasons.find((r) => r.id === id);
   const chart = pocket.querySelector('.chart');
-  chart?.classList.toggle('focused', !!reason);
-  Array.from(chart?.children ?? []).forEach((bar, i) => bar.querySelectorAll<HTMLElement>('i').forEach((part) =>
-    part.classList.toggle('lit', !!reason && reason.hours[i] > 0 && part.dataset.k === reasonPart[reason.kind])));
+  const id = el?.closest('.part')?.querySelector<HTMLElement>('[data-open]')?.dataset.open ?? view.open;
+  const found = Array.from(chart?.querySelectorAll<HTMLElement>('i') ?? []).filter((part) => {
+    const lit = part.dataset.k === id;
+    part.classList.toggle('lit', lit);
+    return lit;
+  });
+  chart?.classList.toggle('focused', found.length > 0);
 }
 
 // Keep the strip mounted while the panel opens and while usage updates.
@@ -291,9 +286,9 @@ function render() {
   }
   if (s.composer) {
     // The strip always describes the current chat, even inside another chat’s details.
-    const selectedPage = s.expanded && row.id === current.id ? view.page : '';
+    const at = s.expanded && row.id === current.id ? (view.page === 'threads' ? 'today' : view.open === 'read' ? 'tokens' : view.open === 'miss' ? 'cache' : 'price') : '';
     for (const el of line.querySelectorAll<HTMLElement>('[data-part]')) {
-      el.setAttribute('aria-pressed', String(pages[el.dataset.part as RowPart] === selectedPage));
+      el.setAttribute('aria-pressed', String(el.dataset.part === at));
     }
   }
   if (s.inline) {
@@ -316,7 +311,7 @@ function render() {
     }
   }
   const update = s.update && view.page === 'main'
-    ? `<button class="line release" data-cmd="update"><span>Cost Bubble ${esc(s.update)} available</span><b>View ↗</b></button>`
+    ? `<button class="release" data-cmd="update"><span>Cost Bubble ${esc(s.update)} available</span><b>View ↗</b></button>`
     : '';
   const body = s.expanded
     ? header(s, row, view) + update + (s.notice ? `<p class="note">${esc(s.notice)}</p>` : '') + pageBody(s, row, view)
@@ -395,7 +390,7 @@ appEl.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   const el = e.target as HTMLElement | null;
 
-  const action = el?.closest<HTMLElement>('[data-page],[data-helper],[data-hour],[data-reason]');
+  const action = el?.closest<HTMLElement>('[data-go],[data-helper],[data-hour],[data-open],[data-by]');
   if (action && activate(action)) return;
   // Handle header control buttons
   const ctrlBtn = el?.closest<HTMLElement>('[data-cmd]');
@@ -432,9 +427,10 @@ function activateRow(row: {id: string; part: RowPart}, strip: boolean, target: E
   if (state?.inline && strip && state.expanded)
     void invoke('hud_command', { cmd: 'close_list' });
   else if (state?.composer && strip && target?.closest('[aria-pressed="true"]'))
-    goBack();
+    if (view.page === 'threads') goBack();
+    else show({ open: null });
   else if (row.id === state?.activeDetailRowId && row.part === state.activeDetailPart)
-    show(pages[row.part]);
+    show({ ...start, ...places[row.part] });
   else void invoke('click_row', { rowId: row.id, part: row.part });
 }
 
@@ -505,7 +501,7 @@ async function init() {
       next.activeDetailRowId !== state?.activeDetailRowId ||
       next.activeDetailPart !== state?.activeDetailPart
     ) {
-      Object.assign(view, { page: next.expanded && next.activeDetailPart ? pages[next.activeDetailPart] : 'main', hour: null, agents: false, reason: null });
+      Object.assign(view, start, next.expanded && next.activeDetailPart ? places[next.activeDetailPart] : {});
       shell.scrollTop = 0;
     }
     state = next;

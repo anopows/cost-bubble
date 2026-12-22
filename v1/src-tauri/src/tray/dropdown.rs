@@ -224,7 +224,7 @@ pub fn tray_height(app: AppHandle, height: u32) {
         POPOVER.with(|slot| {
             if let Some(popup) = slot.get() {
                 // Four provider rows, both plans and the optional focus action.
-                popup.setContentSize(NSSize::new(WIDTH, f64::from(height.clamp(300, 720))));
+                popup.setContentSize(NSSize::new(WIDTH, f64::from(height.clamp(300, 780))));
             }
         });
     });
