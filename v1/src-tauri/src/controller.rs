@@ -569,7 +569,7 @@ pub struct HudController {
     raw_daily_total: HashMap<Provider, DailyTotal>,
     daily_ids: HashMap<Provider, HashSet<String>>,
     activity: HashMap<Provider, HashMap<String, SpendDetail>>,
-    timelines: HashMap<String, (Instant, Timeline)>,
+    timelines: HashMap<String, (Instant, Timeline, Option<(u64, u64)>)>,
     token_details: HashMap<String, (Instant, Option<TokenDetail>)>,
     daily_summary: Option<DailySummary>,
     signals: Signals,
@@ -808,7 +808,10 @@ impl HudController {
                     value,
                 } => {
                     let key = format!("{}/{}", provider.as_str(), chat_id);
-                    self.timelines.insert(key, (Instant::now(), value));
+                    let sig = self.daily_reports.get(&provider)
+                        .and_then(|m| m.get(&chat_id))
+                        .map(|u| (u.calls.unwrap_or(0) as u64, u.ended.unwrap_or(0.0).to_bits()));
+                    self.timelines.insert(key, (Instant::now(), value, sig));
                     self.timeline_pending = false;
                 }
                 WorkerResult::Failed(read) => {
@@ -1203,9 +1206,14 @@ impl HudController {
 
     fn request_timeline(&mut self, provider: Provider, chat_id: &str) -> Option<Timeline> {
         let key = format!("{}/{}", provider.as_str(), chat_id);
+        let sig = self.daily_reports.get(&provider)
+            .and_then(|m| m.get(chat_id))
+            .map(|u| (u.calls.unwrap_or(0) as u64, u.ended.unwrap_or(0.0).to_bits()));
         let cached = self.timelines.get(&key).cloned();
         // Read again as soon as a newer report has seen this chat's calls.
-        let fresh = cached.as_ref().is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(20));
+        let fresh = cached.as_ref().is_some_and(|(t, _, seen)| {
+            t.elapsed() < Duration::from_secs(20) && *seen == sig
+        });
         if !self.timeline_pending && !fresh && Instant::now() >= self.timeline_retry {
             self.timeline_pending = true;
             let chat_id = chat_id.to_string();
@@ -1214,7 +1222,7 @@ impl HudController {
                 WorkerResult::Timeline { provider, chat_id, value }
             });
         }
-        cached.map(|(_, v)| v)
+        cached.map(|(_, v, _)| v)
     }
 
     fn helpers_for(&self, provider: Provider, id: &str) -> Vec<SessionHelper> {
@@ -1756,7 +1764,7 @@ impl HudController {
         // A T3 chat can mix providers. Before its first call, assume the selected one.
         let used = self.scope.as_ref()
             .and_then(|id| self.timelines.get(&format!("{}/{}", provider.as_str(), id)))
-            .map(|(_, t)| t.providers.iter().map(String::as_str).collect::<Vec<_>>())
+            .map(|(_, t, _)| t.providers.iter().map(String::as_str).collect::<Vec<_>>())
             .filter(|p| !p.is_empty())
             .unwrap_or_else(|| self.plan.into_iter().collect());
         let mut limits: Vec<PlanLimits> = used.iter()
@@ -2188,10 +2196,14 @@ impl HudController {
     pub fn toggle_antigravity_limits(&mut self, app: &AppHandle) {
         self.prefs.antigravity_limits = !self.prefs.antigravity_limits;
         self.prefs.save();
-        let (engine, allowed) = (Arc::clone(&self.engine), self.prefs.antigravity_limits);
-        thread::spawn(move || {
-            read_engine(&engine, |eng| eng.antigravity_allowed = allowed);
-        });
+        let allowed = self.prefs.antigravity_limits;
+        let updated = self.engine.try_lock().map(|mut eng| eng.antigravity_allowed = allowed).is_ok();
+        if !updated {
+            let engine = Arc::clone(&self.engine);
+            thread::spawn(move || {
+                read_engine(&engine, |eng| eng.antigravity_allowed = allowed);
+            });
+        }
         self.last_daily_summary = Instant::now() - Duration::from_secs(3600);
         self.tick(app);
     }

@@ -399,6 +399,11 @@ fn candidates(raw_model: &str) -> Vec<String> {
         if item == "gemini-3.8-flash-tiered" {
             queue.push_back("gemini-3.8-flash".to_string());
         }
+        // Antigravity records Gemini Helium with the generation number, while
+        // LiteLLM keys it without one. Prefer an exact catalog key if present.
+        if item == "gemini-4-helium" {
+            queue.push_back("gemini-helium".to_string());
+        }
         for suffix in TRAILING_TAGS {
             if let Some(base) = item.strip_suffix(suffix) {
                 if !seen.contains(base) {

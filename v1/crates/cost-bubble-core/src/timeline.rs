@@ -186,7 +186,11 @@ fn price<'a>(calls: &'a [CallRecord], since: f64, catalog: &PricingCatalog, life
                 // Caches work in blocks, so the tail of a prompt is often new.
                 if gone >= 1024 && gone * 20 >= before {
                     lost = gone;
-                    let lifetime = recorded.unwrap_or_else(|| lifetimes.get(&c.model));
+                    let lifetime = if c.billing_provider == "claude" {
+                        recorded.unwrap_or_else(|| lifetimes.get(&c.model))
+                    } else {
+                        lifetimes.get(&c.model)
+                    };
                     cause = Some(if last.is_none() { Cause::Model }
                         else if pause >= lifetime { Cause::Idle } else { Cause::Prefix });
                 }
@@ -366,5 +370,24 @@ mod tests {
         assert_eq!([l.get("short"), l.get("long"), l.get("rare"), l.get("new")], [300.0, 3600.0, 1800.0, 1800.0]);
         let writes = [call("claude", "c", 5.0, 1, 0, 9, 1), call("claude", "c", 1.0, 1, 9, 0, 1)];
         assert_eq!(recorded_lifetime(&writes.iter().collect::<Vec<_>>()), Some(3600.0));
+    }
+
+    #[test]
+    fn switching_from_claude_to_gemini_prices_both_and_does_not_inherit_claude_lifetime() {
+        let cat = pricing::load_bundled_snapshot();
+        let main = [
+            call("claude", "claude-opus-5-6", 70.0, 10, 0, 100_000, 100),
+            call("antigravity", "gemini-4-helium", 65.0, 100_000, 0, 0, 200),
+            // 45 min later: past the 30 min default lifetime for Gemini, under Claude's 1 h write.
+            call("antigravity", "gemini-4-helium", 20.0, 100_000, 0, 0, 200),
+        ];
+        let t = build(&main, &[], NOW, &cat, &Lifetimes::default());
+        assert_eq!(t.calls, 3);
+        assert_eq!(t.providers, ["claude", "antigravity"]);
+        assert_eq!(t.models.len(), 2);
+        assert_eq!(t.points[2].cause, Some("idle"));
+        let usage = crate::local_usage::summarize_calls(&main, &cat, None, None, None).unwrap();
+        assert_eq!(usage.partial_cost, None);
+        assert_eq!(usage.latest.unwrap().idle_after, None);
     }
 }

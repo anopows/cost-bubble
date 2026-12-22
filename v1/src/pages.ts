@@ -11,6 +11,8 @@ export interface View {
   hour: number | null;
   /** The part or model whose breakdown is open. */
   open: string | null;
+  /** Whether the Antigravity limits approval prompt is open. */
+  askAntigravity?: boolean;
 }
 
 export const labels = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity', t3code: 'T3 Code' };
@@ -184,13 +186,13 @@ function chatPage(s: PillState, row: DisplayRow, view: View) {
   const other = row.id !== s.rows[0].id;
   const all = other ? '' : `<button class="everything" data-row-id="${esc(s.rows[0].id)}" data-part="today">
     <span>All ${labels[s.provider]} chats</span><b>${atLeast(s.headerTotal, s.partial)}</b>${icon('m6.5 5 3 3-3 3')}</button>`;
-  if (row.id === '__idle__') return limitRows(s) + all;
+  if (row.id === '__idle__') return limitRows(s, view.askAntigravity) + all;
   const t = s.breakdown?.timeline;
   const life = `${esc(s.breakdown?.lifetime || '—')} all time`;
   const amount = atLeast(row.amount, row.partial);
   if (!t) return hero(amount, 'last 24h', life) + '<p class="note">Reading this chat…</p>' + all;
   const spent = sum(t.hours.map(total));
-  if (spent <= 0) return hero(amount, 'last 24h', life) + '<p class="note">No priced requests in the last 24 hours.</p>' + limitRows(s) + all;
+  if (spent <= 0) return hero(amount, 'last 24h', life) + '<p class="note">No priced requests in the last 24 hours.</p>' + limitRows(s, view.askAntigravity) + all;
   const rows = series(t, view.by);
   const near = row.contextWindow && row.contextTokens != null && row.contextTokens >= row.contextWindow * 0.9;
   const tab = (by: View['by'], text: string) => `<button data-by="${by}" aria-pressed="${view.by === by}">${text}</button>`;
@@ -199,17 +201,21 @@ function chatPage(s: PillState, row: DisplayRow, view: View) {
     chart(t, rows, view) +
     (near ? `<p class="note warning">Context is nearly full.${s.provider === 'codex' ? ' Codex may compact earlier messages.' : ''}</p>` : '') +
     `<div class="switch" role="group" aria-label="Group by">${tab('cost', 'Cost')}${tab('model', 'Model')}</div>
-    <div class="parts">${rowsFor(s, row, t, rows, view)}</div>` + limitRows(s) + all;
+    <div class="parts">${rowsFor(s, row, t, rows, view)}</div>` + limitRows(s, view.askAntigravity) + all;
 }
 
 // ---- Limits
 
-export function limitRows(s: PillState) {
+export function limitRows(s: PillState, ask = false) {
   const plans = s.limits ?? [];
   const silent = (s.breakdown?.timeline?.providers ?? []).filter((p) => !plans.some((plan) => plan.provider === p && plan.windows.some((w) => !w.budget)));
   const hot = s.burn?.hot ? fact('High burn rate, last 15 min', hourly(s.burn), 'warning') : '';
   const quiet = silent.includes('antigravity')
-    ? `<p class="note">${s.antigravityLimits ? 'Open Antigravity to update its limits.' : 'Antigravity limits are off. Turn them on in Settings.'}</p>` : '';
+    ? s.antigravityLimits
+      ? '<p class="note">Open Antigravity to update its limits.</p>'
+      : `<button class="limit-off" data-ask="antigravity" aria-expanded="${ask}"><div><span>Antigravity limits are off</span><b>Turn on</b></div><span class="track"></span><small>5-hour · Weekly</small></button>` +
+        (ask ? `<div class="ask-box"><b>Show Antigravity limits?</b><p>Antigravity keeps them in a server it runs on this Mac. Cost Bubble would use that server’s session token to read the percentages. The token stays on this Mac and isn’t saved.</p><div><button data-ask="decline">Not now</button><button class="allow" data-ask="allow">Allow</button></div></div>` : '')
+    : '';
   if (!plans.length && !hot && !quiet) return '';
   // Every window, but only for providers this chat has used.
   const rows = plans.flatMap((plan) => plan.windows.map((w) => ({
@@ -226,7 +232,7 @@ export function limitRows(s: PillState) {
 
 // ---- Chats
 
-function threads(s: PillState) {
+function threads(s: PillState, ask = false) {
   const chats = s.rows.filter((r) => r.id !== '__idle__');
   const recent = chats.filter((r) => r.daily);
   // The selected chat always comes first in the data. Rank it like the others here.
@@ -246,7 +252,7 @@ function threads(s: PillState) {
       `<p class="note">${s.headerTotal === '…' ? 'Loading chats…' : 'No usage in the last 24 hours.'}</p>`}
       ${older.length ? '<h3>Older</h3>' + older.map(entry).join('') : ''}</div>
     ${recent.length ? `<p class="note">Percent is cache hits.${recent.some((r) => r.current) ? ' <i class="now"></i> is this chat.' : ''}</p>` : ''}
-    ${s.rows[0].id === '__idle__' ? limitRows(s) : ''}`;
+    ${s.rows[0].id === '__idle__' ? limitRows(s, ask) : ''}`;
 }
 
 export function hitRate(row: DisplayRow) {
@@ -258,4 +264,4 @@ export function hitRate(row: DisplayRow) {
 }
 
 export const pageBody = (s: PillState, row: DisplayRow, view: View) =>
-  view.page === 'threads' ? threads(s) : chatPage(s, row, view);
+  view.page === 'threads' ? threads(s, view.askAntigravity) : chatPage(s, row, view);

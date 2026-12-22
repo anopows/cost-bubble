@@ -522,6 +522,17 @@ body {
 .limit.warning .track i { background: var(--warn); }
 .limit.critical .track i { background: var(--red); }
 .limit small { display: block; margin-top: .25em; }
+.pocket .limit-off { display: block; width: calc(100% + 1em); margin: .6em -.5em 0; padding: .4em .5em; text-align: left; opacity: .72; }
+.pocket .limit-off:is(:hover, .pointed) { opacity: 1; }
+.limit-off > div { display: flex; justify-content: space-between; gap: .5em; margin-bottom: .3em; }
+.limit-off > div b { color: var(--accent); font-weight: 500; }
+.limit-off small { display: block; margin-top: .25em; color: var(--quiet); }
+.ask-box { margin-top: .5em; padding: .65em .75em; border-radius: .55em; background: var(--control-bg); font-size: .9em; }
+.ask-box b { display: block; font-weight: 550; }
+.ask-box p { margin: .25em 0 .55em; color: var(--quiet); line-height: 1.35; }
+.ask-box > div { display: flex; justify-content: flex-end; gap: .4em; }
+.pocket .ask-box button { padding: .28em .65em; border-radius: .35em; background: var(--control-bg); }
+.pocket .ask-box button.allow { background: var(--accent); color: #fff; font-weight: 550; }
 .pocket :is(.warning, .fact.warning span, .limit.warning b, .limit.warning small) { color: var(--warn); }
 .pocket .limit.critical :is(b, small) { color: var(--red); }
 .pocket .note { color: var(--quiet); margin: .55em 0 .2em; font-size: .92em; }

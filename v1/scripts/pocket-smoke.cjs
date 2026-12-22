@@ -298,6 +298,14 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     s.breakdown.timeline.providers = ['claude', 'codex', 'antigravity'];
     await emit();
     assert.match(await text('.limits'), /Antigravity limits are off/);
+    await p.click('.limit-off');
+    assert.match(await text('.ask-box'), /Show Antigravity limits\?/);
+    await p.click('[data-ask=decline]');
+    assert.equal(await p.locator('.ask-box').count(), 0);
+    await clear();
+    await p.click('.limit-off');
+    await p.click('[data-ask=allow]');
+    assert.equal((await sent('toggle_antigravity_limits')).length, 1);
     s.antigravityLimits = true;
     await emit();
     assert.match(await text('.limits'), /Open Antigravity to update/);

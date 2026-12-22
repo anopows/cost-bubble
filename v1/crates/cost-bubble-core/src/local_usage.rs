@@ -1390,7 +1390,9 @@ pub(crate) fn summarize_calls(
             let mut prompt = LatestPrompt::from_call(call, catalog, &call.billing_provider);
             // Count every main request in the chat, excluding helpers.
             let main: Vec<_> = calls.iter().filter(|c| !c.estimated).collect();
-            prompt.idle_after = crate::timeline::recorded_lifetime(&main);
+            prompt.idle_after = (call.billing_provider == "claude")
+                .then(|| crate::timeline::recorded_lifetime(&main))
+                .flatten();
             prompt.first = calls.iter().filter(|c| !c.estimated).nth(1).is_none();
             prompt
         }),

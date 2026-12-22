@@ -19,7 +19,7 @@ let downY = 0;
 let pressedStrip = false;
 let pressedRow: { id: string; part: RowPart } | null = null;
 
-const start: View = { page: 'main', by: 'cost', hour: null, open: null };
+const start: View = { page: 'main', by: 'cost', hour: null, open: null, askAntigravity: false };
 const view: View = { ...start };
 // Every target on the strip leads to a place on the same page.
 const places: Record<RowPart, Partial<View>> = {
@@ -204,7 +204,8 @@ function goBack() {
 }
 
 function escapePanel() {
-  if (view.page === 'main' && view.open) show({ open: null });
+  if (view.page === 'main' && view.askAntigravity) show({ askAntigravity: false });
+  else if (view.page === 'main' && view.open) show({ open: null });
   else if (view.page === 'main' && view.hour !== null) show({ hour: null });
   else if (view.page === 'threads' || (state && selectedRow(state).id !== state.rows[0].id)) goBack();
   else void invoke('hud_command', { cmd: 'close_list' });
@@ -212,8 +213,13 @@ function escapePanel() {
 
 /** Handles clicks that only change what the panel shows. */
 function activate(el: HTMLElement): boolean {
-  const { go, helper, hour, open, by } = el.dataset;
-  if (hour !== undefined) show({ hour: view.hour === Number(hour) ? null : Number(hour) });
+  const { go, helper, hour, open, by, ask } = el.dataset;
+  if (ask === 'antigravity') show({ askAntigravity: !view.askAntigravity });
+  else if (ask === 'decline') show({ askAntigravity: false });
+  else if (ask === 'allow') {
+    show({ askAntigravity: false });
+    void invoke('hud_command', { cmd: 'toggle_antigravity_limits' });
+  } else if (hour !== undefined) show({ hour: view.hour === Number(hour) ? null : Number(hour) });
   else if (open) show({ open: view.open === open ? null : open });
   else if (by) show({ by: by as View['by'], open: null });
   else if (helper) void invoke('click_subagent', { subId: helper });
@@ -403,7 +409,7 @@ appEl.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   const el = e.target as HTMLElement | null;
 
-  const action = el?.closest<HTMLElement>('[data-go],[data-helper],[data-hour],[data-open],[data-by]');
+  const action = el?.closest<HTMLElement>('[data-go],[data-helper],[data-hour],[data-open],[data-by],[data-ask]');
   if (action && activate(action)) return;
   // Handle header control buttons
   const ctrlBtn = el?.closest<HTMLElement>('[data-cmd]');

@@ -148,6 +148,14 @@ fn agy_neon_cli_sqlite_to_pocket() {
             .unwrap()
             .input
     );
+    assert_eq!(
+        pricing::lookup(Some("gemini-4-helium"), &prices)
+            .unwrap()
+            .input,
+        pricing::lookup(Some("gemini-helium"), &prices)
+            .unwrap()
+            .input
+    );
     let report =
         local_usage::session_report("antigravity", &paths, "lifetime", None, &prices, None);
     let usage = &report["example"];
