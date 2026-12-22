@@ -1851,12 +1851,15 @@ impl HudController {
         let strip_offset = (self.pill_frame.x - panel_x).clamp(0.0, (width - compact_width).max(0.0));
         let height = if expanded { self.detail_measured_height } else { Some(self.pill_frame.height) };
         if let Some(height) = height {
+            // The open panel reaches past the chip so its underline clears the edge.
+            // The chip itself must not move. Matches CHIP_GAP in pill.ts.
+            let bottom = self.pill_frame.max_y() + if slot.is_some() && expanded && opens_up { 6.0 } else { 0.0 };
             let height = if opens_up {
-                height.min(self.pill_frame.max_y() - visible.y)
+                height.min(bottom - visible.y)
             } else {
                 height.min(visible.height)
             }.round();
-            let y = if opens_up { self.pill_frame.max_y() - height } else { self.pill_frame.y };
+            let y = if opens_up { bottom - height } else { self.pill_frame.y };
             let frame = Rect {
                 x: panel_x,
                 y: y.min(visible.max_y() - height).max(visible.y).round(),

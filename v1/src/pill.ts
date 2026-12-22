@@ -244,6 +244,7 @@ const shell = appEl.querySelector<HTMLElement>('.pill-shell')!;
 const content = document.getElementById('natural')!;
 const line = content.querySelector<HTMLElement>('.twin-line')!;
 const pocket = content.querySelector<HTMLElement>('.pocket')!;
+const CHIP_GAP = 6;
 let lastHeader = '';
 let lastBody = '';
 let pendingFrame = 0;
@@ -254,7 +255,9 @@ function reportBreakdownHeight() {
     pendingFrame = 0;
     if (!state?.expanded) return;
     // Measure the final layout while the native window is still compact.
-    const h = Math.ceil(content.getBoundingClientRect().height) + 2;
+    // The gap below the chip only appears once the window has grown.
+    const gap = state.inline && state.opensUp ? CHIP_GAP - parseFloat(getComputedStyle(line).paddingBottom) : 0;
+    const h = Math.ceil(content.getBoundingClientRect().height + gap) + 2;
     void invoke('hud_command', { cmd: 'detail_height', value: h });
   });
 }

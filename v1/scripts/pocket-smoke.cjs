@@ -142,6 +142,14 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     assert.equal(await p.locator('.chart button').count(), 7);
     assert.match((await text('.parts')).replace(/\s+/g, ' ').trim(),
       /^Cache misses 457k tokens sent again, 3 times 33% \$2\.13 Rereading context 56 requests averaging \S+ tokens 31% \$1\.96 Output .* 17% \$1\.11 New input .* 13% \$0\.85 Agents 2 runs 5% \$0\.35$/);
+    // The underline keeps clear of the edge, and the chip text stays at its toolbar height.
+    const gap = await p.evaluate(() => {
+      const tokens = document.querySelector('.strip-tokens').getBoundingClientRect();
+      return innerHeight - (tokens.bottom + 5);
+    });
+    assert(gap >= 7 && gap <= 10, 'underline gap ' + gap);
+    const text0 = await p.locator('.strip-tokens').boundingBox();
+    assert(Math.abs(p.viewportSize().height - 6 - (text0.y + text0.height / 2) - 14) < 0.6, 'the chip moved');
     // Every row's key matches its color in the chart, and no two are alike.
     const keys = await p.evaluate(() => [...document.querySelectorAll('.part')].map((e) => {
       const id = e.querySelector('[data-open]').dataset.open;

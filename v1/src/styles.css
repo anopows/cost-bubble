@@ -544,3 +544,9 @@ body {
 .pocket .thread-title .now { margin-right: -.3em; }
 .note .now { margin: 0 .2em; }
 @media (prefers-reduced-motion: reduce) { .chart i, .part > button > svg { transition: none; } }
+
+/* Keep the underline off the panel's edge. The native window grows by the same
+   amount below the chip, so the chip stays where it was. */
+@media (min-height: 69px) {
+  .composer.inline.opens-up.expanded .twin-line { box-sizing: content-box; padding-bottom: 6px; }
+}
