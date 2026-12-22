@@ -262,11 +262,18 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     await emit();
     assert.match(await text('.pocket'), /No priced requests/);
     const clean = pillState().breakdown.timeline;
-    clean.hours.forEach((h) => { h.miss = 0; });
+    clean.hours.forEach((h) => { h.miss = 0.0001; });
+    clean.points.forEach((x) => { Object.assign(x, { miss: 0, cause: null }); });
+    clean.reasons = [];
     s.breakdown.timeline = clean;
     await emit();
     assert.match(await text('.ratio'), /No cache misses/);
     assert(!/%/.test(await text('.ratio')));
+    assert(!/What made it/.test(await text('.pocket')));
+    await p.click('.ratio');
+    assert.match(await text('.axis'), /Compacted once/);
+    assert.equal(await p.locator('.plot .mark').count(), 1);
+    await p.keyboard.press('Escape');
 
     // ---- Limits: every window of every provider the chat used
     s.limits = [plan('codex', [limit('5-hour', 100, 'critical', { resetsAt: now() + 3 * 86400 }), limit('Weekly', 41)],

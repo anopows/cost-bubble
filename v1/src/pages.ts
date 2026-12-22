@@ -114,13 +114,15 @@ function overview(s: PillState, row: DisplayRow, view: View) {
   if (spent <= 0) return top + none + limitRows(s) + everything;
   const miss = sum(t.hours.map((h) => h.miss));
   const ratio = share(miss, spent);
+  // Less than a cent is not worth a warning color.
+  const missed = miss >= 0.01;
   return `${top}
-    <button class="ratio${miss > 0 ? '' : ' none'}" data-page="cache">
-      <span>${chip('miss')}${miss > 0 ? `<b>${dollars(miss)}</b> from cache misses` : 'No cache misses'}</span><b>${miss > 0 ? ratio : ''}</b></button>
+    <button class="ratio${missed ? '' : ' none'}" data-page="cache">
+      <span>${chip('miss')}${missed ? `<b>${dollars(miss)}</b> from cache misses` : 'No cache misses'}</span><b>${missed ? ratio : ''}</b></button>
     ${costChart(t, null)}
     ${nearLimit(s, row)}
-    <section><h3>What made it cost this much</h3>
-      ${t.reasons.slice(0, 5).map((r) => reasonRow(t, r, view.reason === r.id)).join('')}</section>
+    ${t.reasons.length ? `<section><h3>What made it cost this much</h3>
+      ${t.reasons.slice(0, 5).map((r) => reasonRow(t, r, view.reason === r.id)).join('')}</section>` : ''}
     ${limitRows(s)}<section>${everything}</section>`;
 }
 
@@ -277,13 +279,16 @@ function cachePage(s: PillState, row: DisplayRow, view: View) {
   const shown = points.filter((p) => !view.reason || p.cause === view.reason);
   const worst = (shown.length ? shown : points).reduce((a, b) => (b.miss > a.miss ? b : a));
   const at = (i: number) => ((300 * i) / Math.max(1, points.length - 1)).toFixed(1);
-  const marks = points.map((p, i) => (p.miss > 0 ? `<path class="missed${view.reason && view.reason !== p.cause ? ' dim' : ''}" d="M${at(i)} 4V96"/>` : '')).join('');
+  // A compacted prompt is new, so its dip is expected and not a miss.
+  const compactions = points.filter((p) => p.compacted).length;
+  const marks = points.map((p, i) => (p.compacted ? `<path class="mark" d="M${at(i)} 4V96"/>` : p.miss > 0 ? `<path class="missed${view.reason && view.reason !== p.cause ? ' dim' : ''}" d="M${at(i)} 4V96"/>` : '')).join('');
   const causes = t.reasons.filter((r) => r.kind === 'miss');
   const agents = sum(t.agents.map((a) => a.misses));
   const extra = row.latest?.rewriteExtra;
   const lasts = row.latest?.idleAfter;
   return top + plot(points.map((p) => p.hit), 100, marks, `Cache hit rate over ${t.points.length} requests, ${points.filter((p) => p.miss > 0).length} misses`, false) +
-    `<div class="axis"><span>${clock(points[0].ts)}</span><span class="${worst.miss > 0 ? 'missed-text' : ''}">${worst.miss > 0 ? `${dollars(worst.miss)} miss at ${clock(worst.ts)}` : 'No misses'}</span><span>${Math.round(points.at(-1)!.hit)}%</span></div>
+    `<div class="axis"><span>${clock(points[0].ts)}</span><span class="${worst.miss > 0 ? 'missed-text' : ''}">${worst.miss > 0 ? `${dollars(worst.miss)} miss at ${clock(worst.ts)}`
+      : compactions ? `Compacted ${compactions === 1 ? 'once' : compactions + ' times'}` : 'No misses'}</span><span>${Math.round(points.at(-1)!.hit)}%</span></div>
     <section>${line(chip('miss') + 'Cache misses', share(miss, spent) + ' of chat', dollars(miss))}
       ${causes.map((r) => `<button class="run" data-reason="${r.id}" aria-pressed="${view.reason === r.id}"><span>${esc(r.title)}<small>${esc(r.detail)}</small></span><b>${dollars(r.cost)}</b></button>`).join('')}
       ${agents >= 0.01 ? `<div class="run"><span>In agents</span><b>${dollars(agents)}</b></div>` : ''}</section>
