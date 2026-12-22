@@ -87,10 +87,21 @@ function plans(limits: PlanLimits[], antigravity: string | null, burn?: Burn) {
   }
   // Antigravity needs permission first, and has to be running.
   if (antigravity) {
-    const row = element(box, 'div', 'plan');
-    element(row, 'span', '', 'Antigravity');
-    if (antigravity === 'ask') element(row, 'button', 'show-limits', 'Show limits…').onclick = () => { $('#ask').hidden = false; };
-    else element(row, 'small', 'silent', antigravity);
+    const ask = antigravity === 'ask';
+    const row = element(box, ask ? 'button' : 'div', 'plan off');
+    const name = element(row, 'span', '', 'Antigravity');
+    if (ask) {
+      element(name, 'small', 'turn-on', 'Turn on');
+      row.setAttribute('aria-label', 'Turn on Antigravity limits');
+      row.onclick = () => { $('#ask').hidden = !$('#ask').hidden; };
+    }
+    const windows = element(row, 'div', 'windows');
+    for (const label of ['5-hour', 'Weekly']) {
+      const cell = element(windows, 'div', 'window');
+      element(cell, 'span', 'track');
+      element(cell, 'small', '', label);
+    }
+    if (!ask) element(windows, 'small', 'age', antigravity);
   }
 }
 

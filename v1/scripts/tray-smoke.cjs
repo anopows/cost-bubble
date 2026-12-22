@@ -31,27 +31,27 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
 
     await p.waitForSelector('#count:text("8 chats")');
     const height = await settle();
-    assert(height < 500, 'height ' + height);
+    assert(height < 520, 'height ' + height);
     assert.equal(await text('.amount'), '$53.55');
     assert.equal(await p.locator('#chart span').count(), 24);
     assert.match(await p.locator('#chart span').nth(20).getAttribute('title'), /\d\d:\d\d to \d\d:\d\d, \$7\.30/);
-    assert.match((await text('#limits')).replace(/\s+/g, ' '), /Codex 5-hour 31% Weekly 8% Claude 5-hour 78% Resets \d\d:\d\d Weekly 41% Antigravity Show limits…/);
+    assert.match((await text('#limits')).replace(/\s+/g, ' '), /Codex 5-hour 31% Weekly 8% Claude 5-hour 78% Resets \d\d:\d\d Weekly 41% Antigravity Turn on 5-hour Weekly/);
     const bottom = () => p.locator('#quit').evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight);
     assert(await bottom());
 
     // Antigravity is only read after an explicit yes.
     const commands = () => p.evaluate(() => window.commands.filter(([, o]) => o?.cmd === 'toggle_antigravity_limits').length);
     await emit('tray-open');
-    await p.waitForSelector('.show-limits');
+    await p.waitForSelector('button.plan');
     assert(await p.isHidden('#ask'));
-    await p.click('.show-limits');
+    await p.click('button.plan');
     assert.match(await text('#ask'), /session token[^]*stays on this Mac/);
     await settle();
     assert(await bottom());
     await p.click('#decline');
     assert(await p.isHidden('#ask'));
     assert.equal(await commands(), 0);
-    await p.click('.show-limits');
+    await p.click('button.plan');
     await p.click('#allow');
     assert.equal(await commands(), 1);
     await p.evaluate(() => { window.snap.antigravityLimits = true; });
@@ -60,7 +60,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     await p.evaluate((l) => { window.snap.limits.push(l); }, plan('antigravity', [limit('5-hour', 13), limit('Weekly', 20)]));
     await emit('tray-data');
     await p.waitForSelector('#limits:has-text("Weekly 20%")');
-    assert.equal(await p.locator('.show-limits').count(), 0);
+    assert.equal(await p.locator('button.plan').count(), 0);
     // The keyboard shortcut to the chip appears for keyboard users only.
     await p.evaluate(() => { window.focusChip = true; });
     await emit('tray-open');
