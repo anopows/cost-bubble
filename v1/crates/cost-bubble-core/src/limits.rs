@@ -528,8 +528,11 @@ mod tests {
             {"displayName":"Claude and GPT models","buckets":[bucket("weekly", 1.0), bucket("5h", 1.0)]}]}}).to_string();
         let answer = std::thread::spawn(move || {
             let (mut stream, _) = server.accept().unwrap();
-            let head: Vec<_> = BufReader::new(stream.try_clone().unwrap()).lines()
-                .map(Result::unwrap).take_while(|l| !l.is_empty()).collect();
+            // Read the whole request. Closing with unread data resets the connection.
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let head: Vec<_> = reader.by_ref().lines().map(Result::unwrap).take_while(|l| !l.is_empty()).collect();
+            let length = head.iter().find_map(|l| l.to_lowercase().strip_prefix("content-length: ")?.parse().ok()).unwrap_or(0);
+            reader.read_exact(&mut vec![0; length]).unwrap();
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             head.join("\n")
         });
