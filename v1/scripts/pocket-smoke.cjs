@@ -150,6 +150,17 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     assert(gap >= 7 && gap <= 10, 'underline gap ' + gap);
     const text0 = await p.locator('.strip-tokens').boundingBox();
     assert(Math.abs(p.viewportSize().height - 6 - (text0.y + text0.height / 2) - 14) < 0.6, 'the chip moved');
+    // New data between press and release must not swallow a click on Options.
+    await clear();
+    await p.hover('[data-cmd=menu]');
+    await p.mouse.down();
+    row.amount = '$6.41';
+    await emit();
+    await p.mouse.up();
+    assert.equal((await sent('open_options')).length, 1);
+    row.amount = '$6.40';
+    await emit();
+    await away();
     // Every row's key matches its color in the chart, and no two are alike.
     const keys = await p.evaluate(() => [...document.querySelectorAll('.part')].map((e) => {
       const id = e.querySelector('[data-open]').dataset.open;

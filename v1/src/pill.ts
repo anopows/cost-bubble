@@ -238,14 +238,17 @@ function highlight(el?: Element | null) {
 // Keep the strip mounted while the panel opens and while usage updates.
 appEl.innerHTML = `<div class="pill-shell digits"><div id="natural">
   <div class="twin-line"></div>
-  <div class="pocket"></div>
+  <div class="pocket"><div class="head"></div><div class="body"></div></div>
 </div></div>`;
 const shell = appEl.querySelector<HTMLElement>('.pill-shell')!;
 const content = document.getElementById('natural')!;
 const line = content.querySelector<HTMLElement>('.twin-line')!;
 const pocket = content.querySelector<HTMLElement>('.pocket')!;
+const head = pocket.querySelector<HTMLElement>('.head')!;
+const bodyEl = pocket.querySelector<HTMLElement>('.body')!;
 const CHIP_GAP = 6;
 let lastHeader = '';
+let lastHead = '';
 let lastBody = '';
 let pendingFrame = 0;
 
@@ -317,11 +320,18 @@ function render() {
     ? `<button class="release" data-cmd="update"><span>Cost Bubble ${esc(s.update)} available</span><b>View ↗</b></button>`
     : '';
   const body = s.expanded
-    ? header(s, row, view) + update + (s.notice ? `<p class="note">${esc(s.notice)}</p>` : '') + pageBody(s, row, view)
+    ? update + (s.notice ? `<p class="note">${esc(s.notice)}</p>` : '') + pageBody(s, row, view)
     : '';
+  // Data can arrive between pressing and releasing a button. Replace the header
+  // only when it changes, or that click on Options would be lost.
+  const top = s.expanded ? header(s, row, view) : '';
+  if (top !== lastHead) {
+    head.innerHTML = top;
+    lastHead = top;
+  }
   if (body !== lastBody) {
     const scroll = pocket.querySelector('.thread-list')?.scrollTop;
-    pocket.innerHTML = body;
+    bodyEl.innerHTML = body;
     if (scroll) pocket.querySelector('.thread-list')?.scrollTo(0, scroll);
     lastBody = body;
     highlight();
