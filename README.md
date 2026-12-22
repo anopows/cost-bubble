@@ -4,7 +4,7 @@ See how much your AI chat is costing, how full your context is, and whether prom
 
 [Install](#install) · [Warnings](#warnings) · [Cost breakdown](#cost-breakdown) · [How estimates work](#how-estimates-work)
 
-On macOS, the numbers beside your input show **this chat’s estimated API cost over the last 24 hours**, **context tokens** and the **latest cache hit rate**. The blue underline grows as the context fills. Click the numbers to see the limit, percentage used and cost breakdown.
+On macOS, the numbers beside your input show **this chat’s estimated API cost over the last 24 hours**, **context tokens** and the **latest cache hit rate**. The blue underline grows as the context fills. Click the numbers to see what made the chat expensive.
 
 **Codex** keeps the numbers in the main input bar, even when Side chat is open.
 
@@ -30,7 +30,7 @@ Look for an amber triangle, down arrow, moon, gauge or rising line before sendin
 
 <p><img src="docs/readme/warning-context.webp" width="360" alt="Usage chip showing an amber triangle and underline at 238k tokens."></p>
 
-At **90%**, the underline turns amber and a triangle appears beside the token count. Both turn red when you reach the limit. Click the chip and choose **Context** to see how many tokens are left.
+At **90%**, the underline turns amber and a triangle appears beside the token count. Both turn red when you reach the limit. Click the chip and open **Rereading context** to see how full it is.
 
 ### Low cache reuse
 
@@ -40,7 +40,7 @@ A down arrow appears and the cache percentage turns amber when the latest main r
 
 ### Cache idle
 
-<p><img src="docs/readme/warning-cache-idle.webp" width="360" alt="Usage chip showing an amber crescent moon."></p>
+<p><img src="docs/readme/warning-cache-idle.webp" width="360" alt="Usage chip showing an amber crescent moon and Idle +$1.36."></p>
 
 The moon appears once the cached input has probably expired and losing it could cost at least **$0.01** extra. The chip shows that extra cost for your next request.
 
@@ -49,11 +49,15 @@ The moon appears once the cached input has probably expired and losing it could 
 
 ### Subscription running out
 
+<p><img src="docs/readme/warning-limit.webp" width="360" alt="Usage chip showing 5-hour 92% in red."></p>
+
 A gauge with the percentage used replaces the cache rate when your Codex or Claude Code plan needs attention. It turns amber at **75%** of a 5-hour or weekly window, or from **50%** when your average pace would use up the window before it resets. It turns red at **90%**. The breakdown and the menu always list each window with its reset time. The menu bar adds the percentage used, such as **$63 · 92% used**, while that app has reported usage within the last five hours.
 
-Readings update while each app runs. Antigravity limits are off until you turn them on in the menu. A T3 Code chat shows every limit of each provider it has used.
+Readings update while each app runs. Antigravity limits are off until you turn them on in the menu, which asks first. A T3 Code chat shows every limit of each provider it has used.
 
 ### High burn rate
+
+<p><img src="docs/readme/warning-burn.webp" width="360" alt="Usage chip showing $18 per hour in amber."></p>
 
 A rising line with an hourly rate appears when the last **15 minutes** cost at least **$5** and **three times** your typical active quarter hour of the last day. Without enough history the threshold is $10.
 
@@ -63,13 +67,23 @@ Click the inline chip or hover over the floating bubble to see where the money w
 
 On macOS, a new chat shows the last 24 hours for the active provider. While the first request is waiting for usage data, a short line replaces the empty figures.
 
+<p><img src="docs/readme/panel-chat.webp" width="420" alt="Breakdown of a $6.40 chat by hour. Cache misses are 33 percent, followed by rereading context, output, new input and agents."></p>
+
 - **One list explains the cost and labels the chart.** Click a row to open its breakdown in place and light up its part of the chart. Click again to close it.
 - **Cache misses** lead the list in a warm color when there are any. They count only tokens that were cached before and had to be sent again, and only the extra paid over reading them from cache. New files and messages are not misses. Open the row for each miss, its cause and how long the cache lasts.
+<p><img src="docs/readme/panel-misses.webp" width="420" alt="Cache misses opened in place, listing three misses with their causes and a chart of cache hits by request."></p>
+
 - **Rereading context** shows how the context grew and when it was compacted. **Output**, **New input** and **Agents** list the largest requests or runs. In Codex, click a run to open its thread.
 - **Click an hour** to see only that hour.
 - **Model** groups the same chart and list by model.
 
 Press **Esc** to go back.
+
+### Menu bar
+
+<p><img src="docs/readme/menu.webp" width="324" alt="Menu bar popover showing $53.55 in 24 hours, totals for four apps and their limits."></p>
+
+On macOS, click the total in the menu bar for every app, their limits and Settings. Click a chat to open it in its app.
 
 ### Budgets
 
@@ -146,4 +160,4 @@ Cost Bubble reads your local chat logs and estimates costs using public USD API 
 
 ---
 
-[Release notes](docs/release-4.2.1.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)
+[Release notes](docs/release-4.3.0.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)

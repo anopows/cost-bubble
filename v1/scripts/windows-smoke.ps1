@@ -152,7 +152,7 @@ try {
         return $ownerPid -eq $hud.Id -and [Desktop]::IsWindowVisible($menu)
     }
     foreach ($attempt in 1..2) {
-        $null=[Desktop]::SetCursorPos($r.Right-36*$scale,$r.Top+19*$scale)
+        $null=[Desktop]::SetCursorPos($r.Left+284*$scale,$r.Top+57*$scale)
         Click
         Wait-For 'native options menu' { OptionsVisible }
         Start-Sleep -Milliseconds 400
@@ -162,7 +162,7 @@ try {
         $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+18*$scale)
         Wait-For 'hover after menu' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 105*$scale }
     }
-    $null=[Desktop]::SetCursorPos($r.Left+40*$scale,$r.Top+12*$scale)
+    $null=[Desktop]::SetCursorPos($r.Left+54*$scale,$r.Top+13*$scale)
     Start-Sleep -Milliseconds 600
     Click
     Wait-For 'Pocket overview' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 140*$scale }
@@ -198,10 +198,10 @@ try {
     $null=[Desktop]::SetCursorPos($r.Left+60*$scale,$r.Top+18*$scale)
     Wait-For 'restored rows' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 105*$scale }
     $r=Bounds $pill
-    $null=[Desktop]::SetCursorPos($r.Left+50*$scale,$r.Top+27*$scale)
+    $null=[Desktop]::SetCursorPos($r.Left+68*$scale,$r.Top+28*$scale)
     Click
-    Wait-For 'recent thread picker' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 165*$scale -and ($b.Bottom-$b.Top) -lt 230*$scale }
-    $null=[Desktop]::SetCursorPos($r.Left+70*$scale,$r.Top+143*$scale)
+    Wait-For 'recent thread picker' { $b=Bounds $pill; ($b.Bottom-$b.Top) -ge 165*$scale -and ($b.Bottom-$b.Top) -lt 250*$scale }
+    $null=[Desktop]::SetCursorPos($r.Left+315*$scale,$r.Top+164*$scale)
     Click
     Wait-For 'second chat deep link' { (Test-Path $receipt) -and ([IO.File]::ReadAllText($receipt) -eq "claude://claude.ai/epitaxy/$secondRoute") }
     $null=[Desktop]::ShowWindow($hostWindow,6)

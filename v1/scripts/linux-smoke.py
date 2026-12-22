@@ -144,7 +144,7 @@ def test(binary):
         def anchored():
             px, py, w, _ = geometry(pill)
             expected_y = max(y + 10*scale, 29*scale)
-            return abs(px-x-190*scale) <= 2 and abs(py-expected_y) <= 2 and w == 164*scale
+            return abs(px-x-190*scale) <= 2 and abs(py-expected_y) <= 2 and w == 180*scale
         wait_for("AT-SPI sidebar alignment", anchored)
         assert run("xdotool", "getactivewindow") == host
         from PIL import ImageGrab
@@ -185,14 +185,14 @@ def test(binary):
             return False
         # Give the refresh timer time to re-enter the menu loop before dismissal.
         for _ in range(2):
-            point(300, 19)
+            point(284, 57)
             run("xdotool", "click", "1")
             wait_for("native options menu", options_visible)
             time.sleep(.4)
             run("xdotool", "key", "Escape")
             wait_for("options dismissal", lambda: not options_visible())
         # Pin the compact spend stack while Pocket is open.
-        point(40, 12)
+        point(54, 13)
         time.sleep(.6)
         assert hidden("Cost Bubble Detail")
         for wid in re.findall(r"^\s+(0x[\da-f]+) ", run("xwininfo", "-root", "-children"), re.MULTILINE):
@@ -213,10 +213,11 @@ def test(binary):
         wait_for("outside-click dismissal", lambda: geometry(pill)[3] < 60*scale)
         point(60, 18)
         wait_for("second expansion", lambda: geometry(pill)[3] >= 105*scale)
-        point(50, 27)
+        point(68, 28)
         run("xdotool", "click", "1")
-        wait_for("recent thread picker", lambda: 165*scale <= geometry(pill)[3] < 230*scale)
-        point(70, 143)
+        wait_for("recent thread picker", lambda: 165*scale <= geometry(pill)[3] < 250*scale)
+        # The arrow opens the chat. The row itself shows its costs.
+        point(315, 164)
         run("xdotool", "click", "1")
         uri = home / "opened-uri"
         wait_for("second chat deep link", lambda: uri.exists() and uri.read_text() == f"claude://claude.ai/epitaxy/local_{second}")
