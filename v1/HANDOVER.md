@@ -1,5 +1,17 @@
 # Cost Bubble handover
 
+## 24-hour totals, limits and mockups on local main, 22 December 2026
+
+Continue on `main`. Local commits only. Not pushed, released or installed. The version stays at 4.2.1.
+
+- **Rolling 24 hours**. `local_usage::recent_start` replaces the local-midnight boundary everywhere. `DailyActivity.hours` is 24 rolling hours, oldest first. The core period string is `"24h"` and the CLI flag is `--24h`. The internal `RowPart::Today` name is unchanged.
+- **Subscription limits**. `limits.rs` reads `rate_limits` from the newest Codex rollouts and `cachedUsageUtilization` from `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`). No network or credentials. Both formats are undocumented, so recheck them after provider updates. Amber at 75%, or from 50% when the average pace runs out before the reset. Red at 90%. T3 Code uses the driver of the selected thread. Antigravity stores no limits locally.
+- **Burn rate**. The last 15 minutes against the median active quarter hour of the past day. Alerts at 3x and at least $5, or $10 without a baseline. On this Mac that is about one alert a day over the previous 13 days.
+- **Checks**. All offline Rust tests, both UI smoke tests in WebKit and Chromium (Playwright 1.59.1), the Mac app build and `--check-bundle` passed. `cost_bubble_cli --limits` matched the local Codex and Claude data. The new chip, panel and menu bar text have not been checked live in the provider apps, or on Windows and Linux.
+- **Mockups**. [Three directions for 16 surfaces](../docs/mockups/2026-12-22-directions.html) with the current UI beside them. The owner has not picked one. README screenshots still show the old “today” labels.
+- **Open review findings**. Cache idle appears after 30 minutes although nearly all Claude cache writes here last an hour. The open popover does not refresh. A panic in a reader would leave totals frozen until restart. The unused `detail` window still loads a webview. Interrupted cache writes leave `.tmp*` files (45 MB here). Antigravity conversations present in two folders are skipped without marking the total partial.
+- **Next**. Get a direction, implement it, then refresh the README images and prepare the release.
+
 ## Published 4.2.1 and upgraded this Mac, 22 December 2026
 
 Continue on `main` in `~/work/cost-bubble`. [GitHub v4.2.1](https://github.com/anopows/cost-bubble/releases/tag/v4.2.1) and `release/4.2.1` point to metadata commit `4fcd1f0` (built from `f643592`). All five [native CI jobs](https://github.com/anopows/cost-bubble/actions/runs/50928255967) passed for `f643592`. Apple accepted notarization submission `3dd0cfdf-cc82-4450-b16c-c09b78e09112`. All seven public installers and `SHA256SUMS.txt` matched the staged SHA-256 digests (`Cost-Bubble-macOS.zip` SHA-256 `631aabff803ff6103c8ee757a4c9498090c0af302a5dd908b0874ed82a9e55a0`).
