@@ -2,17 +2,19 @@
 
 ## Redesign, limits and 24-hour totals on local main, 22 December 2026
 
-Continue on `main`. Local commits only. Not pushed, released or installed. The version stays at 4.2.1.
+Continue on `main`. Local commits only. Not pushed or released. The version stays at 4.2.1.
 
+- **Installed on this Mac**, 22 December. Universal build signed with Developer ID, not notarized. Same designated requirement, so Accessibility access carried over. Preferences and login agent were unchanged at install. The public 4.2.1 app is in `~/Library/Application Support/io.github.anopows.cost-bubble/Backups/20261222-214039-before-redesign/`. The npm follower only acts on versions above 4.2.1.
 - **Owner’s picks** from the [first mockups](../docs/mockups/2026-12-22-directions.html) are built: chip A, chats A, context C, cache C, chat cost C with hour selection and agent runs, models C, options menu C, popover, setup and bubble A. Top requests, chat details and the agents page are gone. “What made it cost this much” replaces them.
-- **Overview is open**. The build uses layout 1 with limits A from the [overview mockups](../docs/mockups/2026-12-22-overview.html) until the owner chooses. Reading a LiteLLM key’s real spend is a proposal only.
+- **Overview**. Layout 1 from the [overview mockups](../docs/mockups/2026-12-22-overview.html). Clicking a driver lights up only its segments in its hours. The same works for causes on the cache page.
+- **Limits**. Layout C, every window of each provider the chat has ever used. Budgets are only what the user sets, plus dollar limits a provider reports itself (Claude extra usage once in use). No projections for budgets and no LiteLLM proxy access, by the owner’s choice.
 - **Cache misses** (`timeline.rs`). Count tokens that were in the previous prompt but not read from cache. The old figure counted all new input. On one real chat it showed $13.38 where the actual misses were $0.00. Timeline totals reconcile with the session report.
 - **Cache lifetime**. Claude’s recorded 5-minute or 1-hour write. Others are learned per model from past pauses, at least five per range, 30 minutes by default. In local logs Claude caches never outlived the recorded time and always lasted until it.
 - **Rolling 24 hours**. `local_usage::recent_start` replaces local midnight. The core period string is `"24h"`. The internal `RowPart::Today` name is unchanged.
 - **Limits** (`limits.rs`). Codex rollouts and `~/.claude.json`, both undocumented formats. No network or credentials. Monthly budgets are stored in `prefs.json` and set in the Mac popover only.
-- **Fixed from the review**. The open popover follows the menu bar number. The unused detail window is gone. Old `.tmp*` files in the cache folder are removed at startup. Antigravity conversations in two folders count once. Labels use one name each. Not addressed: a panic inside a reader would still freeze totals until restart.
-- **Checks**. All offline Rust tests, both rewritten UI tests in WebKit and Chromium (Playwright 1.59.1), the Mac build and `--check-bundle` passed. Nothing has been checked live in the provider apps, or on Windows and Linux. Check typing in the budget fields, Settings… from the chip menu and opening chats from the popover first.
-- **Next**. Get the overview choice, test the signed build live, then replace the README images, which still show the old design.
+- **Fixed from the review**. The open popover follows the menu bar number. The unused detail window is gone. Old `.tmp*` files in the cache folder are removed at startup. Antigravity conversations in two folders count once. Labels use one name each. A crash inside a background read is caught and retried on the next refresh.
+- **Checks**. All offline Rust tests, both rewritten UI tests in WebKit and Chromium (Playwright 1.59.1), the Mac build and `--check-bundle` passed. Live in T3 Code the chip showed the right cost, context and cache, opened the panel, highlighted a driver and closed to its original bounds. The menu bar total matched the reader. It sits in the overflow on the notched display. Not checked live: the popover and its settings, typing a budget, opening chats from the popover, Codex, Claude Code and Antigravity, and Windows and Linux.
+- **Next**. Check the items above live, replace the README images, which still show the old design, then prepare the release.
 
 ## Published 4.2.1 and upgraded this Mac, 22 December 2026
 
