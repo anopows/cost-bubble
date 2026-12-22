@@ -637,6 +637,10 @@ pub struct SessionEngine {
     last_missing_refresh_at: f64,
     allow_network: bool,
     claude_limits: Option<limits::Reading>,
+    /// Set only after the user allows reading Antigravity's local server.
+    pub antigravity_allowed: bool,
+    antigravity_limits: Option<limits::Reading>,
+    antigravity_at: f64,
     lifetimes: Lifetimes,
     lifetimes_at: f64,
     /// Monthly dollars by app, set by the user.
@@ -659,6 +663,9 @@ impl SessionEngine {
             last_missing_refresh_at: 0.0,
             allow_network,
             claude_limits: None,
+            antigravity_allowed: false,
+            antigravity_limits: None,
+            antigravity_at: 0.0,
             lifetimes: Lifetimes::default(),
             lifetimes_at: 0.0,
             budgets: BTreeMap::new(),
@@ -710,7 +717,19 @@ impl SessionEngine {
             self.claude_limits = reading;
         }
         let codex = limits::codex(&self.paths);
-        let mut plans: Vec<_> = [("codex", codex.as_ref()), ("claude", self.claude_limits.as_ref())].into_iter()
+        if !self.antigravity_allowed {
+            self.antigravity_limits = None;
+            self.antigravity_at = 0.0;
+        } else if now - self.antigravity_at >= 120.0 {
+            self.antigravity_at = now;
+            // While the app is closed, keep its last answer. It shows its age.
+            if let Ok(reading) = limits::antigravity(&self.paths, now) {
+                self.antigravity_limits = reading;
+            }
+        }
+        let readings = [("codex", codex.as_ref()), ("claude", self.claude_limits.as_ref()),
+            ("antigravity", self.antigravity_limits.as_ref())];
+        let mut plans: Vec<_> = readings.into_iter()
             .filter_map(|(provider, reading)| Some(reading?.at(provider, now)))
             .collect();
         for app in t3_usage::APPS {

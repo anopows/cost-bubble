@@ -8,10 +8,10 @@ type Provider = keyof typeof planNames;
 type Row = { title: string; amount: string; cost: number | null; id: string; route: string | null; opens: boolean };
 type Group = { name: string; provider: Provider; amount: string; rows: Row[] };
 type Snapshot = {
-  amount: string; groups: Group[]; hours: number[]; limits?: PlanLimits[]; burn?: Burn; hidden: boolean; zoom: number;
+  amount: string; groups: Group[]; hours: number[]; limits?: PlanLimits[]; burn?: Burn; antigravityLimits?: boolean; hidden: boolean; zoom: number;
 };
 type Preferences = {
-  theme: string; fitTitles: boolean; rememberPosition: boolean; budgets: Partial<Record<Provider, number>>; version: string;
+  theme: string; fitTitles: boolean; rememberPosition: boolean; antigravityLimits: boolean; budgets: Partial<Record<Provider, number>>; version: string;
 };
 
 const $ = (selector: string) => document.querySelector<HTMLElement>(selector)!;
@@ -60,16 +60,16 @@ function chart(hours: number[]) {
   box.setAttribute('aria-label', `Hourly spend, highest ${dollars(max)} from ${clock(start + peak * 3600)}`);
 }
 
-function plans(limits: PlanLimits[], silent: string[], burn?: Burn) {
+function plans(limits: PlanLimits[], antigravity: string | null, burn?: Burn) {
   const box = $('#limits');
   box.replaceChildren();
-  box.hidden = !limits.length && !silent.length && !burn?.hot;
+  box.hidden = !limits.length && !antigravity && !burn?.hot;
   if (burn?.hot) {
     const row = element(box, 'div', 'burn');
     element(row, 'span', '', 'High burn rate');
     element(row, 'b', '', hourly(burn));
   }
-  if (limits.length || silent.length) element(box, 'div', 'caption', 'Limits');
+  if (limits.length || antigravity) element(box, 'div', 'caption', 'Limits');
   for (const plan of limits) {
     const row = element(box, 'div', 'plan');
     element(row, 'span', '', plan.provider === 'claude' ? 'Claude' : planNames[plan.provider]);
@@ -85,11 +85,12 @@ function plans(limits: PlanLimits[], silent: string[], burn?: Burn) {
     const age = readingAge(plan);
     if (age) element(windows, 'small', 'age', age);
   }
-  // Say why a used app is missing instead of leaving a gap.
-  for (const name of silent) {
+  // Antigravity needs permission first, and has to be running.
+  if (antigravity) {
     const row = element(box, 'div', 'plan');
-    element(row, 'span', '', name);
-    element(row, 'small', 'silent', 'Doesn’t share its limits');
+    element(row, 'span', '', 'Antigravity');
+    if (antigravity === 'ask') element(row, 'button', 'show-limits', 'Show limits…').onclick = () => { $('#ask').hidden = false; };
+    else element(row, 'small', 'silent', antigravity);
   }
 }
 
@@ -136,8 +137,10 @@ function render(snapshot: Snapshot) {
   $('#apps').hidden = data.groups.every((g) => g.amount === '$0.00');
   chart(data.hours);
   const limits = data.limits ?? [];
-  plans(limits, data.groups.filter((g) => g.rows.length && g.provider !== 't3code' && !limits.some((l) => l.provider === g.provider))
-    .map((g) => g.name), data.burn);
+  const used = data.groups.some((g) => g.provider === 'antigravity' && g.rows.length) || data.antigravityLimits;
+  const known = limits.some((l) => l.provider === 'antigravity' && l.windows.some((w) => !w.budget));
+  plans(limits, !used || known ? null : data.antigravityLimits ? 'Open the app to update' : 'ask', data.burn);
+  if (known || data.antigravityLimits) $('#ask').hidden = true;
   if (page === 'details') details(selected);
 }
 
@@ -212,6 +215,7 @@ async function showSettings() {
   if (!prefs) return;
   checked('#remember', prefs.rememberPosition);
   checked('#fit', prefs.fitTitles);
+  checked('#antigravity', prefs.antigravityLimits);
   theme(prefs.theme);
   $('#version').textContent = prefs.version;
   const box = $('#budgets');
@@ -237,12 +241,17 @@ async function showSettings() {
 function theme(value: string) {
   document.querySelectorAll<HTMLElement>('#theme button').forEach((el) => el.setAttribute('aria-pressed', String(el.dataset.theme === value)));
 }
+button('#allow').onclick = () => {
+  $('#ask').hidden = true;
+  void hud('toggle_antigravity_limits');
+};
+button('#decline').onclick = () => { $('#ask').hidden = true; };
 button('#open-settings').onclick = () => void showSettings();
 document.querySelectorAll<HTMLButtonElement>('#theme button').forEach((el) => (el.onclick = () => {
   theme(el.dataset.theme!);
   void hud('theme_' + el.dataset.theme);
 }));
-for (const [id, cmd] of [['#remember', 'toggle_remember_position'], ['#fit', 'toggle_fit']]) {
+for (const [id, cmd] of [['#remember', 'toggle_remember_position'], ['#fit', 'toggle_fit'], ['#antigravity', 'toggle_antigravity_limits']]) {
   button(id).onclick = () => {
     checked(id, $(id).getAttribute('aria-checked') !== 'true');
     void hud(cmd);
@@ -297,6 +306,7 @@ listen('tray-show-settings', () => void showSettings());
 listen('tray-open', () => {
   open = true;
   document.body.classList.remove('keyboard');
+  $('#ask').hidden = true;
   go('overview');
   void refreshAccess();
   void refresh();

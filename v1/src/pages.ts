@@ -206,10 +206,10 @@ function chatPage(s: PillState, row: DisplayRow, view: View) {
 
 export function limitRows(s: PillState) {
   const plans = s.limits ?? [];
-  const silent = (s.breakdown?.timeline?.providers ?? []).filter((p) => !plans.some((plan) => plan.provider === p))
-    .map((p) => planNames[p as keyof typeof planNames]).filter(Boolean);
+  const silent = (s.breakdown?.timeline?.providers ?? []).filter((p) => !plans.some((plan) => plan.provider === p && plan.windows.some((w) => !w.budget)));
   const hot = s.burn?.hot ? fact('High burn rate, last 15 min', hourly(s.burn), 'warning') : '';
-  const quiet = silent.length ? `<p class="note">${silent.join(' and ')} ${silent.length > 1 ? 'don’t' : 'doesn’t'} share limits.</p>` : '';
+  const quiet = silent.includes('antigravity')
+    ? `<p class="note">${s.antigravityLimits ? 'Open Antigravity to update its limits.' : 'Antigravity limits are off. Turn them on in Settings.'}</p>` : '';
   if (!plans.length && !hot && !quiet) return '';
   // Every window, but only for providers this chat has used.
   const rows = plans.flatMap((plan) => plan.windows.map((w) => ({

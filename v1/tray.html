@@ -27,7 +27,12 @@
           <button class="line app" data-id="3"><span class="icon"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h7M5.5 5v10M12 5h3a2.5 2.5 0 0 1 0 5h-2 2a2.5 2.5 0 0 1 0 5h-3" /></svg></span>T3 Code<span class="tail"><span class="price">…</span></span></button>
         </div>
         <div id="limits" hidden></div>
-        <button class="line link" id="focus-chip" hidden>Focus in-chat display</button>
+        <div id="ask" hidden>
+          <b>Show Antigravity limits?</b>
+          <p>Antigravity keeps them in a server it runs on this Mac. Cost Bubble would use that server’s session token to read the percentages. The token stays on this Mac and isn’t saved.</p>
+          <div><button id="decline">Not now</button><button id="allow">Allow</button></div>
+        </div>
+        <button class="line link" id="focus-chip" hidden>Move keyboard to the chip</button>
         <button class="line link" id="install" hidden></button>
         <footer>
           <button id="open-settings"><svg viewBox="0 0 16 16"><path d="M2 5h6m4 0h2M2 11h2m4 0h6M10 3v4M6 9v4" /></svg>Settings</button>
@@ -50,6 +55,9 @@
           <div class="group" id="theme"><button data-theme="auto">Auto</button><button data-theme="light">Light</button><button data-theme="dark">Dark</button></div>
         </div>
         <button class="line" id="reset">Reset position and width</button>
+        <h3>Limits</h3>
+        <button class="line" role="switch" aria-checked="false" id="antigravity">Antigravity limits<span class="toggle"></span></button>
+        <p>Uses the session token of Antigravity’s own server on this Mac to read its percentages.</p>
         <h3>Monthly budgets</h3>
         <p>For an API key or gateway that reports no limit, such as LiteLLM. Counts usage on this Mac at API prices.</p>
         <div id="budgets"></div>

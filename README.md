@@ -51,7 +51,7 @@ The moon appears once the cached input has probably expired and losing it could 
 
 A gauge with the percentage used replaces the cache rate when your Codex or Claude Code plan needs attention. It turns amber at **75%** of a 5-hour or weekly window, or from **50%** when your average pace would use up the window before it resets. It turns red at **90%**. The breakdown and the menu always list each window with its reset time. The menu bar adds the percentage used, such as **$63 · 92% used**, while that app has reported usage within the last five hours.
 
-Cost Bubble reads the percentages Codex and Claude Code already save on your machine. It never uses your credentials or asks their servers, so a reading only updates while the app runs. Antigravity keeps its limits behind a private token, so the list says they are not shared. A T3 Code chat shows every limit of each provider it has used.
+Readings update while each app runs. Antigravity limits are off until you turn them on in the menu. A T3 Code chat shows every limit of each provider it has used.
 
 ### High burn rate
 

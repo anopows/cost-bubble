@@ -278,7 +278,10 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     assert.match(await text('.usage-chip'), /Claude Code\s*78%/);
     s.breakdown.timeline.providers = ['claude', 'codex', 'antigravity'];
     await emit();
-    assert.match(await text('.limits'), /Antigravity doesn’t share limits/);
+    assert.match(await text('.limits'), /Antigravity limits are off/);
+    s.antigravityLimits = true;
+    await emit();
+    assert.match(await text('.limits'), /Open Antigravity to update/);
     s.update = '9.9.9';
     s.notice = 'Couldn’t open this chat';
     await emit();

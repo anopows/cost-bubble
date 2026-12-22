@@ -13,7 +13,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
         if (cmd === 'update_status') return { checked: true };
         if (cmd === 'tray_height') window.trayHeight = o.height;
         if (cmd === 'access_status') return [!window.denied, false, !!window.focusChip];
-        if (cmd === 'tray_preferences') return { theme: 'light', fitTitles: true, rememberPosition: false, budgets: { claude: 2000 }, version: '9.9.9' };
+        if (cmd === 'tray_preferences') return { theme: 'light', fitTitles: true, rememberPosition: false, antigravityLimits: false, budgets: { claude: 2000 }, version: '9.9.9' };
         if (cmd === 'tray_snapshot') { window.reads++; if (window.fail) throw new Error('reader'); return structuredClone(window.snap); }
         window.commands.push([cmd, o]);
       } };`);
@@ -35,9 +35,40 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     assert.equal(await text('.amount'), '$53.55');
     assert.equal(await p.locator('#chart span').count(), 24);
     assert.match(await p.locator('#chart span').nth(20).getAttribute('title'), /\d\d:\d\d to \d\d:\d\d, \$7\.30/);
-    assert.match((await text('#limits')).replace(/\s+/g, ' '), /Codex 5-hour 31% Weekly 8% Claude 5-hour 78% Resets \d\d:\d\d Weekly 41% Antigravity Doesn’t share its limits/);
+    assert.match((await text('#limits')).replace(/\s+/g, ' '), /Codex 5-hour 31% Weekly 8% Claude 5-hour 78% Resets \d\d:\d\d Weekly 41% Antigravity Show limits…/);
     const bottom = () => p.locator('#quit').evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight);
     assert(await bottom());
+
+    // Antigravity is only read after an explicit yes.
+    const commands = () => p.evaluate(() => window.commands.filter(([, o]) => o?.cmd === 'toggle_antigravity_limits').length);
+    await emit('tray-open');
+    await p.waitForSelector('.show-limits');
+    assert(await p.isHidden('#ask'));
+    await p.click('.show-limits');
+    assert.match(await text('#ask'), /session token[^]*stays on this Mac/);
+    await settle();
+    assert(await bottom());
+    await p.click('#decline');
+    assert(await p.isHidden('#ask'));
+    assert.equal(await commands(), 0);
+    await p.click('.show-limits');
+    await p.click('#allow');
+    assert.equal(await commands(), 1);
+    await p.evaluate(() => { window.snap.antigravityLimits = true; });
+    await emit('tray-data');
+    await p.waitForSelector('#limits:has-text("Open the app to update")');
+    await p.evaluate((l) => { window.snap.limits.push(l); }, plan('antigravity', [limit('5-hour', 13), limit('Weekly', 20)]));
+    await emit('tray-data');
+    await p.waitForSelector('#limits:has-text("Weekly 20%")');
+    assert.equal(await p.locator('.show-limits').count(), 0);
+    // The keyboard shortcut to the chip appears for keyboard users only.
+    await p.evaluate(() => { window.focusChip = true; });
+    await emit('tray-open');
+    await p.waitForFunction(() => !document.querySelector('#focus-chip').hidden);
+    assert(await p.isHidden('#focus-chip'));
+    await p.keyboard.press('Tab');
+    assert(await p.isVisible('#focus-chip'));
+    await p.evaluate(() => { window.focusChip = false; });
 
     // Unused apps disappear. Unknown and partial totals stay.
     for (const [price, visible] of [['$0.00', false], ['—', true], ['≥$0.00', true], ['<$0.01', true]]) {
@@ -78,7 +109,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     await p.click('.app[data-id="3"]');
     assert.match(await text('.top:visible'), /T3 Code\s*\$8\.35/);
     await p.click('#details .back');
-    await change(() => { window.snap.groups.forEach((g) => { g.amount = '$0.00'; g.rows = []; }); window.snap.hours.fill(0); window.snap.limits = []; });
+    await change(() => { window.snap.groups.forEach((g) => { g.amount = '$0.00'; g.rows = []; }); window.snap.hours.fill(0); window.snap.limits = []; window.snap.antigravityLimits = false; });
     await p.waitForFunction(() => document.querySelector('#apps').hidden && document.querySelector('#chart').hidden && document.querySelector('#limits').hidden);
     await p.click('.hero');
     assert.match(await text('#sessions'), /No usage in the last 24 hours/);
@@ -122,7 +153,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     await p.keyboard.press('Enter');
     assert.equal(await p.getAttribute('[aria-label^="Codex"]', 'aria-invalid'), 'true');
     assert.deepEqual(await last(), ['set_budget', { provider: 'codex', amount: 1500 }]);
-    for (const [selector, cmd] of [['[data-theme=dark]', 'theme_dark'], ['#remember', 'toggle_remember_position'], ['#fit', 'toggle_fit'],
+    for (const [selector, cmd] of [['[data-theme=dark]', 'theme_dark'], ['#remember', 'toggle_remember_position'], ['#fit', 'toggle_fit'], ['#antigravity', 'toggle_antigravity_limits'],
       ['#show', 'toggle_hud_visible'], ['#plus', 'zoom_step'], ['#scale', 'zoom_reset'], ['#reset', 'reset_position']]) {
       await p.click(selector);
       assert.equal((await last())[1].cmd, cmd);

@@ -75,6 +75,8 @@ pub struct Prefs {
     #[cfg(target_os = "macos")]
     pub remember_t3code_position: bool,
     pub drag_offsets: HashMap<String, DragOffset>,
+    /// The user allowed asking Antigravity's local server for its limits.
+    pub antigravity_limits: bool,
     /// Monthly dollars by app, for gateways and API keys without a plan.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub budgets: BTreeMap<String, f64>,
@@ -101,6 +103,7 @@ impl Default for Prefs {
             #[cfg(target_os = "macos")]
             remember_t3code_position: false,
             drag_offsets: HashMap::new(),
+            antigravity_limits: false,
             budgets: BTreeMap::new(),
         }
     }

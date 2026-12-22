@@ -1,9 +1,10 @@
-//! Subscription limits that Codex and Claude Code already record locally.
-//! Reads their last reported percentages. Sends no requests and never touches
-//! credentials, so a reading is only as recent as the provider's last update.
+//! Subscription limits. Codex and Claude Code save theirs locally, so a reading
+//! is only as recent as their last update. Antigravity keeps them in its own
+//! local server, which is asked only after the user allows it.
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -288,6 +289,74 @@ pub fn codex(paths: &AppPaths) -> Option<Reading> {
     best
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AntigravityHub {
+    http_port: u16,
+    csrf_token: String,
+}
+
+/// Ask Antigravity's own server on this machine for its quota summary. The
+/// session token goes to the loopback address only and is never kept or logged.
+/// `Err` means the app is not running or did not answer.
+pub fn antigravity(paths: &AppPaths, now: f64) -> Result<Option<Reading>, ()> {
+    let mut hubs: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(paths.antigravity_root_dir().join("daemon"))
+        .into_iter().flatten().flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("hub_"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    hubs.sort_by(|a, b| b.cmp(a));
+    let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_millis(1500)).build();
+    // A crash can leave an old file behind, so try the next newest as well.
+    for (_, path) in hubs.into_iter().take(2) {
+        let Some(hub) = std::fs::read(path).ok()
+            .and_then(|b| serde_json::from_slice::<AntigravityHub>(&b).ok()).filter(|h| h.http_port > 0) else { continue };
+        let url = format!(
+            "http://127.0.0.1:{}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary", hub.http_port);
+        let Ok(response) = agent.post(&url).set("Connect-Protocol-Version", "1")
+            .set("x-codeium-csrf-token", &hub.csrf_token).send_json(serde_json::json!({})) else { continue };
+        let Ok(body) = response.into_json::<Value>() else { continue };
+        return Ok(antigravity_reading(&body, now));
+    }
+    Err(())
+}
+
+fn antigravity_reading(body: &Value, now: f64) -> Option<Reading> {
+    let mut groups: Vec<(String, Vec<RawWindow>)> = Vec::new();
+    for group in body["response"]["groups"].as_array().into_iter().flatten() {
+        let name = group["displayName"].as_str().unwrap_or("Other");
+        let name = name.strip_suffix(" Models").or_else(|| name.strip_suffix(" models")).unwrap_or(name);
+        let mut windows: Vec<_> = group["buckets"].as_array().into_iter().flatten().filter_map(|b| {
+            let (label, seconds) = match b["window"].as_str()? {
+                "5h" => ("5-hour", 5.0 * 3600.0),
+                "weekly" => ("Weekly", 7.0 * 86_400.0),
+                _ => return None,
+            };
+            Some(RawWindow {
+                label: label.into(), dollars: None,
+                // Zero is left out of the response, so a missing value means used up.
+                used: 100.0 * (1.0 - b["remainingFraction"].as_f64().unwrap_or(0.0)),
+                resets_at: b["resetTime"].as_str().and_then(parse_timestamp_str),
+                seconds: Some(seconds),
+            })
+        }).collect();
+        windows.sort_by(|a, b| a.seconds.partial_cmp(&b.seconds).unwrap_or(std::cmp::Ordering::Equal));
+        if !windows.is_empty() { groups.push((name.to_string(), windows)); }
+    }
+    // Model families have separate allowances. Leave out the ones not in use.
+    if groups.iter().any(|(_, w)| w.iter().any(|w| w.used >= 0.5)) {
+        groups.retain(|(_, w)| w.iter().any(|w| w.used >= 0.5));
+    } else {
+        groups.truncate(1);
+    }
+    let several = groups.len() > 1;
+    let windows: Vec<_> = groups.into_iter().flat_map(|(name, windows)| windows.into_iter().map(move |mut w| {
+        if several { w.label = format!("{} ({name})", w.label); }
+        w
+    })).collect();
+    (!windows.is_empty()).then_some(Reading { observed_at: now, windows, credits: false })
+}
+
 /// A monthly budget the user set, for gateways and API keys that report no
 /// limits. Compares it with spend on this machine and never projects ahead.
 pub fn budget(spent: f64, limit: f64, now: f64) -> LimitWindow {
@@ -440,6 +509,47 @@ mod tests {
         assert_eq!(claude(&paths), Ok(None));
         std::fs::write(paths.claude_state_file(), "{\"partial").unwrap();
         assert_eq!(claude(&paths), Err(()));
+    }
+
+    #[test]
+    fn antigravity_is_asked_on_loopback_with_its_session_token() {
+        use std::io::{BufRead, BufReader, Write};
+        let home = tempfile::tempdir().unwrap();
+        let paths = AppPaths::for_test_home(home.path());
+        assert_eq!(antigravity(&paths, 5.0), Err(()));
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dir = paths.antigravity_root_dir().join("daemon");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("hub_1.json"), json!({"pid":1,"httpPort":server.local_addr().unwrap().port(),
+            "httpsPort":0,"csrfToken":"secret"}).to_string()).unwrap();
+        let bucket = |window: &str, left: f64| json!({"window":window,"remainingFraction":left,"resetTime":"2026-12-28T19:07:29Z"});
+        let body = json!({"response":{"groups":[
+            {"displayName":"Gemini Models","buckets":[bucket("weekly", 0.8), bucket("5h", 0.05)]},
+            {"displayName":"Claude and GPT models","buckets":[bucket("weekly", 1.0), bucket("5h", 1.0)]}]}}).to_string();
+        let answer = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let head: Vec<_> = BufReader::new(stream.try_clone().unwrap()).lines()
+                .map(Result::unwrap).take_while(|l| !l.is_empty()).collect();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            head.join("\n")
+        });
+        let r = antigravity(&paths, 1_797_000_000.0).unwrap().unwrap().at("antigravity", 1_797_000_000.0);
+        assert_eq!(r.windows.iter().map(|w| (w.label.as_str(), w.used.round(), w.level)).collect::<Vec<_>>(),
+            [("5-hour", 95.0, Level::Critical), ("Weekly", 20.0, Level::Ok)]);
+        let head = answer.join().unwrap();
+        assert!(head.contains("RetrieveUserQuotaSummary") && head.contains("x-codeium-csrf-token: secret"));
+    }
+
+    #[test]
+    fn antigravity_names_model_families_only_when_several_are_in_use() {
+        let read = |a: f64, b: f64| antigravity_reading(&json!({"response":{"groups":[
+            {"displayName":"Gemini Models","buckets":[{"window":"weekly","remainingFraction":a}]},
+            {"displayName":"Claude and GPT models","buckets":[{"window":"weekly","remainingFraction":b}]}]}}), 0.0)
+            .unwrap().windows.into_iter().map(|w| w.label).collect::<Vec<_>>();
+        assert_eq!(read(1.0, 1.0), ["Weekly"]);
+        assert_eq!(read(1.0, 0.7), ["Weekly"]);
+        assert_eq!(read(0.9, 0.7), ["Weekly (Gemini)", "Weekly (Claude and GPT)"]);
+        assert_eq!(antigravity_reading(&json!({"response":{}}), 0.0), None);
     }
 
     #[test]

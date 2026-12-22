@@ -62,6 +62,15 @@ h3 { font-size: 12px; font-weight: 600; margin: 10px 8px 3px; padding-top: 9px; 
 .window.warning i { background: var(--warn); }
 .window.critical i { background: var(--crit); }
 
+.show-limits { color: var(--accent); font-size: 12px; padding: 1px 6px; margin-left: -6px; justify-self: start; }
+#ask { margin: 8px 8px 4px; padding: 10px; border-radius: 9px; background: var(--raise); }
+#ask p { padding: 0; margin: 3px 0 8px; }
+#ask div { display: flex; justify-content: flex-end; gap: 6px; }
+#ask button { padding: 4px 12px; font-weight: 550; }
+#allow { background: var(--bar); color: #fff; }
+/* It moves keyboard focus, which is invisible to anyone using a mouse. */
+body:not(.keyboard) #focus-chip { display: none; }
+
 footer { display: flex; justify-content: space-between; border-top: 1px solid var(--line); margin: 6px -8px 0; padding: 5px 8px 0; color: var(--quiet); }
 footer button { display: flex; align-items: center; gap: 7px; padding: 5px 8px; }
 

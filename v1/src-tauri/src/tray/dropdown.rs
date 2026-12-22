@@ -191,6 +191,7 @@ pub struct Preferences {
     theme: crate::prefs::Theme,
     fit_titles: bool,
     remember_position: bool,
+    antigravity_limits: bool,
     budgets: std::collections::BTreeMap<String, f64>,
     version: &'static str,
 }
@@ -202,6 +203,7 @@ pub fn tray_preferences(state: tauri::State<'_, SharedController>) -> Result<Pre
         theme: ctrl.prefs.theme,
         fit_titles: ctrl.prefs.fit_titles,
         remember_position: ctrl.remembers_position(),
+        antigravity_limits: ctrl.prefs.antigravity_limits,
         budgets: ctrl.prefs.budgets.clone(),
         version: env!("CARGO_PKG_VERSION"),
     })
@@ -301,6 +303,8 @@ pub struct Snapshot {
     hours: Vec<f64>,
     limits: Vec<PlanLimits>,
     burn: Burn,
+    #[serde(rename = "antigravityLimits")]
+    antigravity_limits: bool,
     hidden: bool,
     zoom: f64,
 }
@@ -395,6 +399,7 @@ fn snapshot_from_activity(
         hours: daily.hours.to_vec(),
         limits,
         burn: daily.total_burn.clone(),
+        antigravity_limits: engine.antigravity_allowed,
         hidden,
         zoom,
     }

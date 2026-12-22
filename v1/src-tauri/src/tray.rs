@@ -209,6 +209,8 @@ pub struct OptionsMenu {
     pub pinned: bool,
     pub fit_titles: bool,
     pub theme: Theme,
+    #[cfg(not(target_os = "macos"))]
+    pub antigravity_limits: bool,
 }
 
 pub fn popup_options_menu(app: &AppHandle, options: OptionsMenu) {
@@ -248,6 +250,7 @@ pub fn popup_options_menu(app: &AppHandle, options: OptionsMenu) {
                 appearance.append(&check(id, label, options.theme == value, None)?)?;
             }
             menu.append(&appearance)?;
+            menu.append(&check("opt_antigravity_limits", "Read limits from the Antigravity app", options.antigravity_limits, None)?)?;
             menu.append(&item("opt_reset_pos", "Reset position and width")?)?;
         }
         menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -273,6 +276,7 @@ pub fn handle_tray_menu_event(app: &AppHandle, id: &str) {
         "zoom_reset" => crate::dispatch_action(app, crate::HudAction::ZoomReset),
         "open_accessibility" => crate::dispatch_action(app, crate::HudAction::OpenAccessibility),
         "opt_history" => crate::dispatch_action(app, crate::HudAction::ToggleHistory),
+        "opt_antigravity_limits" => crate::dispatch_action(app, crate::HudAction::ToggleAntigravityLimits),
         "opt_pin" => crate::dispatch_action(app, crate::HudAction::TogglePin),
         "opt_fit" => crate::dispatch_action(app, crate::HudAction::ToggleFit),
         #[cfg(target_os = "macos")]

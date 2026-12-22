@@ -87,6 +87,8 @@ pub struct PillState {
     pub breakdown: Option<ChatDetail>,
     /// Plans and budgets behind the chat, largest spend first.
     pub limits: Vec<PlanLimits>,
+    #[serde(rename = "antigravityLimits")]
+    pub antigravity_limits: bool,
     pub burn: Option<Burn>,
 }
 
@@ -601,6 +603,7 @@ impl HudController {
         let paths = AppPaths::system();
         let mut engine = SessionEngine::new(paths, true);
         engine.budgets = prefs.budgets.clone();
+        engine.antigravity_allowed = prefs.antigravity_limits;
         let engine = Arc::new(Mutex::new(engine));
         let past = Instant::now() - Duration::from_secs(3600);
         let zero = Rect {
@@ -1935,6 +1938,7 @@ impl HudController {
             hovered_row_id: None,
             breakdown: inline_breakdown,
             limits,
+            antigravity_limits: self.prefs.antigravity_limits,
             burn,
         };
         if self.last_pill_state.as_ref() != Some(&pill_state) {
@@ -2158,6 +2162,8 @@ impl HudController {
             pinned: self.pinned,
             fit_titles: self.prefs.fit_titles,
             theme: self.prefs.theme,
+            #[cfg(not(target_os = "macos"))]
+            antigravity_limits: self.prefs.antigravity_limits,
         })
     }
 
@@ -2174,6 +2180,17 @@ impl HudController {
 
     pub fn toggle_order(&mut self, app: &AppHandle) {
         self.set_order(app, self.prefs.session_order.next());
+    }
+
+    pub fn toggle_antigravity_limits(&mut self, app: &AppHandle) {
+        self.prefs.antigravity_limits = !self.prefs.antigravity_limits;
+        self.prefs.save();
+        let (engine, allowed) = (Arc::clone(&self.engine), self.prefs.antigravity_limits);
+        thread::spawn(move || {
+            read_engine(&engine, |eng| eng.antigravity_allowed = allowed);
+        });
+        self.last_daily_summary = Instant::now() - Duration::from_secs(3600);
+        self.tick(app);
     }
 
     /// Zero removes the budget. Only the Mac popover can set one so far.

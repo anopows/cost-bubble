@@ -29,6 +29,7 @@ pub enum HudAction {
     ToggleOrder,
     SetOrder(prefs::SessionOrder),
     SetBudget(String, f64),
+    ToggleAntigravityLimits,
     OpenChat(platform::Provider, String, Option<String>),
     ToggleHistory,
     TogglePin,
@@ -74,6 +75,7 @@ pub fn dispatch_action(app: &AppHandle, action: HudAction) {
             HudAction::SetTheme(theme) => ctrl.set_theme(&handle, theme),
             HudAction::ToggleOrder => ctrl.toggle_order(&handle),
             HudAction::SetOrder(order) => ctrl.set_order(&handle, order),
+            HudAction::ToggleAntigravityLimits => ctrl.toggle_antigravity_limits(&handle),
             HudAction::SetBudget(app, amount) => ctrl.set_budget(&handle, &app, amount),
             HudAction::OpenChat(provider, id, route) => {
                 if let Some(url) = controller::chat_url(provider, &id, route.as_deref()) {
@@ -148,6 +150,7 @@ fn hud_command(app: AppHandle, cmd: String, value: Option<f64>) {
         "toggle_history" => HudAction::ToggleHistory,
         "toggle_pin" => HudAction::TogglePin,
         "toggle_fit" => HudAction::ToggleFit,
+        "toggle_antigravity_limits" => HudAction::ToggleAntigravityLimits,
         "theme_auto" => HudAction::SetTheme(prefs::Theme::Auto),
         "theme_light" => HudAction::SetTheme(prefs::Theme::Light),
         "theme_dark" => HudAction::SetTheme(prefs::Theme::Dark),

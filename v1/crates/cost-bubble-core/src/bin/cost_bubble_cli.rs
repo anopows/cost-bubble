@@ -22,6 +22,8 @@ fn main() {
         Some("--limits") => {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+            // `--limits antigravity` is the explicit permission the app asks for.
+            engine.antigravity_allowed = args.get(1).is_some_and(|a| a == "antigravity");
             let daily = engine.daily_activity(now);
             json!({ "limits": engine.limits(now), "burn": daily.burn, "totalBurn": daily.total_burn })
         }
