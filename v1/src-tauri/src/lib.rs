@@ -15,6 +15,7 @@ use tauri::{AppHandle, Manager, State};
 pub struct SharedController(pub Arc<Mutex<HudController>>);
 
 #[derive(Debug, Clone)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum HudAction {
     Tick,
     RefreshTray,
@@ -26,6 +27,9 @@ pub enum HudAction {
     GlobalClick(f64, f64),
     SetTheme(prefs::Theme),
     ToggleOrder,
+    SetOrder(prefs::SessionOrder),
+    SetBudget(String, f64),
+    OpenChat(platform::Provider, String, Option<String>),
     ToggleHistory,
     TogglePin,
     ToggleFit,
@@ -69,6 +73,13 @@ pub fn dispatch_action(app: &AppHandle, action: HudAction) {
             HudAction::GlobalClick(x, y) => ctrl.on_global_click(&handle, x, y),
             HudAction::SetTheme(theme) => ctrl.set_theme(&handle, theme),
             HudAction::ToggleOrder => ctrl.toggle_order(&handle),
+            HudAction::SetOrder(order) => ctrl.set_order(&handle, order),
+            HudAction::SetBudget(app, amount) => ctrl.set_budget(&handle, &app, amount),
+            HudAction::OpenChat(provider, id, route) => {
+                if let Some(url) = controller::chat_url(provider, &id, route.as_deref()) {
+                    let _ = ctrl.platform.open_deep_link(provider, &url);
+                }
+            }
             HudAction::ToggleHistory => ctrl.toggle_history(&handle),
             HudAction::TogglePin => ctrl.toggle_pin(&handle),
             HudAction::ToggleFit => ctrl.toggle_fit(&handle),
@@ -137,6 +148,11 @@ fn hud_command(app: AppHandle, cmd: String, value: Option<f64>) {
         "toggle_history" => HudAction::ToggleHistory,
         "toggle_pin" => HudAction::TogglePin,
         "toggle_fit" => HudAction::ToggleFit,
+        "theme_auto" => HudAction::SetTheme(prefs::Theme::Auto),
+        "theme_light" => HudAction::SetTheme(prefs::Theme::Light),
+        "theme_dark" => HudAction::SetTheme(prefs::Theme::Dark),
+        #[cfg(target_os = "macos")]
+        "toggle_remember_position" => HudAction::ToggleRememberPosition,
         "zoom_step" => HudAction::ZoomStep(value.unwrap_or(0.0) as i32),
         "zoom_reset" => HudAction::ZoomReset,
         "reset_position" => HudAction::ResetPosition,
@@ -244,6 +260,12 @@ pub fn run() {
             tray::dropdown::tray_action,
             #[cfg(target_os = "macos")]
             tray::dropdown::tray_height,
+            #[cfg(target_os = "macos")]
+            tray::dropdown::tray_preferences,
+            #[cfg(target_os = "macos")]
+            tray::dropdown::set_budget,
+            #[cfg(target_os = "macos")]
+            tray::dropdown::open_chat,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Cost Bubble");

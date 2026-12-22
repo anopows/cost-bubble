@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use crate::limits::{self, PlanLimits};
 use crate::local_usage::{self, round_n, DailySummary, SpendDetail, TokenDetail, Usage};
 use crate::paths::AppPaths;
 use crate::pricing::{self, PricingCatalog};
+use crate::timeline::{self, AgentCalls, Lifetimes, Timeline};
 use crate::{t3_sessions, t3_usage, usage_activity};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -615,6 +616,20 @@ pub fn resolve_identity(paths: &AppPaths, provider: &str, route: &str) -> Option
     }
 }
 
+// A quit during a cache write leaves its temporary file behind. Only touch old
+// files with the exact name pattern of the tempfile crate in our own folder.
+fn remove_interrupted_writes(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let old = entry.metadata().ok().filter(|m| m.is_file())
+            .and_then(|m| m.modified().ok()?.elapsed().ok())
+            .is_some_and(|age| age.as_secs() > 3600);
+        if old && name.len() == 10 && name.to_string_lossy().starts_with(".tmp") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Unified in-process session data & pricing engine.
 pub struct SessionEngine {
     pub paths: AppPaths,
@@ -623,10 +638,16 @@ pub struct SessionEngine {
     last_missing_refresh_at: f64,
     allow_network: bool,
     claude_limits: Option<limits::Reading>,
+    lifetimes: Lifetimes,
+    lifetimes_at: f64,
+    /// Monthly dollars by app, set by the user.
+    pub budgets: BTreeMap<String, f64>,
+    month_spend: HashMap<String, f64>,
 }
 
 impl SessionEngine {
     pub fn new(paths: AppPaths, allow_network: bool) -> Self {
+        remove_interrupted_writes(&paths.cache_dir);
         let catalog = pricing::load_catalog(&paths.pricing_cache_path(), allow_network, None);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -639,6 +660,10 @@ impl SessionEngine {
             last_missing_refresh_at: 0.0,
             allow_network,
             claude_limits: None,
+            lifetimes: Lifetimes::default(),
+            lifetimes_at: 0.0,
+            budgets: BTreeMap::new(),
+            month_spend: HashMap::new(),
         }
     }
 
@@ -686,9 +711,19 @@ impl SessionEngine {
             self.claude_limits = reading;
         }
         let codex = limits::codex(&self.paths);
-        [("codex", codex.as_ref()), ("claude", self.claude_limits.as_ref())].into_iter()
+        let mut plans: Vec<_> = [("codex", codex.as_ref()), ("claude", self.claude_limits.as_ref())].into_iter()
             .filter_map(|(provider, reading)| Some(reading?.at(provider, now)))
-            .collect()
+            .collect();
+        for app in t3_usage::APPS {
+            let Some(limit) = self.budgets.get(app).filter(|b| **b > 0.0) else { continue };
+            let window = limits::budget(self.month_spend.get(app).copied().unwrap_or(0.0), *limit, now);
+            if let Some(plan) = plans.iter_mut().find(|p| p.provider == app) {
+                plan.windows.push(window);
+            } else {
+                plans.push(PlanLimits { provider: app, observed_at: now, windows: vec![window], credits: false });
+            }
+        }
+        plans
     }
 
     /// The subscription behind the selected chat. T3 Code runs other providers.
@@ -725,7 +760,51 @@ impl SessionEngine {
         let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider));
         let start = (period == "24h").then(|| local_usage::recent_start(None));
         self.refresh_if_unpriced(&ledger, Some(start.unwrap_or_else(|| local_usage::recent_start(None))));
-        ledger.report(provider, start, &self.catalog, None)
+        let mut report = ledger.report(provider, start, &self.catalog, None);
+        self.expect_idle(report.values_mut());
+        report
+    }
+
+    // Only Claude records how long its cache lasts. Fill in the rest.
+    fn expect_idle<'a>(&self, usage: impl Iterator<Item = &'a mut Usage>) {
+        for latest in usage.filter_map(|u| u.latest.as_mut()) {
+            latest.idle_after.get_or_insert_with(|| self.lifetimes.get(&latest.model));
+        }
+    }
+
+    /// Everything the panel shows about one chat, with its agents.
+    pub fn timeline(&mut self, provider: &str, session: &str, now: f64) -> Timeline {
+        let cat = self.catalog().clone();
+        let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider));
+        let groups = match provider {
+            "codex" => usage_activity::codex_helpers(&self.paths),
+            "antigravity" => usage_activity::agy_helpers(&self.paths.antigravity_summaries_db()),
+            "t3code" => t3_sessions::index(&self.paths).helpers.clone(),
+            _ => HashMap::new(),
+        };
+        let empty = Vec::new();
+        let main = ledger.get(provider, session);
+        let mut agents = Vec::new();
+        // Claude helpers are stored with their chat, including below T3 agents.
+        let mut native = |owner: &'_ str| {
+            for (path, calls) in ledger.get(provider, owner).map_or(&[][..], |s| s.helpers.as_slice()) {
+                agents.push(AgentCalls {
+                    id: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+                    role: local_usage::claude_helper_role(path).unwrap_or_else(|| "agent".into()),
+                    calls,
+                });
+            }
+        };
+        native(session);
+        let children = usage_activity::descendants(&groups, session);
+        for child in &children { native(&child.id); }
+        for child in children {
+            if let Some(s) = ledger.get(provider, &child.id) {
+                let role = if child.reviewer { "auto-review".into() } else { child.role.unwrap_or_else(|| "agent".into()) };
+                agents.push(AgentCalls { id: child.id, role, calls: &s.main });
+            }
+        }
+        timeline::build(main.map_or(&empty, |s| &s.main), &agents, now, &cat, &self.lifetimes)
     }
 
     pub fn overview(&mut self, provider: &str, metadata_only: bool) -> HashMap<String, SpendDetail> {
@@ -743,14 +822,27 @@ impl SessionEngine {
         let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider));
         let start = local_usage::recent_start(Some(now));
         self.refresh_if_unpriced(&ledger, Some(start));
-        ledger.report(provider, Some(start), &self.catalog, Some(hours))
+        let mut report = ledger.report(provider, Some(start), &self.catalog, Some(hours));
+        self.expect_idle(report.values_mut());
+        report
     }
 
     pub fn daily_activity(&mut self, now: f64) -> t3_usage::DailyActivity {
         let _ = self.catalog();
         let ledger = t3_usage::Ledger::read(&self.paths, None, None);
         self.refresh_if_unpriced(&ledger, Some(local_usage::recent_start(Some(now))));
-        t3_usage::daily_activity_from_ledger(&ledger, Some(now), &self.catalog)
+        // Learn from the full history, but not again on every refresh.
+        if now - self.lifetimes_at >= 3600.0 {
+            self.lifetimes = Lifetimes::learn(ledger.chats());
+            self.lifetimes_at = now;
+        }
+        let mut daily = t3_usage::daily_activity_from_ledger(&ledger, Some(now), &self.catalog);
+        self.expect_idle(daily.sessions.values_mut().flat_map(|m| m.values_mut()));
+        let month = limits::month_start(now);
+        self.month_spend = self.budgets.keys()
+            .map(|app| (app.clone(), ledger.costs(app, month, &self.catalog).iter().map(|c| c.1).sum()))
+            .collect();
+        daily
     }
 
     pub fn daily_summary(&mut self) -> DailySummary {

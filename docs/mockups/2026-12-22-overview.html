@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Overview mockups</title>
+<style>
+:root{color-scheme:light dark}*{box-sizing:border-box;margin:0;padding:0}
+body{font:14px/1.5 var(--font-sans,Inter,system-ui,sans-serif);color:var(--foreground,CanvasText)}
+.seg{display:inline-flex;border:1px solid var(--border,#8884);border-radius:9px;padding:2px;margin:0 10px 18px 0}
+.seg button{font:inherit;font-size:13px;color:inherit;background:none;border:0;border-radius:7px;padding:4px 11px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--foreground,CanvasText);color:var(--background,Canvas)}
+h2{font-size:17px;margin:0 0 2px}.why{color:var(--muted-foreground,#888);font-size:13px;margin-bottom:12px;max-width:74ch}section.g{margin-bottom:36px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr));gap:20px;align-items:start}
+figcaption{font-size:13px;margin-bottom:7px}figcaption b{display:block}figcaption span{color:var(--muted-foreground,#888)}
+.m{--bg:#1e1f22;--raise:#2a2b2f;--ink:#f3f3f5;--q:#aeb1b8;--line:#ffffff1c;--track:#ffffff22;--miss:#ef5350;--new:#9aa3b2;--read:#596273;--out:#c9ced8;--ag:#7588a8;--acc:#8fc1ff;--warn:#ffc355;
+max-width:420px;font:13px/1.4 Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:14px;box-shadow:0 6px 22px #0003;padding:0 14px 12px}
+.light .m{--bg:#fff;--raise:#f2f3f5;--ink:#17181b;--q:#5b5f68;--line:#0000001a;--track:#0000001c;--miss:#cf2e2e;--new:#7c8696;--read:#aeb6c3;--out:#565f6e;--ag:#6681ab;--acc:#1c5fb0;--warn:#8f4e00}
+.hd{display:flex;height:38px;align-items:center;font-weight:600}.hd i{margin-left:auto;font-style:normal;color:var(--q);letter-spacing:2px;font-weight:400}
+.hero{display:flex;align-items:baseline;justify-content:space-between}.hero strong{font-size:29px;line-height:1.15;font-weight:620;letter-spacing:-.035em}.hero small{font-size:13px;font-weight:400;letter-spacing:0;color:var(--q);margin-left:6px}
+.q{color:var(--q)}.s{font-size:12px}.red{color:var(--miss)}.warn{color:var(--warn)}b{font-weight:600}
+.sec{border-top:1px solid var(--line);margin-top:11px;padding-top:9px}
+.cols{display:flex;align-items:flex-end;gap:2px;height:var(--h,78px);border-bottom:1px solid var(--line)}.cols>span{flex:1;position:relative;display:flex;flex-direction:column-reverse;gap:1px}.cols i{display:block}.cols i:last-of-type{border-radius:2px 2px 0 0}
+.ax{display:flex;justify-content:space-between;font-size:11px;color:var(--q);margin-top:3px}
+.n{display:inline-grid;place-items:center;width:17px;height:17px;border-radius:50%;font-size:10.5px;font-weight:650;background:var(--q);color:var(--bg);flex:none}.n.hot{background:var(--miss);color:#fff}
+.cols .n{position:absolute;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%)}
+.r{display:grid;grid-template-columns:auto 1fr auto;gap:0 9px;align-items:center;padding:4px 0}.r.x{grid-template-columns:1fr auto}.r small{display:block;font-size:12px;color:var(--q)}
+.mt{display:block;height:5px;border-radius:3px;background:var(--track);overflow:hidden}.mt i{display:block;height:100%;border-radius:3px;background:var(--acc)}.mt.w i{background:var(--warn)}.mt.red i{background:var(--miss)}.mt.g i{background:var(--new)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px}.lab{display:flex;justify-content:space-between;margin-bottom:4px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}.pair>div+div{border-left:1px solid var(--line);padding-left:14px}
+.bar{display:flex;gap:2px;height:12px;margin:9px 0 5px}.bar i{border-radius:2px}
+.inl{display:flex;gap:6px 14px;flex-wrap:wrap}.inl span{display:inline-flex;align-items:center;gap:6px}.inl .mt{width:42px}
+</style></head><body>
+<div class="seg" id="mode"><button data-v="dark" aria-pressed="true">Dark</button><button data-v="light" aria-pressed="false">Light</button></div>
+<main id="out" class="dark"></main>
+<script>
+const K=['miss','new','read','out','ag'];
+const H={14:[0,.12,.2,.08,0],15:[.31,.1,.3,.12,0],16:[0,.08,.2,.06,0],19:[.62,.2,.34,.15,0],20:[0,.15,.4,.2,.35],22:[1.2,.12,.3,.1,0],23:[0,.08,.22,.4,0]};
+const G={14:[0,.4,.5,.3,0],15:[0,.3,.6,.4,0],19:[0,.2,.7,.35,0],20:[0,.5,.8,.4,0],22:[0,.15,.5,.3,0]};
+const cols=(d,h,marks={})=>{const mx=Math.max(...Object.values(d).map(a=>a.reduce((x,y)=>x+y)));return `<div class="cols" style="--h:${h}px">${Array.from({length:24},(_,i)=>`<span>${(d[i]||[]).map((v,j)=>v?`<i style="height:${(h-(marks.p||0))*v/mx}px;background:var(--${K[j]})"></i>`:'').join('')}${marks[i]?`<b class="n ${marks[i][1]||''}">${marks[i][0]}</b>`:''}</span>`).join('')}</div><div class="ax"><span>24 h ago</span><span>12 h</span><span>Now</span></div>`};
+const R=[['Cache expired while idle','Twice, 361k tokens sent again after up to 2 h',1.82,'r'],['Long context','31 of 64 requests averaged 186k tokens',1.57],['Output','38k written, 1 answer over 8k',1.11],['2 agents','6 requests, most by reviewer',.35],['Cache lost mid-chat','Once, 96k tokens sent again',.31,'r']];
+const $=v=>'$'+v.toFixed(2);
+const lim=(n,p,s,w)=>`<div><div class="lab ${w?'warn':''}"><span>${n}</span><b>${p}%</b></div><span class="mt ${w?'w':''}"><i style="width:${p}%"></i></span><div class="s ${w?'warn':'q'}" style="margin-top:3px">${s}</div></div>`;
+const hd=t=>`<div class="hd">${t}<i>··· ✕</i></div>`;
+const L=`<div class="two">${lim('5-hour',31,'Resets 22:27')}${lim('Weekly',8,'Resets Sun 14:00')}</div>`;
+const all=(a,v)=>`<div class="sec lab" style="margin-bottom:0"><span>All ${a} chats</span><b>${v} ›</b></div>`;
+const T='Rolling 24 hour totals';
+const one=(d,rs,miss,lm=L,app='Codex')=>`<div class="m">${hd(T)}<div class="hero"><strong>$6.40<small>last 24h</small></strong><span class="q s">$18.90 all time</span></div><div class="lab" style="margin:7px 0 9px"><span>${miss?'<b>$2.13</b> from cache misses':'<span class="q">No cache misses</span>'}</span>${miss?'<b class="red" style="font-size:16px">33%</b>':''}</div>${cols(d,78)}<div class="sec">${rs.map(r=>`<div class="r x"><span>${r[0]}<small>${r[1]}</small></span><b class="${r[3]?'red':''}">${$(r[2])}</b></div>`).join('')}</div><div class="sec">${lm}</div>${all(app,'$28.90')}</div>`;
+const two=(lm=L)=>`<div class="m">${hd(T)}<div class="pair"><div><div class="hero"><strong>$6.40</strong></div><div class="q s">last 24h, $18.90 all time</div></div><div><div class="hero"><strong class="red">33%</strong></div><div class="q s">$2.13 was cache misses</div></div></div><div style="height:30px"></div>${cols(H,104,{p:0,22:['1','hot'],20:['4'],15:['5','hot'],23:['3'],19:['1','hot']})}<div class="sec">${R.map((r,i)=>`<div class="r"><b class="n ${r[3]?'hot':''}">${i+1}</b><span>${r[0]}<small>${r[1]}</small></span><b class="${r[3]?'red':''}">${$(r[2])}</b></div>`).join('')}</div><div class="sec">${lm}</div>${all('Codex','$28.90')}</div>`;
+const three=(lm=L)=>`<div class="m">${hd(T)}<div class="hero"><strong>$6.40<small>last 24h</small></strong><span class="q s">$18.90 all time</span></div><div class="bar"><i style="flex:2.13;background:var(--miss)"></i><i style="flex:1.57;background:var(--read)"></i><i style="flex:1.11;background:var(--out)"></i><i style="flex:.35;background:var(--ag)"></i><i style="flex:1.24;background:var(--track)"></i></div><div class="lab s"><b class="red">33% cache misses</b><span class="q">19% other</span></div><div class="sec">${R.map(r=>`<div style="padding:5px 0"><div class="lab" style="margin-bottom:3px"><span>${r[0]}</span><b class="${r[3]?'red':''}">${$(r[2])}</b></div><span class="mt ${r[3]?'red':'g'}"><i style="width:${100*r[2]/1.82}%"></i></span><div class="s q" style="margin-top:2px">${r[1]}</div></div>`).join('')}</div><div class="sec">${cols(H,40)}</div><div class="sec">${lm}</div></div>`;
+const only=(t,x)=>`<div class="m" style="padding-top:12px"><div class="s q" style="margin-bottom:7px">${t}</div>${x}</div>`;
+const S=[
+['Layout','The same chat three ways. Red is only ever a lost cache.',[
+ ['1 · Timeline','The working draft in the build. Pointing at a reason lights up its hours.',one(H,R,1)],
+ ['2 · Numbered timeline','Miss ratio gets equal billing with cost. Numbers tie each reason to when it happened.',two()],
+ ['3 · Ranked reasons','Reasons are the chart. The timeline shrinks to a footnote.',three()]]],
+['A chat with no misses','Your most expensive chats from the last day look like this. It should look calm, and still say what cost money.',[
+ ['1 · Timeline','',one(G,[['Long context','152 of 187 requests averaged 331k tokens',2.98],['New input','211k added, 8 requests over 20k',1.69],['Output','41k written',1.4]],0)]]],
+['Limits in a T3 Code chat that used three providers','It used Codex, Claude and Antigravity. Antigravity reports no limits, so it is left out.',[
+ ['A · Tightest limit of each provider used','In the build. Nothing that can stop this chat is hidden.',only('Limits used by this chat',`<div class="two">${lim('Claude 5-hour',78,'Runs out about 21:40',1)}${lim('Codex weekly',12,'Resets Sun 14:00')}</div>`)],
+ ['B · Only the provider with the most spend','Shortest, but a second provider can run out unseen.',only('Codex, 71% of this chat',L)],
+ ['C · Every window of every provider','Complete, and the longest section on the page for the least news.',only('Limits',`<div class="two">${lim('Codex 5-hour',31,'Resets 22:27')}${lim('Codex weekly',12,'Resets Sun 14:00')}${lim('Claude 5-hour',78,'Runs out about 21:40',1)}${lim('Claude weekly',41,'Resets Sun 14:00')}</div>`)],
+ ['D · A, but one line while all is well','Expands to A once something passes 50%.',only('Limits used by this chat',`<div class="inl"><span>Codex weekly 12% <i class="mt"><i style="width:12%"></i></i></span><span>Claude 5-hour 31% <i class="mt"><i style="width:31%"></i></i></span></div>`)]]],
+['Your own budget, such as $2,000 on a LiteLLM proxy','Set per app in Settings. It behaves like any other limit.',[
+ ['From this Mac’s estimate','In the build. Needs no key, but misses usage from other machines.',only('Claude Code budget',lim('Monthly budget',62,'$1,240 of $2,000 · Runs out about Dec 27',1))],
+ ['Read from the proxy','Not built. LiteLLM can report a key’s real spend and reset date. You would enter the proxy address and key once.',only('LiteLLM key “work”',lim('Budget',58,'$1,163 of $2,000 · Resets Jan 1. From the proxy, 2 min ago'))]]],
+];
+out.innerHTML=S.map(([t,w,x])=>`<section class="g"><h2>${t}</h2><p class="why">${w}</p><div class="grid">${x.map(([n,d,h])=>`<figure><figcaption><b>${n}</b><span>${d}</span></figcaption>${h}</figure>`).join('')}</div></section>`).join('');
+mode.onclick=e=>{const b=e.target.closest('button');if(!b)return;mode.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x===b));out.className=b.dataset.v};
+</script></body></html>

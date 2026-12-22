@@ -13,6 +13,12 @@ fn main() {
     let out = match args.first().map(String::as_str) {
         Some("--check-bundle") => json!({ "reader": true, "pricing": engine.check_bundle() }),
         Some("--daily-summary") => json!(engine.daily_summary()),
+        Some("--timeline") if args.len() == 3 => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+            let _ = engine.daily_activity(now); // Learns the cache lifetimes.
+            json!(engine.timeline(&args[1], &args[2], now))
+        }
         Some("--limits") => {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());

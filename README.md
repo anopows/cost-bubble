@@ -40,13 +40,16 @@ A down arrow appears and the cache percentage turns amber when the latest main r
 
 ### Cache idle
 
-<p><img src="docs/readme/warning-cache-idle.webp" width="360" alt="Usage chip showing an amber crescent moon and the last cache hit rate of 96%."></p>
+<p><img src="docs/readme/warning-cache-idle.webp" width="360" alt="Usage chip showing an amber crescent moon."></p>
 
-The moon appears after **30 minutes** of inactivity if losing the cached input could cost at least **$0.01** extra. Open the breakdown to see the estimate. The percentage is the last measured hit rate. Idle time alone can’t confirm expiry.
+The moon appears once the cached input has probably expired and losing it could cost at least **$0.01** extra. The chip shows that extra cost for your next request.
+
+- **Claude Code** records whether it paid for a 5-minute or a 1-hour cache, so the moon follows that exactly.
+- **Other models** use what your own history shows. Cost Bubble looks at earlier pauses and finds after how long most of a prompt was billed again. Without at least five similar pauses it waits **30 minutes**.
 
 ### Subscription running out
 
-A gauge with the percentage used replaces the cache rate when your Codex or Claude Code plan needs attention. It turns amber at **75%** of a 5-hour or weekly window, or from **50%** when your average pace would use up the window before it resets. It turns red at **90%**. The breakdown and the menu always list each window with its reset time. The menu bar adds what is left, such as **$63 · 8% left**, while that app has reported usage within the last five hours.
+A gauge with the percentage used replaces the cache rate when your Codex or Claude Code plan needs attention. It turns amber at **75%** of a 5-hour or weekly window, or from **50%** when your average pace would use up the window before it resets. It turns red at **90%**. The breakdown and the menu always list each window with its reset time. The menu bar adds the percentage used, such as **$63 · 92% used**, while that app has reported usage within the last five hours.
 
 Cost Bubble reads the percentages Codex and Claude Code already save on your machine. It never uses your credentials or asks their servers, so a reading only updates while the app runs. Antigravity doesn’t save its limits locally. T3 Code chats show the plan of the provider they use.
 
@@ -60,22 +63,17 @@ Click the inline chip or hover over the floating bubble to see where the money w
 
 On macOS, a new chat shows the last 24 hours for the active provider. While the first request is waiting for usage data, a short line replaces the empty figures.
 
-### Where did the spend go?
+- **Cache misses** are always red. They count only tokens that were cached before and had to be sent again, and only the extra paid over reading them from cache. New files and messages are not misses.
+- **What made it cost this much** lists the few things that explain the total, such as an expired cache, a long context that is reread on every request, agents or long output. Point at one to see its hours.
+- **Hours** open that hour’s costs. Select the hour again or press **Esc** to return to the full day.
+- **Agents** in the cost page open the individual runs. In Codex, click a run to open its thread.
+- **Context** and **Cache** plot every request, including compactions and misses.
 
-<p><img src="docs/readme/breakdown-split.webp" width="420" alt="Cost Bubble showing $28.90 for Codex, $6.40 for this chat and $18.90 for the lifetime of the chat. Cache miss cost is $2.13 or 33% of the chat cost."></p>
+Press **Esc** to go back.
 
-In this example, **$2.13 of $6.40** is the estimated extra cost of new input and cache writes compared with reading the same tokens from cache. That amount is already included in the chat total. Some new input may be unavoidable. The percentage is hidden when pricing is incomplete.
+### Budgets
 
-- Click the provider total to compare sessions from the last 24 hours, including CLI activity.
-- Open **This chat** for input, cache reads, output and agent costs.
-- Open **Top drivers** for expensive requests or **Cost by model** for each model’s input, cache reads and output. Agent calls count once in the model totals.
-- **Context**, **Agents** and **Details** lead to remaining tokens, helper work and chat history. Press **Esc** to go back.
-
-### What could the next request cost?
-
-<p><img src="docs/readme/breakdown-idle.webp" width="420" alt="After 30 minutes idle, the same breakdown shows a possible $1.36 extra for a full cache miss."></p>
-
-When the moon appears, the full miss estimate shows what reprocessing the cached prefix could add to the next request. It excludes new text and output. The estimate leaves the 24-hour total unchanged.
+If you use an API key or a gateway such as LiteLLM, open **Settings** in the menu bar and set a monthly budget for that app. It appears and warns like a plan limit. Spend is this Mac’s estimate for the calendar month, so usage from other machines is not included. Budgets are available on macOS.
 
 ## Install
 
@@ -128,13 +126,13 @@ This works with npm install scripts disabled. If you switch npm prefixes, repeat
 Cost Bubble reads your local chat logs and estimates costs using public USD API prices from [LiteLLM](https://github.com/BerriAI/litellm) (with a built-in offline copy). Your chats stay on your machine. Subscription plans and actual bills may differ from API estimates.
 
 - **Totals** cover the last 24 hours, so work past midnight stays together and old calls drop out hour by hour. They include usage recorded for the active app, including CLI sessions in the same logs. Calls made through T3 Code count toward T3 Code alone, even when a subagent uses a different provider.
-- **Subagents** count once under the parent chat. The free Codex automatic reviewer is excluded. In **Agents**, choose **24 hours** or **All time** to see the main chat, helpers and total for that period.
+- **Subagents** count once under the parent chat. The free Codex automatic reviewer is excluded. 
 - **≥** marks a partial total when a model price or usage record is missing. A dash means a value is unavailable.
 
 <details>
 <summary>Controls, custom log paths, updates, and uninstall</summary>
 
-- **Move and resize** — Drag the bubble to reposition it. In the breakdown, click **−** or **+** to change the zoom. Click outside or select **×** to close it.
+- **Move and resize** — Drag the bubble to reposition it. Use **⋯ → Size** to change the zoom. Click outside or select **×** to close it.
 - **Custom log directories** — Set `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, or `T3CODE_HOME` if your logs live outside the default locations.
 - **Updates** — Versions 3.1.0 through 3.3.0 check GitHub at launch and daily. Run the installer again to upgrade from those versions. Version 4 checks at launch and hourly, and you can still check manually. Checks send no chat content or usage data.
   - **macOS 4.0 and later** — When an update is available, choose **Update & restart** in the menu bar. Cost Bubble verifies the download and signature, then replaces the app in its current folder. That folder must be writable. The previous app stays in a hidden `.cost-bubble-backup-*` folder beside the app. The **View** link inside the bubble opens release notes.

@@ -294,7 +294,7 @@ fn presentation_decay_bands_helpers_and_breakdown_match_swift_tests() {
     let sp = pricing::cost_split(Some(&call.model), call.input, call.output, call.cr, 0, 0, "standard", &cat).unwrap();
     let drv = classify_call_driver(&call, sp, &cat);
     assert_eq!(drv.kind, "uncached");
-    assert!(drv.label.starts_with("Fresh input ·"));
+    assert!(drv.label.starts_with("New input ·"));
     let top = select_top_drivers(&[drv], clock, 3, None);
     assert_eq!(top.len(), 1);
     let buckets = build_hourly_buckets(&[(clock - 60.0, 0.5, 0.1, 0.2, 0.0)], clock);

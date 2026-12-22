@@ -10,6 +10,7 @@ pub mod reviewer_records;
 pub mod session_cost;
 pub mod t3_sessions;
 pub mod t3_usage;
+pub mod timeline;
 pub mod usage_activity;
 
 pub use codex_sessions::RecentChat;

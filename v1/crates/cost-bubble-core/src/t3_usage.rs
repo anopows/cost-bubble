@@ -486,7 +486,7 @@ impl Ledger {
     }
 
     /// Priced calls since `start` as (time, cost), including native helpers.
-    fn costs(&self, app: &str, start: f64, catalog: &PricingCatalog) -> Vec<(f64, f64)> {
+    pub(crate) fn costs(&self, app: &str, start: f64, catalog: &PricingCatalog) -> Vec<(f64, f64)> {
         self.apps.get(app).into_iter().flat_map(|m| m.values())
             .flat_map(|s| s.main.iter().chain(s.helpers.iter().flat_map(|(_, calls)| calls)))
             .filter(|c| !c.estimated)
@@ -498,6 +498,15 @@ impl Ledger {
                 Some((ts, cost))
             })
             .collect()
+    }
+
+    /// Main request sequences only. Helpers have prompts and caches of their own.
+    pub(crate) fn chats(&self) -> impl Iterator<Item = &[CallRecord]> {
+        self.apps.values().flat_map(|m| m.values()).map(|s| s.main.as_slice())
+    }
+
+    pub(crate) fn get(&self, app: &str, id: &str) -> Option<&Session> {
+        self.apps.get(app)?.get(id)
     }
 
     pub fn report(

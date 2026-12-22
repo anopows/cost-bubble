@@ -3,9 +3,7 @@ pub mod dropdown;
 
 use cost_bubble_core::DailySummary;
 use tauri::image::Image;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, Submenu};
-#[cfg(not(target_os = "macos"))]
-use tauri::menu::PredefinedMenuItem;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager};
 
@@ -129,9 +127,9 @@ pub fn build_tray_menu(
         app,
         "toggle_hud",
         if hud_hidden {
-            "Show Floating HUD"
+            "Show in chat"
         } else {
-            "Hide Floating HUD"
+            "Hide in chat"
         },
         true,
         None::<&str>,
@@ -196,6 +194,8 @@ pub fn update_tray(
         }
         let _ = tray.set_title(Some(title));
         let _ = app.emit_to("tray", "tray-settings", (hud_hidden, zoom));
+        // An open popover must not disagree with the number above it.
+        let _ = app.emit_to("tray", "tray-data", ());
     }
     #[cfg(not(target_os = "macos"))]
     if let Ok(menu) = build_tray_menu(app, summary, signals, hud_hidden, zoom) {
@@ -209,77 +209,56 @@ pub struct OptionsMenu {
     pub pinned: bool,
     pub fit_titles: bool,
     pub theme: Theme,
-    #[cfg(target_os = "macos")]
-    pub remember_position: Option<(crate::platform::Provider, bool)>,
 }
 
 pub fn popup_options_menu(app: &AppHandle, options: OptionsMenu) {
     let Some(window) = app.get_webview_window("pill") else {
         return;
     };
-    let Ok(menu) = Menu::new(app) else { return };
-    if let Ok(appearance) = Submenu::new(app, "Appearance", true) {
-        for (value, id, label) in [
-            (Theme::Auto, "theme_auto", "Automatic"),
-            (Theme::Light, "theme_light", "Light"),
-            (Theme::Dark, "theme_dark", "Dark"),
-        ] {
-            if let Ok(item) = CheckMenuItem::with_id(app, id, label, true, options.theme == value, None::<&str>) {
-                let _ = appearance.append(&item);
+    // Checkmarks show the current state. Labels never change meaning.
+    let build = || -> tauri::Result<Menu<tauri::Wry>> {
+        let menu = Menu::new(app)?;
+        let check = |id: &str, label: &str, on: bool, key: Option<&str>| {
+            CheckMenuItem::with_id(app, id, label, true, on, key)
+        };
+        let item = |id: &str, label: &str| MenuItem::with_id(app, id, label, true, None::<&str>);
+        menu.append(&check("opt_pin", "Keep open", options.pinned, None)?)?;
+        let sort = Submenu::new(app, "Sort chats", true)?;
+        for (order, id, label) in SessionOrder::ALL {
+            sort.append(&check(id, label, options.order == order, None)?)?;
+        }
+        sort.append(&PredefinedMenuItem::separator(app)?)?;
+        sort.append(&check("opt_history", "Include older chats", options.show_all, None)?)?;
+        menu.append(&sort)?;
+        let size = Submenu::new(app, "Size", true)?;
+        for (id, label) in [("zoom_in", "Larger"), ("zoom_out", "Smaller"), ("zoom_reset", "Actual size")] {
+            size.append(&item(id, label)?)?;
+        }
+        size.append(&PredefinedMenuItem::separator(app)?)?;
+        size.append(&check("opt_fit", "Fit chat titles", options.fit_titles, None)?)?;
+        menu.append(&size)?;
+        #[cfg(not(target_os = "macos"))]
+        {
+            let appearance = Submenu::new(app, "Appearance", true)?;
+            for (value, id, label) in [
+                (Theme::Auto, "theme_auto", "Automatic"),
+                (Theme::Light, "theme_light", "Light"),
+                (Theme::Dark, "theme_dark", "Dark"),
+            ] {
+                appearance.append(&check(id, label, options.theme == value, None)?)?;
             }
+            menu.append(&appearance)?;
+            menu.append(&item("opt_reset_pos", "Reset position and width")?)?;
         }
-        let _ = menu.append(&appearance);
-    }
-    #[cfg(target_os = "macos")]
-    if let Some((provider, checked)) = options.remember_position {
-        let label = format!("Remember custom position in {}", provider.display_name());
-        if let Ok(item) = CheckMenuItem::with_id(
-            app, "opt_remember_position", label,
-            true, checked, None::<&str>,
-        ) {
-            let _ = menu.append(&item);
-        }
-    }
-    let next_order = match options.order {
-        SessionOrder::Decay => "Sort by cost",
-        SessionOrder::Cost => "Sort by most recent",
-        SessionOrder::Recent => "Sort by decay",
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+        #[cfg(target_os = "macos")]
+        menu.append(&item("opt_settings", "Settings…")?)?;
+        menu.append(&item("toggle_hud", "Hide in chat")?)?;
+        Ok(menu)
     };
-    let items = [
-        (
-            "opt_history",
-            if options.show_all {
-                "Show chats from the last 24 hours"
-            } else {
-                "Show 12 recent chats"
-            },
-        ),
-        ("opt_order", next_order),
-        (
-            "opt_pin",
-            if options.pinned {
-                "Unlock list"
-            } else {
-                "Lock list open"
-            },
-        ),
-        (
-            "opt_fit",
-            if options.fit_titles {
-                "Use saved width"
-            } else {
-                "Auto-fit titles"
-            },
-        ),
-        ("zoom_reset", "Actual size (⌘0)"),
-        ("opt_reset_pos", "Reset position & width"),
-        ("toggle_hud", "Hide Floating HUD"),
-    ];
-    for (id, label) in items {
-        if let Ok(item) = MenuItem::with_id(app, id, label, true, None::<&str>) {
-            let _ = menu.append(&item);
-        }
-    }
+    let Ok(menu) = build() else { return };
+    #[cfg(target_os = "macos")]
+    let _ = options.theme;
     let _ = window.popup_menu(&menu);
 }
 
@@ -294,15 +273,18 @@ pub fn handle_tray_menu_event(app: &AppHandle, id: &str) {
         "zoom_reset" => crate::dispatch_action(app, crate::HudAction::ZoomReset),
         "open_accessibility" => crate::dispatch_action(app, crate::HudAction::OpenAccessibility),
         "opt_history" => crate::dispatch_action(app, crate::HudAction::ToggleHistory),
-        "opt_order" => crate::dispatch_action(app, crate::HudAction::ToggleOrder),
         "opt_pin" => crate::dispatch_action(app, crate::HudAction::TogglePin),
         "opt_fit" => crate::dispatch_action(app, crate::HudAction::ToggleFit),
         #[cfg(target_os = "macos")]
-        "opt_remember_position" => crate::dispatch_action(app, crate::HudAction::ToggleRememberPosition),
+        "opt_settings" => dropdown::open_settings(app),
         "opt_reset_pos" => crate::dispatch_action(app, crate::HudAction::ResetPosition),
         "update" => crate::updates::update_action(app.clone()),
         "quit" => app.exit(0),
-        _ => {}
+        _ => {
+            if let Some((order, ..)) = SessionOrder::ALL.into_iter().find(|(_, key, _)| *key == id) {
+                crate::dispatch_action(app, crate::HudAction::SetOrder(order));
+            }
+        }
     }
 }
 

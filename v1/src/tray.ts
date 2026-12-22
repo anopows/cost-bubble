@@ -1,19 +1,41 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { clock, dollars } from './format';
 import { Burn, hourly, planNames, PlanLimits, readingAge, usedPercent, windowNote } from './limits';
 import './tray.css';
 
-type Row = { title: string; amount: string; cost: number | null };
-type Group = { name: string; amount: string; rows: Row[] };
-type Snapshot = { amount: string; groups: Group[]; hours: number[]; limits?: PlanLimits[]; burn?: Burn; hidden: boolean; zoom: number };
+type Provider = keyof typeof planNames;
+type Row = { title: string; amount: string; cost: number | null; id: string; route: string | null; opens: boolean };
+type Group = { name: string; provider: Provider; amount: string; rows: Row[] };
+type Snapshot = {
+  amount: string; groups: Group[]; hours: number[]; limits?: PlanLimits[]; burn?: Burn; hidden: boolean; zoom: number;
+};
+type Preferences = {
+  theme: string; fitTitles: boolean; rememberPosition: boolean; budgets: Partial<Record<Provider, number>>; version: string;
+};
 
 const $ = (selector: string) => document.querySelector<HTMLElement>(selector)!;
 const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
 const action = (action: string) => invoke('tray_action', { action });
 const hud = (cmd: string, value?: number) => invoke('hud_command', { cmd, value });
 let data: Snapshot | undefined;
-let selected: number | null = null;
+let selected = -1;
+let page: 'setup' | 'overview' | 'details' | 'settings' = 'overview';
+let open = false;
 let settingsRevision = 0;
+
+function element(parent: HTMLElement, tag: string, cls: string, text = '') {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.textContent = text;
+  parent.append(el);
+  return el;
+}
+
+function go(next: typeof page) {
+  page = next;
+  for (const id of ['setup', 'overview', 'details', 'settings']) $('#' + id).hidden = id !== next;
+}
 
 function settings(hidden: boolean, zoom: number) {
   $('#show').setAttribute('aria-checked', String(!hidden));
@@ -22,132 +44,108 @@ function settings(hidden: boolean, zoom: number) {
   button('#plus').disabled = zoom >= 1.12 ** 4 - 1e-6;
 }
 
-const ago = (hours: number) => (hours < 1 ? 'in the last hour' : hours === 1 ? '1 hour ago' : hours + ' hours ago');
+function chart(hours: number[]) {
+  const max = Math.max(...hours);
+  const box = $('#chart');
+  $('#axis').hidden = box.hidden = !(max > 0);
+  if (box.hidden) return;
+  box.replaceChildren();
+  const start = Date.now() / 1000 - hours.length * 3600;
+  hours.forEach((v, i) => {
+    const bar = element(box, 'span', '');
+    bar.title = `${clock(start + i * 3600)} to ${clock(start + (i + 1) * 3600)}, ${dollars(v)}`;
+    element(bar, 'i', '').style.height = (v > 0 ? Math.max(1, (42 * v) / max) : 0) + 'px';
+  });
+  const peak = hours.indexOf(max);
+  box.setAttribute('aria-label', `Hourly spend, highest ${dollars(max)} from ${clock(start + peak * 3600)}`);
+}
 
 function plans(limits: PlanLimits[], burn?: Burn) {
   const box = $('#limits');
   box.replaceChildren();
-  $('#limits-divider').hidden = box.hidden = !limits.length && !burn?.hot;
-  const add = (parent: HTMLElement, tag: string, cls: string, text = '') => {
-    const el = document.createElement(tag);
-    el.className = cls;
-    el.textContent = text;
-    parent.append(el);
-    return el;
-  };
+  box.hidden = !limits.length && !burn?.hot;
   if (burn?.hot) {
-    const row = add(box, 'div', 'plan warning');
-    add(row, 'span', 'plan-name', 'High burn rate');
-    add(row, 'b', '', hourly(burn));
+    const row = element(box, 'div', 'burn');
+    element(row, 'span', '', 'High burn rate');
+    element(row, 'b', '', hourly(burn));
   }
+  if (limits.length) element(box, 'div', 'caption', 'Limits');
   for (const plan of limits) {
-    const head = add(box, 'div', 'plan');
-    add(head, 'span', 'plan-name', planNames[plan.provider] + ' limits');
-    add(head, 'small', '', readingAge(plan));
+    const row = element(box, 'div', 'plan');
+    element(row, 'span', '', plan.provider === 'claude' ? 'Claude' : planNames[plan.provider]);
+    const windows = element(row, 'div', 'windows');
     for (const w of plan.windows) {
-      const row = add(box, 'div', 'window ' + w.level);
-      add(row, 'span', '', w.label);
-      add(add(row, 'span', 'track'), 'i', '').style.width = w.used + '%';
-      add(row, 'b', '', usedPercent(w));
-      row.title = windowNote(w, plan.credits);
-      if (w.level !== 'ok') add(row, 'small', '', row.title);
+      const cell = element(windows, 'div', 'window ' + w.level);
+      element(element(cell, 'span', 'track'), 'i', '').style.width = Math.min(100, w.used) + '%';
+      const label = w.budget ? 'Budget' : w.label;
+      element(cell, 'small', '', `${label} ${usedPercent(w)}`);
+      cell.title = windowNote(w, plan.credits);
+      if (w.level !== 'ok' || w.budget) element(cell, 'small', 'why', cell.title);
     }
+    const age = readingAge(plan);
+    if (age) element(windows, 'small', 'age', age);
   }
 }
 
-function plot(hours: number[]) {
-  const max = Math.max(...hours);
-  const graph = $('.graph');
-  graph.style.display = max > 0 && $('.amount').scrollWidth < 174 ? '' : 'none';
-  if (!max) return;
-  const y = (v: number) => 43 - (37 * v) / max;
-  const points = hours.map((v, i) => [2 + (101 * i) / Math.max(hours.length - 1, 1), y(v)]);
-  if (points.length === 1) points.push([103, points[0][1]]);
-  let path = 'M' + points[0].join(' ');
-  for (let i = 1; i < points.length; i++) {
-    const [x0, y0] = points[i - 1],
-      [x, y1] = points[i],
-      mid = (x + x0) / 2;
-    path += ' C' + mid + ' ' + y0 + ' ' + mid + ' ' + y1 + ' ' + x + ' ' + y1;
-  }
-  $('#curve').setAttribute('d', path);
-  $('#area').setAttribute('d', path + 'V48H2Z');
-  document
-    .querySelectorAll('.graph circle')
-    .forEach((el) => el.setAttribute('cy', String(points.at(-1)![1])));
-  $('#chart-title').textContent =
-    'Hourly spend, last 24 hours · Peak $' + max.toFixed(2) + ' ' + ago(hours.length - 1 - hours.indexOf(max));
-}
+const count = (n: number) => n + (n === 1 ? ' chat' : ' chats');
 
 function details(index: number) {
   if (!data) return;
   selected = index;
+  go('details');
   const group = data.groups[index];
-  $('#overview').hidden = true;
-  $('#details').hidden = false;
-  $('.panel-title').textContent =
-    (group?.name ?? 'All sessions') + ' · ' + (group?.amount ?? data.amount);
+  $('.panel-title').textContent = group?.name ?? 'All chats';
+  $('#panel-total').textContent = group?.amount ?? data.amount;
   const list = $('#sessions');
+  const scroll = list.scrollTop;
   list.replaceChildren();
-  const rows = data.groups.flatMap((g, i) =>
-    index < 0 || index === i ? g.rows.map((row) => ({ ...row, provider: i })) : [],
-  );
+  const rows = data.groups.flatMap((g, i) => (index < 0 || index === i ? g.rows.map((row) => ({ ...row, group: g, app: i })) : []));
   rows.sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1) || a.title.localeCompare(b.title));
   for (const row of rows) {
-    const el = document.createElement('div');
-    el.className = 'session';
-    const icon = $('.app[data-id="' + row.provider + '"] .icon').cloneNode(true) as HTMLElement;
-    icon.title = data.groups[row.provider].name;
-    icon.setAttribute('aria-label', icon.title);
-    const title = document.createElement('span');
-    title.textContent = title.title = row.title;
-    const price = document.createElement('span');
-    price.textContent = row.amount;
-    el.append(icon, title, price);
-    list.append(el);
+    const el = element(list, row.opens ? 'button' : 'div', 'line session' + (row.opens ? ' opens' : ''));
+    const icon = $(`.app[data-id="${row.app}"] .icon`).cloneNode(true) as HTMLElement;
+    icon.setAttribute('role', 'img');
+    icon.setAttribute('aria-label', row.group.name);
+    el.append(icon);
+    element(el, 'span', 'title', row.title).title = row.title;
+    element(el, 'span', 'tail', row.amount);
+    if (row.opens) el.onclick = () => void invoke('open_chat', { provider: row.group.provider, id: row.id, route: row.route });
   }
-  const info = document.createElement('div');
-  info.className = 'note';
-  info.textContent =
-    rows.length === 0
-      ? 'No usage in the last 24 hours.'
-      : rows.some((r) => r.amount === '—' || r.amount.startsWith('≥'))
-        ? 'Some usage has no price. Totals include known costs only.'
-        : 'Last 24 hours · ' + count(rows.length);
-  list.append(info);
-  list.scrollTop = 0;
+  const unknown = rows.some((r) => r.amount === '—' || r.amount.startsWith('≥'));
+  if (!rows.length || unknown) {
+    element(list, 'p', '', rows.length ? 'Some usage has no price. Totals include known costs only.' : 'No usage in the last 24 hours.');
+  }
+  list.scrollTop = scroll;
 }
-const count = (n: number) => n + (n === 1 ? ' session' : ' sessions');
-function overview() {
-  selected = null;
-  $('#details').hidden = true;
-  $('#overview').hidden = !$('#setup').hidden;
-}
+
 function render(snapshot: Snapshot) {
   data = snapshot;
   $('.amount').textContent = data.amount;
-  $('#count').textContent = count(data.groups.reduce((n, g) => n + g.rows.length, 0));
+  $('#count').textContent = count(data.groups.reduce((n, g) => n + g.rows.length, 0)) + ' ›';
   data.groups.forEach((g, i) => {
-    const row = $('.app[data-id="' + i + '"]');
+    const row = $(`.app[data-id="${i}"]`);
     row.querySelector('.price')!.textContent = g.amount;
     row.hidden = g.amount === '$0.00';
   });
-  $('#app-divider').hidden = data.groups.every((g) => g.amount === '$0.00');
-  plot(data.hours);
+  $('#apps').hidden = data.groups.every((g) => g.amount === '$0.00');
+  chart(data.hours);
   plans(data.limits ?? [], data.burn);
-  if (selected !== null) details(selected);
+  if (page === 'details') details(selected);
 }
 
-// Fit the popover to the visible rows. Session lists scroll at that same height.
-const resize = new ResizeObserver((entries) => {
-  const entry = entries.find(e => e.contentRect.height > 0);
-  if (!entry) return;
+// Fit the popover to its page. Long chat lists scroll.
+const fit = () => {
+  const visible = $('#' + page);
   const style = getComputedStyle($('main'));
-  const height = Math.ceil(entry.contentRect.height + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom));
-  void invoke('tray_height', { height });
-});
-resize.observe($('#overview'));
-resize.observe($('#setup'));
+  const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+  const height = page === 'details'
+    ? $('.top').offsetHeight + $('#sessions').scrollHeight + 8
+    : visible.getBoundingClientRect().height;
+  if (height > 0) void invoke('tray_height', { height: Math.ceil(height + padding) });
+};
+const resize = new ResizeObserver(fit);
+for (const id of ['overview', 'setup', 'settings']) resize.observe($('#' + id));
+new MutationObserver(fit).observe($('#sessions'), { childList: true });
 
 let pending = false;
 async function refresh() {
@@ -167,87 +165,131 @@ async function refresh() {
 }
 
 button('.hero').onclick = () => (data ? details(-1) : refresh());
-document
-  .querySelectorAll<HTMLButtonElement>('.app')
-  .forEach((el) => (el.onclick = () => details(Number(el.dataset.id))));
-button('#back').onclick = overview;
+document.querySelectorAll<HTMLButtonElement>('.app').forEach((el) => (el.onclick = () => details(Number(el.dataset.id))));
+document.querySelectorAll<HTMLButtonElement>('.back').forEach((el) => (el.onclick = () => go('overview')));
+
+// ---- Setup and settings
+
 let trusted = true;
 let requested = false;
-function setup(visible: boolean) {
-  $('#setup').hidden = !visible;
-  overview();
-}
 async function refreshAccess() {
   const status = await invoke<[boolean, boolean, boolean]>('access_status');
   if (!status) return;
   const [allowed, hidden, visible] = status;
   trusted = allowed;
   $('#focus-chip').hidden = !allowed || hidden || !visible;
-  if (allowed || hidden) {
-    setup(false);
-    if (allowed) $('#access').setAttribute('aria-label', 'Accessibility allowed · Open settings');
-  } else if (!allowed && !hidden) setup(true);
+  if (!allowed && !hidden) go('setup');
+  else if (page === 'setup') go('overview');
 }
 button('#focus-chip').onclick = () => action('focus_chip');
 button('#show').onclick = () => {
-  if (!trusted && $('#show').getAttribute('aria-checked') === 'false') setup(true);
+  if (!trusted && $('#show').getAttribute('aria-checked') === 'false') go('setup');
   else void hud('toggle_hud_visible');
 };
 button('#enable').onclick = () => {
   void action(requested ? 'retry_setup' : 'setup');
   requested = true;
-  button('#enable').textContent = 'Open Accessibility Settings…';
+  button('#enable').textContent = 'Open Accessibility settings…';
 };
 button('#skip').onclick = () => {
   void action('menu_only');
-  setup(false);
+  go('overview');
   $('#show').setAttribute('aria-checked', 'false');
 };
 
+const checked = (id: string, on: boolean) => $(id).setAttribute('aria-checked', String(on));
+async function showSettings() {
+  go('settings');
+  const prefs = await invoke<Preferences>('tray_preferences');
+  if (!prefs) return;
+  checked('#remember', prefs.rememberPosition);
+  checked('#fit', prefs.fitTitles);
+  theme(prefs.theme);
+  $('#version').textContent = prefs.version;
+  const box = $('#budgets');
+  box.replaceChildren();
+  for (const [provider, name] of Object.entries(planNames)) {
+    const row = element(box, 'label', 'line', name);
+    const field = element(row, 'span', 'money', '$');
+    const input = element(field, 'input', '') as HTMLInputElement;
+    input.inputMode = 'decimal';
+    input.placeholder = 'None';
+    input.setAttribute('aria-label', name + ' monthly budget in dollars');
+    const saved = prefs.budgets[provider as Provider];
+    input.value = saved ? String(saved) : '';
+    input.onchange = () => {
+      const amount = Number(input.value.replace(/[$,\s]/g, ''));
+      const valid = Number.isFinite(amount) && amount >= 0;
+      input.setAttribute('aria-invalid', String(!valid));
+      if (valid) void invoke('set_budget', { provider, amount });
+    };
+    input.onkeydown = (e) => { if (e.key === 'Enter') input.blur(); };
+  }
+}
+function theme(value: string) {
+  document.querySelectorAll<HTMLElement>('#theme button').forEach((el) => el.setAttribute('aria-pressed', String(el.dataset.theme === value)));
+}
+button('#open-settings').onclick = () => void showSettings();
+document.querySelectorAll<HTMLButtonElement>('#theme button').forEach((el) => (el.onclick = () => {
+  theme(el.dataset.theme!);
+  void hud('theme_' + el.dataset.theme);
+}));
+for (const [id, cmd] of [['#remember', 'toggle_remember_position'], ['#fit', 'toggle_fit']]) {
+  button(id).onclick = () => {
+    checked(id, $(id).getAttribute('aria-checked') !== 'true');
+    void hud(cmd);
+  };
+}
+button('#reset').onclick = () => hud('reset_position');
 button('#minus').onclick = () => hud('zoom_step', -1);
 button('#plus').onclick = () => hud('zoom_step', 1);
 button('#scale').onclick = () => hud('zoom_reset');
+button('#access').onclick = () => action('open_accessibility');
+button('#quit').onclick = () => action('quit');
+
 type Update = { available: string | null; checking: boolean; checked: boolean; failed: boolean; installing?: boolean; error?: string };
 function showUpdate(s: Update) {
-  const el = button('#update');
-  el.disabled = s.checking || !!s.installing;
-  el.dataset.version = s.available || '';
-  el.classList.toggle('available', !!s.available);
-  $('#update-label').textContent = s.installing ? 'Verifying update…'
+  const label = s.installing ? 'Verifying update…'
     : s.error ? s.error + ' · Retry'
     : s.available ? 'Update & restart · ' + s.available
     : s.checking ? 'Checking for updates…' : s.failed ? 'Check failed · Retry'
     : s.checked ? 'Up to date · Check again' : 'Check for updates';
-  $('#update .tail').textContent = '';
+  $('#update-label').textContent = $('#install').textContent = label;
+  // An available update deserves a place on the first page.
+  $('#install').hidden = !s.available;
+  for (const id of ['#update', '#install']) {
+    button(id).disabled = s.checking || !!s.installing;
+    button(id).dataset.version = s.available || '';
+    button(id).onclick = () => (s.available ? invoke('install_update', { version: s.available }) : invoke('update_action'));
+  }
 }
-button('#update').onclick = () => {
-  const version = button('#update').dataset.version;
-  if (version) void invoke('install_update', { version });
-  else void invoke('update_action');
-};
 listen<Update>('update-status', ({ payload }) => showUpdate(payload))
   .then(() => invoke<Update>('update_status')).then(showUpdate);
-button('#access').onclick = () => action('open_accessibility');
-button('#quit').onclick = () => action('quit');
+
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Tab') document.body.classList.add('keyboard');
   if (e.key === 'Escape') {
     e.preventDefault();
-    if (selected !== null) overview();
-    else action('dismiss');
+    if (page === 'details' || page === 'settings') go('overview');
+    else void action('dismiss');
   } else if (e.metaKey && e.key.toLowerCase() === 'q') {
     e.preventDefault();
-    action('quit');
+    void action('quit');
   }
 });
+document.addEventListener('pointerdown', () => document.body.classList.remove('keyboard'));
 listen<[boolean, number]>('tray-settings', ({ payload }) => {
   settingsRevision++;
   settings(...payload);
 });
-document.addEventListener('pointerdown', () => document.body.classList.remove('keyboard'));
+// The menu bar number changed. Keep an open popover in step with it.
+listen('tray-data', () => { if (open) void refresh(); });
+listen('tray-closed', () => { open = false; });
+listen('tray-show-settings', () => void showSettings());
 listen('tray-open', () => {
+  open = true;
   document.body.classList.remove('keyboard');
-  overview();
+  go('overview');
   void refreshAccess();
   void refresh();
 }).then(async () => {

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -22,12 +22,15 @@ pub enum SessionOrder {
 }
 
 impl SessionOrder {
+    // The stored names predate the labels. Keep them so saved choices survive.
+    pub const ALL: [(Self, &'static str, &'static str); 3] = [
+        (Self::Cost, "sort_cost", "Cost"),
+        (Self::Recent, "sort_recent", "Most recent"),
+        (Self::Decay, "sort_active", "Active now"),
+    ];
+
     pub fn as_str(&self) -> &'static str {
-        match self {
-            SessionOrder::Decay => "Decay",
-            SessionOrder::Cost => "Cost",
-            SessionOrder::Recent => "Recent",
-        }
+        Self::ALL.iter().find(|(o, ..)| o == self).map_or("", |(.., label)| label)
     }
 
     pub fn next(&self) -> Self {
@@ -72,6 +75,9 @@ pub struct Prefs {
     #[cfg(target_os = "macos")]
     pub remember_t3code_position: bool,
     pub drag_offsets: HashMap<String, DragOffset>,
+    /// Monthly dollars by app, for gateways and API keys without a plan.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub budgets: BTreeMap<String, f64>,
 }
 
 impl Default for Prefs {
@@ -95,6 +101,7 @@ impl Default for Prefs {
             #[cfg(target_os = "macos")]
             remember_t3code_position: false,
             drag_offsets: HashMap::new(),
+            budgets: BTreeMap::new(),
         }
     }
 }
@@ -149,6 +156,7 @@ impl Prefs {
             return Self::default();
         };
         let mut prefs: Self = serde_json::from_slice(&bytes).unwrap_or_default();
+        prefs.budgets.retain(|_, v| v.is_finite() && *v > 0.0);
         prefs.list_zoom_steps = prefs.list_zoom_steps.clamp(-2, 4);
         if !(240.0..=520.0).contains(&prefs.pill_width) {
             prefs.pill_width = 336.0;

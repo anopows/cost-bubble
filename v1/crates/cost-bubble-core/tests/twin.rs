@@ -85,8 +85,9 @@ fn claude_recent_and_latest_ignore_older_turns_and_helper_recency() {
     assert_eq!((prompt.input, prompt.cached), (100000, 93000));
     assert!((prompt.rewrite_extra.unwrap() - 93000.0 * (0.000008 - 0.0000002)).abs() < 1e-8);
     assert!(!prompt.idle(now));
-    assert!(!prompt.idle(prompt.ts.unwrap() + 1799.0));
-    assert!(prompt.idle(prompt.ts.unwrap() + 1800.0));
+    // The fixture writes a one-hour cache.
+    assert!(!prompt.idle(prompt.ts.unwrap() + 3599.0));
+    assert!(prompt.idle(prompt.ts.unwrap() + 3600.0));
     assert_eq!(prompt.low_hit(), None);
 
     let tomorrow = now + 86_400.0;
@@ -159,6 +160,29 @@ fn agy_neon_cli_sqlite_to_pocket() {
     assert!(last.idle(last.ts.unwrap() + 3600.0));
     let detail = local_usage::antigravity_detail("example", &paths, None).unwrap();
     assert_eq!(detail.context, Some(100000));
+    // A copy in the desktop app's folder counts once instead of hiding both.
+    let copy = paths.antigravity_root_dir().join("conversations");
+    fs::create_dir_all(&copy).unwrap();
+    fs::copy(dir.join("example.db"), copy.join("example.db")).unwrap();
+    let both = local_usage::session_report("antigravity", &paths, "lifetime", None, &prices, None);
+    assert_eq!(both["example"].cost, usage.cost);
+    assert_eq!(both["example"].calls, Some(1));
+}
+
+#[test]
+fn startup_removes_only_old_interrupted_cache_writes() {
+    let temp = TempDir::new().unwrap();
+    let paths = AppPaths::for_test_home(temp.path());
+    fs::create_dir_all(&paths.cache_dir).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    for (name, aged) in [(".tmpAbC123", true), (".tmpNew456", false), (".tmp-other-file", true), ("usage-v4.json", true)] {
+        let file = fs::File::create(paths.cache_dir.join(name)).unwrap();
+        if aged { file.set_modified(old).unwrap(); }
+    }
+    let _ = cost_bubble_core::SessionEngine::new(paths.clone(), false);
+    let left = |name| paths.cache_dir.join(name).exists();
+    assert!(!left(".tmpAbC123"));
+    assert!(left(".tmpNew456") && left(".tmp-other-file") && left("usage-v4.json"));
 }
 
 #[test]
@@ -269,7 +293,7 @@ fn first_large_input_is_a_baseline_and_second_can_warn() {
         assert_eq!(latest.first, n == 1);
         assert_eq!(latest.low_hit(), (n == 2).then_some(0));
         let spend = local_usage::claude_spend("chat", &paths, None, &prices, None);
-        assert!(spend.drivers.unwrap()[0].label.starts_with("Fresh input"));
+        assert!(spend.drivers.unwrap()[0].label.starts_with("New input"));
     }
 }
 

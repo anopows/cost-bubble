@@ -13,12 +13,12 @@ The maintained Rust and Tauri app lives in `v1/` on all three platforms. The dir
   - Session identity, recent lists, helpers, subagents, decay scoring, 1A/2A breakdown models (`codex_sessions.rs`, `usage_activity.rs`, `session_cost.rs`, `presentation.rs`)
 - `src-tauri/` — Tauri v2 native host:
   - `src/controller.rs` — Unified HUD state machine (hover/grace timers, geometry, sorting, drag/resize, preferences)
-  - `src/tray.rs` — System tray / menu bar with daily spend readout + native `≡` options popup
+  - `src/tray.rs` — System tray / menu bar with daily spend readout + native `⋯` options popup
   - `src/platform/` — Thin OS adapter trait (`DesktopPlatform`):
     - `macos.rs` — `AXUIElement`, `NSPanel` non-activating floating HUD + vibrancy, `NSWorkspace`, `CGEvent`, Carbon hotkeys, global click-outside monitor
     - `linux.rs` — X11 window tracking, AT-SPI2 chat and sidebar detection, GTK overlays, and a tray on Wayland
     - `windows.rs` — Win32 foreground and monitor geometry, non-activating HUD windows, UI Automation and registered chat links
-- `src/` — Shared Vite + TypeScript UI (`index.html` pill + `detail.html` helper breakdowns)
+- `src/` — Shared Vite + TypeScript UI (`index.html` chip and panel, `tray.html` Mac popover)
 
 ## Build & Test
 
@@ -55,7 +55,7 @@ For WebKit, replace `CHROMIUM_PATH` with `WEBKIT_PATH` pointing to the matching 
 
 On Ubuntu 24.04, install the Debian package for your processor with `sudo apt install ./cost-bubble_4.2.1_amd64.deb` (or the `arm64` package). Launch **Cost Bubble** from the applications menu. The floating pill follows supported chat windows on X11. Hover over the bubble to see the cost breakdown. Click the bubble to keep it open. Click outside or select × to close it. On Wayland, the tray menu shows spend on desktops with StatusNotifier/AppIndicator support.
 
-The pill and detail popups share an appearance. Choose **≡ → Appearance → Automatic, Light or Dark**. Automatic follows the system on macOS. On X11 it checks three pixels along the active provider’s top edge and uses the system preference when the result is ambiguous. A running X11 compositor supplies translucent surfaces. Without one, the HUD uses a solid fill with rounded corners.
+Choose **⋯ → Appearance → Automatic, Light or Dark**. Automatic follows the system on macOS. On X11 it checks three pixels along the active provider’s top edge and uses the system preference when the result is ambiguous. A running X11 compositor supplies translucent surfaces. Without one, the HUD uses a solid fill with rounded corners.
 
 For a source build, run `npm ci` and `npm run tauri -- build --bundles deb` from `v1/`. The package is written under `target/release/bundle/deb/`. The disposable Ubuntu setup script installs build and desktop test dependencies. Pass `WITH_CLAUDE=1` to install Claude Desktop or `WITH_RDP=1` to add a loopback-only XFCE remote desktop.
 

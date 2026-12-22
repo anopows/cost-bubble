@@ -11,6 +11,7 @@ export interface DisplayRow {
     input: number;
     cached: number;
     rewriteExtra: number | null;
+    idleAfter?: number | null;
     model: string;
     window: number | null;
   } | null;
@@ -51,7 +52,7 @@ export interface PillState {
   minimized: boolean;
   stripOffset: number;
   opensUp: boolean;
-  order: 'Decay' | 'Cost' | 'Recent';
+  order: string;
   pinned: boolean;
   fitTitles: boolean;
   showAll: boolean;
@@ -63,106 +64,57 @@ export interface PillState {
   activeDetailRowId: string | null;
   activeDetailPart: RowPart | null;
   hoveredRowId: string | null;
-  breakdown: CostBreakdown | null;
-  limits?: PlanLimits | null;
+  breakdown: ChatDetail | null;
+  limits?: PlanLimits[];
   burn?: Burn | null;
 }
 
-export interface BreakdownMetric {
-  label: string;
-  value: string;
-}
-
-export interface CostSplit {
-  uncached: number;
-  cached: number;
+/** Dollars by what they paid for. `miss` is the extra cost of a lost cache. */
+export interface Parts {
+  miss: number;
+  new: number;
+  read: number;
   output: number;
-  subagents: number;
+  agents: number;
 }
 
-export interface HourlyBucket {
-  start: number;
-  uncached: number;
-  cached: number;
-  output: number;
-  subagents: number;
-}
+export interface ModelShare { name: string; hours: number[] }
 
-export interface CostDriver {
-  ts: number | null;
-  cost: number;
-  kind: string;
-  label: string;
-}
-
-export interface TokenBreakdown {
-  tokens: number | null;
-  contextWindow: number | null;
-  cachedInput: number | null;
-  freshInput: number | null;
-  model: string | null;
-  tone: TokenTone | null;
-  badge: string | null;
-  tierThreshold: number | null;
-  tierMultiplier: number | null;
-}
-
-export interface SubagentRow {
+export interface AgentRun {
   id: string;
   role: string;
-  model: string | null;
-  detail: string;
-  clickable: boolean;
+  model: string;
+  calls: number;
+  misses: number;
+  hours: number[];
+  first: number;
+  last: number;
 }
 
-export interface CostBreakdown {
-  models: Record<string, Pick<CostSplit, 'uncached' | 'cached' | 'output'>>;
+export interface Reason {
+  kind: 'miss' | 'context' | 'agents' | 'output' | 'new';
   title: string;
-  total: string;
+  detail: string;
+  hours: number[];
+  cost: number;
+}
+
+export interface Point { ts: number; tokens: number; hit: number; miss: number; compacted: boolean }
+
+export interface Timeline {
+  since: number;
+  hours: Parts[];
+  models: ModelShare[];
+  agents: AgentRun[];
+  reasons: Reason[];
+  points: Point[];
+  providers: string[];
+  calls: number;
+}
+
+export interface ChatDetail {
+  lifetime: string;
   model: string | null;
-  lifetime: string | null;
-  pinned: boolean;
-  windowDescription: string | null;
-  tokenTone: TokenTone | null;
-  tokenBadge: string | null;
-  tokenSummary: TokenBreakdown | null;
-  calls: string | null;
-  burnHot: boolean;
-  windows: BreakdownMetric[];
-  costSplit: CostSplit | null;
-  cacheHitPercent: number | null;
-  cacheWarning: boolean;
-  cacheMissOverhead: number | null;
-  tokens: BreakdownMetric[];
-  inputShare: number | null;
-  cache: BreakdownMetric[];
-  unit: string | null;
-  turns: number[];
-  buckets: HourlyBucket[];
-  drivers: CostDriver[];
-  rates: BreakdownMetric[];
-  subagents: SubagentRow[];
-  lifetimeAgents: SubagentRow[];
-  lifetimeExtra: BreakdownMetric | null;
-  mainCost: number | null;
-  lifetimeMain: number | null;
-  extraSubagents: BreakdownMetric | null;
-  reviewSummary: BreakdownMetric | null;
-  helpers: BreakdownMetric[];
+  clickableAgents: boolean;
+  timeline: Timeline | null;
 }
-
-export interface DetailState {
-  appearance: HudAppearance;
-  visible: boolean;
-  zoom: number;
-  width: number;
-  breakdown: CostBreakdown | null;
-}
-
-export const TONE_COLORS: Record<TokenTone, string> = {
-  mint: 'var(--emerald)',
-  cyan: 'var(--cyan)',
-  yellow: 'var(--yellow)',
-  orange: 'var(--orange)',
-  red: 'var(--red)',
-};

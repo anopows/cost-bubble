@@ -5,9 +5,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cost_bubble_core::limits::{Burn, Level, PlanLimits};
 use cost_bubble_core::presentation::{
-    self, formatted_cost, inline_tokens, merge_helpers,
-    row_opacity, token_fill, token_tone, usage_tip, CostBreakdown, DisplayRow,
+    self, formatted_cost, inline_tokens,
+    row_opacity, token_fill, token_tone, usage_tip, DisplayRow,
 };
+use cost_bubble_core::timeline::Timeline;
 use cost_bubble_core::{
     AppPaths, DailySummary, DailyTotal, RecentChat, SessionEngine, SessionHelper, SessionIdentity,
     SpendDetail, TokenDetail, Usage,
@@ -83,19 +84,19 @@ pub struct PillState {
     pub active_detail_part: Option<RowPart>,
     #[serde(rename = "hoveredRowId")]
     pub hovered_row_id: Option<String>,
-    pub breakdown: Option<CostBreakdown>,
-    /// The subscription behind the selected chat, if it reports limits.
-    pub limits: Option<PlanLimits>,
+    pub breakdown: Option<ChatDetail>,
+    /// Plans and budgets behind the chat, largest spend first.
+    pub limits: Vec<PlanLimits>,
     pub burn: Option<Burn>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct DetailState {
-    pub appearance: HudAppearance,
-    pub visible: bool,
-    pub zoom: f64,
-    pub width: f64,
-    pub breakdown: Option<CostBreakdown>,
+#[serde(rename_all = "camelCase")]
+pub struct ChatDetail {
+    pub lifetime: String,
+    pub model: Option<String>,
+    pub clickable_agents: bool,
+    pub timeline: Option<Timeline>,
 }
 
 // The report owns membership. Recent chats supply titles and navigation routes,
@@ -148,6 +149,17 @@ pub(crate) fn inclusive_report(
     result
 }
 
+/// A link that opens this chat in its app. Antigravity has none.
+pub(crate) fn chat_url(provider: Provider, id: &str, route: Option<&str>) -> Option<String> {
+    let uuid = |s: &str| uuid::Uuid::parse_str(s).ok().map(|_| s.to_string());
+    match provider {
+        Provider::Codex => Some(format!("codex://threads/{}", uuid(id)?)),
+        Provider::Claude => Some(format!("claude://claude.ai/epitaxy/local_{}", uuid(route?)?)),
+        Provider::T3Code => crate::platform::routes::t3_link(&AppPaths::system(), id),
+        Provider::Antigravity => None,
+    }
+}
+
 fn now_unix() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -181,14 +193,15 @@ impl Signals {
             .filter(|w| w.level > Level::Ok)
             .max_by(|a, b| a.level.cmp(&b.level).then(a.used.total_cmp(&b.used)));
         if let Some(w) = tightest {
-            return Some(format!("{:.0}% left", (100.0 - w.used).floor()));
+            // Never round up to 100% before the limit is reached.
+            return Some(format!("{:.0}% used", if w.used < 100.0 { w.used.round().min(99.0) } else { 100.0 }));
         }
         self.total_burn.hot.then(|| format!("${:.0}/h", self.total_burn.recent * 4.0))
     }
 }
 
 fn twin_width(warning: bool, total: Option<&DailyTotal>) -> f64 {
-    let base = if warning { 252.0 } else { 164.0 };
+    let base = if warning { 252.0 } else { 180.0 };
     let Some(total) = total else { return base };
     let chars = total.display().len() + if total.partial { 2 } else { 0 };
     base + 8.0 * chars.saturating_sub(6) as f64
@@ -346,10 +359,10 @@ pub enum WorkerResult {
         requested: Vec<String>,
         values: HashMap<String, TokenDetail>,
     },
-    Spend {
+    Timeline {
         provider: Provider,
         chat_id: String,
-        value: SpendDetail,
+        value: Timeline,
     },
     PickerTitle {
         ticket: u64,
@@ -417,8 +430,7 @@ impl Placement {
         }
     }
 
-    fn toggle(&mut self, prefs: &mut Prefs, s: &Surface) {
-        let remember = !prefs.remembers_position(s.provider);
+    fn set(&mut self, prefs: &mut Prefs, s: &Surface, remember: bool) {
         prefs.set_remember_position(s.provider, remember);
         prefs.drag_offsets.remove(&s.app_id);
         if let Some((_, offset)) = self.temporary.remove(&s.provider) {
@@ -505,10 +517,8 @@ pub struct HudController {
     panel_expanded: bool,
     #[cfg(target_os = "macos")]
     panel_transparent: bool,
-    detail_visible: bool,
     pill_frame: Rect,
     panel_frame: Rect,
-    detail_frame: Rect,
     detail_measured_height: Option<f64>,
 
     // Interaction state
@@ -518,7 +528,6 @@ pub struct HudController {
     collapse_deadline: Option<Instant>,
     locked_detail: Option<RowTarget>,
     last_pill_cursor: Option<(i32, i32)>,
-    last_detail_cursor: Option<(i32, i32)>,
     notice: Option<(String, Instant)>,
 
     // Drag & left-edge resize state
@@ -538,7 +547,7 @@ pub struct HudController {
     raw_daily_total: HashMap<Provider, DailyTotal>,
     daily_ids: HashMap<Provider, HashSet<String>>,
     activity: HashMap<Provider, HashMap<String, SpendDetail>>,
-    spending: HashMap<String, (Instant, SpendDetail)>,
+    timelines: HashMap<String, (Instant, Timeline)>,
     token_details: HashMap<String, (Instant, Option<TokenDetail>)>,
     daily_summary: Option<DailySummary>,
     signals: Signals,
@@ -553,13 +562,12 @@ pub struct HudController {
     daily_summary_pending: bool,
     last_daily_summary: Instant,
     detail_pending: HashSet<String>,
-    spend_in_flight: bool,
+    timeline_pending: bool,
 
     // Outbound worker queue & last emitted UI payloads
     inbox: Arc<Mutex<Vec<WorkerResult>>>,
     pending_picker: Option<PendingPickerNav>,
     last_pill_state: Option<PillState>,
-    last_detail_state: Option<DetailState>,
     outside_monitor_active: bool,
     hotkeys_active: bool,
     tracking_options: bool,
@@ -570,7 +578,9 @@ impl HudController {
         let prefs = Prefs::load_for_startup(&Prefs::path(), platform.is_accessibility_trusted());
 
         let paths = AppPaths::system();
-        let engine = Arc::new(Mutex::new(SessionEngine::new(paths, true)));
+        let mut engine = SessionEngine::new(paths, true);
+        engine.budgets = prefs.budgets.clone();
+        let engine = Arc::new(Mutex::new(engine));
         let past = Instant::now() - Duration::from_secs(3600);
         let zero = Rect {
             x: 0.0,
@@ -604,10 +614,8 @@ impl HudController {
             panel_expanded: false,
             #[cfg(target_os = "macos")]
             panel_transparent: false,
-            detail_visible: false,
             pill_frame: zero,
             panel_frame: zero,
-            detail_frame: zero,
             detail_measured_height: None,
             pinned: false,
             suppress_hover: false,
@@ -615,7 +623,6 @@ impl HudController {
             collapse_deadline: None,
             locked_detail: None,
             last_pill_cursor: None,
-            last_detail_cursor: None,
             notice: None,
             dragging: false,
             drag_start_cursor: (0.0, 0.0),
@@ -631,7 +638,7 @@ impl HudController {
             raw_daily_total: HashMap::new(),
             daily_ids: HashMap::new(),
             activity: HashMap::new(),
-            spending: HashMap::new(),
+            timelines: HashMap::new(),
             token_details: HashMap::new(),
             daily_summary: None,
             signals: Signals::default(),
@@ -644,11 +651,10 @@ impl HudController {
             daily_summary_pending: false,
             last_daily_summary: past,
             detail_pending: HashSet::new(),
-            spend_in_flight: false,
+            timeline_pending: false,
             inbox: Arc::new(Mutex::new(Vec::new())),
             pending_picker: None,
             last_pill_state: None,
-            last_detail_state: None,
             outside_monitor_active: false,
             hotkeys_active: false,
             tracking_options: false,
@@ -659,19 +665,12 @@ impl HudController {
         if let Some(w) = app.get_webview_window("pill") {
             self.platform.configure_hud_window(&w);
         }
-        if let Some(w) = app.get_webview_window("detail") {
-            self.platform.configure_hud_window(&w);
-        }
     }
 
     pub fn reemit_state(&self, app: &AppHandle, label: &str) {
         if label == "pill" {
             if let Some(ref st) = self.last_pill_state {
                 let _ = app.emit_to("pill", "pill-state", st);
-            }
-        } else if label == "detail" {
-            if let Some(ref st) = self.last_detail_state {
-                let _ = app.emit_to("detail", "detail-state", st);
             }
         }
     }
@@ -703,7 +702,6 @@ impl HudController {
                         self.next_identity = Instant::now() + Duration::from_millis(350);
                         self.scope = None;
                         self.idle_surface = false;
-                        self.hide_detail(app);
                         self.hide_panel(app);
                         continue;
                     }
@@ -729,7 +727,6 @@ impl HudController {
                             // Only explicit T3 drafts can show the daily total.
                             if provider == Provider::T3Code {
                                 self.idle_surface = false;
-                                self.hide_detail(app);
                                 self.hide_panel(app);
                                 continue;
                             }
@@ -780,14 +777,14 @@ impl HudController {
                         self.token_details.insert(key, (now, next_val));
                     }
                 }
-                WorkerResult::Spend {
+                WorkerResult::Timeline {
                     provider,
                     chat_id,
                     value,
                 } => {
                     let key = format!("{}/{}", provider.as_str(), chat_id);
-                    self.spending.insert(key, (Instant::now(), value));
-                    self.spend_in_flight = false;
+                    self.timelines.insert(key, (Instant::now(), value));
+                    self.timeline_pending = false;
                 }
                 WorkerResult::PickerTitle {
                     ticket,
@@ -912,16 +909,6 @@ impl HudController {
         }
     }
 
-    fn hide_detail(&mut self, app: &AppHandle) {
-        if self.detail_visible {
-            if let Some(w) = app.get_webview_window("detail") {
-                self.platform.hide_hud_window(&w);
-            }
-            self.detail_visible = false;
-            self.detail_measured_height = None;
-        }
-    }
-
     fn set_active(&mut self, app: &AppHandle, next: Option<String>, provider: Option<Provider>, app_id: Option<String>) {
         if self.active == next && self.active_provider == provider && self.active_app_id == app_id {
             return;
@@ -942,7 +929,6 @@ impl HudController {
         self.recent_chats.clear();
         self.row_chats.clear();
         self.locked_detail = None;
-        self.last_detail_cursor = None;
         self.hover_active = false;
         self.collapse_deadline = None;
         self.notice = None;
@@ -950,7 +936,6 @@ impl HudController {
         self.suppress_hover = false;
         self.sync_hotkeys(app, false);
         self.sync_outside_monitor(app, false);
-        self.hide_detail(app);
         self.hide_panel(app);
     }
 
@@ -995,9 +980,6 @@ impl HudController {
             return false;
         };
         if self.panel_visible && self.panel_frame.contains(mx, my) {
-            return true;
-        }
-        if self.detail_visible && self.detail_frame.inset_by(-4.0, -6.0).contains(mx, my) {
             return true;
         }
         false
@@ -1114,10 +1096,11 @@ impl HudController {
             let (lifetime, daily, overview, signals) = {
                 let Ok(mut eng) = engine.lock() else { return };
                 let p = provider.as_str();
-                let life = eng.report(p, "lifetime");
-                let ov = eng.overview(p, false);
+                // Also learns how long each model's cache lasts.
                 let now = now_unix();
                 let recent = eng.daily_activity(now);
+                let life = eng.report(p, "lifetime");
+                let ov = eng.overview(p, true);
                 let signals = Signals::read(&mut eng, &recent, now);
                 (life, recent, ov, signals)
             };
@@ -1209,28 +1192,23 @@ impl HudController {
         });
     }
 
-    fn request_spend(&mut self, provider: Provider, chat_id: &str) -> Option<SpendDetail> {
+    fn request_timeline(&mut self, provider: Provider, chat_id: &str) -> Option<Timeline> {
         let key = format!("{}/{}", provider.as_str(), chat_id);
-        let cached = self.spending.get(&key).cloned();
-        let fresh = cached
-            .as_ref()
-            .is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(20));
-        if !self.spend_in_flight && !fresh {
-            self.spend_in_flight = true;
+        let cached = self.timelines.get(&key).cloned();
+        // Read again as soon as a newer report has seen this chat's calls.
+        let fresh = cached.as_ref().is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(20));
+        if !self.timeline_pending && !fresh {
+            self.timeline_pending = true;
             let engine = Arc::clone(&self.engine);
             let inbox = Arc::clone(&self.inbox);
             let cid = chat_id.to_string();
             thread::spawn(move || {
                 let value = {
                     let Ok(mut eng) = engine.lock() else { return };
-                    eng.spend(provider.as_str(), &cid)
+                    eng.timeline(provider.as_str(), &cid, now_unix())
                 };
                 if let Ok(mut q) = inbox.lock() {
-                    q.push(WorkerResult::Spend {
-                        provider,
-                        chat_id: cid,
-                        value,
-                    });
+                    q.push(WorkerResult::Timeline { provider, chat_id: cid, value });
                 }
             });
         }
@@ -1238,27 +1216,12 @@ impl HudController {
     }
 
     fn helpers_for(&self, provider: Provider, id: &str) -> Vec<SessionHelper> {
-        let meta = self
-            .activity
-            .get(&provider)
-            .and_then(|m| m.get(id))
-            .and_then(|s| s.helpers.as_deref())
-            .unwrap_or(&[]);
-        let key = format!("{}/{}", provider.as_str(), id);
-        let usage = self
-            .spending
-            .get(&key)
-            .and_then(|(_, s)| s.helpers.as_deref())
-            .unwrap_or(&[]);
-        merge_helpers(meta, usage)
+        self.activity.get(&provider).and_then(|m| m.get(id))
+            .and_then(|s| s.helpers.clone()).unwrap_or_default()
     }
 
-    fn metrics_for(&self, provider: Provider, id: &str) -> Option<&SpendDetail> {
-        let key = format!("{}/{}", provider.as_str(), id);
-        self.spending
-            .get(&key)
-            .map(|(_, v)| v)
-            .or_else(|| self.activity.get(&provider).and_then(|m| m.get(id)))
+    fn active_score(&self, provider: Provider, id: &str) -> f64 {
+        self.daily_reports.get(&provider).and_then(|m| m.get(id)).map_or(0.0, |u| u.active)
     }
 
     fn bounded_origin(
@@ -1608,14 +1571,8 @@ impl HudController {
         match self.prefs.session_order {
             SessionOrder::Decay => {
                 others.sort_by(|a, b| {
-                    let left = self
-                        .metrics_for(provider, &a.id)
-                        .map(|m| m.decay_score(now, 150.0))
-                        .unwrap_or(0.0);
-                    let right = self
-                        .metrics_for(provider, &b.id)
-                        .map(|m| m.decay_score(now, 150.0))
-                        .unwrap_or(0.0);
+                    let left = self.active_score(provider, &a.id);
+                    let right = self.active_score(provider, &b.id);
                     if (left - right).abs() > 1e-6 {
                         return right
                             .partial_cmp(&left)
@@ -1703,7 +1660,7 @@ impl HudController {
             self.refresh_token_details(provider, &chats[i..=i]);
         }
         let inline_breakdown = if expanded {
-            self.build_cost_breakdown(provider, &chats[locked_idx.unwrap_or(0)], locked_idx.is_some())
+            self.build_detail(provider, &chats[locked_idx.unwrap_or(0)])
         } else {
             self.detail_measured_height = None;
             None
@@ -1742,8 +1699,7 @@ impl HudController {
                 let full_amount = self.recent_amount(provider, &chat.id, stats);
                 let key = format!("{}/{}", provider.as_str(), chat.id);
                 let detail = self.token_details.get(&key).and_then(|(_, d)| d.as_ref());
-                let spend = self.metrics_for(provider, &chat.id);
-                let decay = spend.map(|s| s.decay_score(now, 150.0)).unwrap_or(0.0);
+                let decay = self.active_score(provider, &chat.id);
                 let is_current = self.scope.as_deref() == Some(chat.id.as_str());
                 let helpers = self.helpers_for(provider, &chat.id);
                 let agent_count = helpers.iter().filter(|h| !h.reviewer).count();
@@ -1782,7 +1738,7 @@ impl HudController {
                     token_fill: fill,
                     agent_count,
                     opacity: (row_opacity(is_current, expanded, decay, false) * 100.0).round() / 100.0,
-                    burn_hot: spend.is_some_and(|s| s.is_burn_hot(now)),
+                    burn_hot: false,
                     cache_warn_percent: latest.and_then(|l| l.low_hit()),
                     inline_tokens: inline,
                     context_window: detail.and_then(|d| d.context_window).or_else(|| latest.and_then(|l| l.window)),
@@ -1795,11 +1751,22 @@ impl HudController {
         // Keep the editor-facing edge stable on hover. An empty chat
         // expands leftward from its compact daily total.
         let composer = self.last_surface.as_ref().is_some_and(uses_composer);
-        let limits = self.plan.and_then(|p| self.signals.limits.iter().find(|l| l.provider == p)).cloned();
+        // A T3 chat can mix providers. Before its first call, assume the selected one.
+        let used = self.scope.as_ref()
+            .and_then(|id| self.timelines.get(&format!("{}/{}", provider.as_str(), id)))
+            .map(|(_, t)| t.providers.iter().map(String::as_str).collect::<Vec<_>>())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| self.plan.into_iter().collect());
+        let mut limits: Vec<PlanLimits> = used.iter()
+            .filter_map(|p| self.signals.limits.iter().find(|l| l.provider == *p).cloned())
+            .collect();
+        if !used.contains(&provider.as_str()) {
+            limits.extend(self.signals.limits.iter().find(|l| l.provider == provider.as_str()).cloned());
+        }
         let burn = self.signals.burn.get(provider.as_str()).cloned();
         let warning = rows[0].cache_idle || rows[0].cache_warn_percent.is_some()
             || burn.as_ref().is_some_and(|b| b.hot)
-            || limits.as_ref().and_then(PlanLimits::tightest).is_some_and(|w| w.level > Level::Ok);
+            || limits.iter().filter_map(PlanLimits::tightest).any(|w| w.level > Level::Ok);
         let total = self.raw_daily_total.get(&provider);
         let draft = composer && self.idle_surface;
         let (strip_width, minimized) = self.last_surface.as_ref()
@@ -1976,8 +1943,6 @@ impl HudController {
 
         self.row_chats = chats.clone();
 
-        // Cost breakdown is integrated inside the pill; keep legacy separate detail window hidden.
-        self.hide_detail(app);
 
         // Push local cursor coords to pill window so hover tokens/subs & clickable hints work while unfocused
         let next_pill_cursor = if self.panel_visible && !self.dragging && !self.resizing_left {
@@ -1999,131 +1964,23 @@ impl HudController {
             let payload = next_pill_cursor.map(|(x, y)| serde_json::json!({ "x": x, "y": y }));
             let _ = app.emit_to("pill", "pill-cursor", payload);
         }
-
-        // Push local cursor coords to detail window so chart column hover works while unfocused
-        let next_detail_cursor = if self.detail_visible {
-            cursor_pos.and_then(|(mx, my)| {
-                if self.detail_frame.contains(mx, my) {
-                    Some((
-                        (mx - self.detail_frame.x).round() as i32,
-                        (my - self.detail_frame.y).round() as i32,
-                    ))
-                } else {
-                    None
-                }
-            })
-        } else {
-            None
-        };
-        if next_detail_cursor != self.last_detail_cursor {
-            self.last_detail_cursor = next_detail_cursor;
-            let payload = next_detail_cursor.map(|(x, y)| serde_json::json!({ "x": x, "y": y }));
-            let _ = app.emit_to("detail", "detail-cursor", payload);
-        }
-
-        // Background Claude spend refresh for active chats
-        if provider == Provider::Claude {
-            let lifetime = self.reports.get(&provider);
-            let mut pool = Vec::new();
-            if let Some(ref sid) = self.scope {
-                let upd = self
-                    .recent_chats
-                    .iter()
-                    .find(|c| &c.id == sid)
-                    .and_then(|c| c.updated);
-                pool.push(RecentChat {
-                    id: sid.clone(),
-                    title: self.current_title.clone(),
-                    updated: upd,
-                    route: None,
-                });
-            }
-            pool.extend(others.iter().cloned());
-            let oldest = pool
-                .into_iter()
-                .filter(|c| {
-                    let u = c.updated.unwrap_or(0.0);
-                    let e = lifetime
-                        .and_then(|m| m.get(&c.id))
-                        .and_then(|u| u.ended)
-                        .unwrap_or(0.0);
-                    u.max(e) >= now - 3600.0
-                })
-                .min_by_key(|c| {
-                    let k = format!("{}/{}", provider.as_str(), c.id);
-                    self.spending.get(&k).map(|(t, _)| *t)
-                });
-            if let Some(c) = oldest {
-                let _ = self.request_spend(provider, &c.id);
-            }
-        }
     }
 
-    fn build_cost_breakdown(
-        &mut self,
-        provider: Provider,
-        chat: &RecentChat,
-        is_pinned: bool,
-    ) -> Option<CostBreakdown> {
+    fn build_detail(&mut self, provider: Provider, chat: &RecentChat) -> Option<ChatDetail> {
         if chat.id == "__idle__" {
             return None;
         }
+        let timeline = self.request_timeline(provider, &chat.id);
+        let lifetime = self.reports.get(&provider).and_then(|m| m.get(&chat.id));
         let key = format!("{}/{}", provider.as_str(), chat.id);
-        let detail = self.token_details.get(&key).and_then(|(_, d)| d.clone());
-        let recent_stats = self
-            .daily_reports
-            .get(&provider)
-            .and_then(|m| m.get(&chat.id))
-            .cloned();
-        let lifetime_stats = self
-            .reports
-            .get(&provider)
-            .and_then(|m| m.get(&chat.id))
-            .cloned();
-        let helpers = self.helpers_for(provider, &chat.id);
-        let spend = if provider == Provider::Claude {
-            self.request_spend(provider, &chat.id)
-        } else {
-            self.activity
-                .get(&provider)
-                .and_then(|m| m.get(&chat.id))
-                .cloned()
-        };
-        let recent_text = self.recent_amount(provider, &chat.id, recent_stats.as_ref());
-        let lifetime_text = lifetime_stats
-            .as_ref()
-            .map(|u| if u.partial_cost == Some(true) { format!("≥ {}", u.display_cost()) } else { u.display_cost() })
-            .unwrap_or_else(|| formatted_cost(None, !self.reports.contains_key(&provider)));
-        let mut result = CostBreakdown::estimate(
-            &recent_text,
-            &lifetime_text,
-            recent_stats.as_ref(),
-            detail.as_ref().and_then(|d| d.model.clone()),
-            spend.as_ref(),
-            &helpers,
-            detail.as_ref().and_then(|d| d.context),
-            provider == Provider::Codex,
-            // Buckets contain absolute timestamps. Stabilize them between refreshes to
-            // avoid re-creating the DOM and remeasuring on every pointer poll.
-            (now_unix() / 60.0).floor() * 60.0,
-            is_pinned,
-        );
-        let agent_rows = |stats: Option<&Usage>| {
-            let agents = stats.map_or(&[][..], |s| s.agents.as_slice());
-            presentation::subagent_rows(agents, provider == Provider::Codex)
-        };
-        let main_cost = |u: &Usage| u.cost.map(|c| (c - u.subagent_cost.unwrap_or_default()).max(0.0));
-        result.main_cost = recent_stats.as_ref().and_then(main_cost);
-        result.lifetime_main = lifetime_stats.as_ref().and_then(main_cost);
-        (result.subagents, result.extra_subagents) = agent_rows(recent_stats.as_ref());
-        (result.lifetime_agents, result.lifetime_extra) = agent_rows(lifetime_stats.as_ref());
-        // Pocket shows the top priced call even for low-cost sessions.
-        // Never substitute an older driver in the recent overview.
-        let since = cost_bubble_core::local_usage::recent_start(None);
-        result.drivers = spend.as_ref().and_then(|s| s.drivers.as_ref())
-            .into_iter().flatten().filter(|d| d.ts.is_some_and(|t| t >= since) && d.cost > 0.0)
-            .take(3).cloned().collect();
-        Some(result)
+        Some(ChatDetail {
+            lifetime: lifetime
+                .map(|u| if u.partial_cost == Some(true) { format!("≥ {}", u.display_cost()) } else { u.display_cost() })
+                .unwrap_or_else(|| formatted_cost(None, !self.reports.contains_key(&provider))),
+            model: self.token_details.get(&key).and_then(|(_, d)| d.as_ref()?.model.clone()),
+            clickable_agents: provider == Provider::Codex,
+            timeline,
+        })
     }
 
     // --- Frontend & Tray Actions ---
@@ -2183,7 +2040,7 @@ impl HudController {
         }
 
         if provider == Provider::T3Code {
-            let result = crate::platform::routes::t3_link(&AppPaths::system(), &chat.id)
+            let result = chat_url(provider, &chat.id, None)
                 .ok_or_else(|| "Couldn’t resolve this T3 Code thread".to_string())
                 .and_then(|url| self.platform.open_deep_link(provider, &url));
             if let Err(msg) = result {
@@ -2194,21 +2051,9 @@ impl HudController {
         }
 
         if matches!(provider, Provider::Codex | Provider::Claude) {
-            let route = if provider == Provider::Codex {
-                Some(chat.id.clone())
-            } else {
-                chat.route.clone()
-            };
-            if let Some(r) = route {
-                if uuid::Uuid::parse_str(&r).is_ok() {
-                    let url = if provider == Provider::Codex {
-                        format!("codex://threads/{}", r)
-                    } else {
-                        format!("claude://claude.ai/epitaxy/local_{}", r)
-                    };
-                    if let Err(msg) = self.platform.open_deep_link(provider, &url) {
-                        self.notice = Some((msg, Instant::now() + Duration::from_secs(2)));
-                    }
+            if let Some(url) = chat_url(provider, &chat.id, chat.route.as_deref()) {
+                if let Err(msg) = self.platform.open_deep_link(provider, &url) {
+                    self.notice = Some((msg, Instant::now() + Duration::from_secs(2)));
                 }
             }
             self.update_hover(app);
@@ -2278,8 +2123,7 @@ impl HudController {
             return;
         }
         let in_panel = self.panel_visible && self.panel_frame.contains(x, y);
-        let in_detail = self.detail_visible && self.detail_frame.contains(x, y);
-        if !in_panel && !in_detail {
+        if !in_panel {
             self.dismiss_locked_detail(app);
         }
     }
@@ -2325,8 +2169,6 @@ impl HudController {
             pinned: self.pinned,
             fit_titles: self.prefs.fit_titles,
             theme: self.prefs.theme,
-            #[cfg(target_os = "macos")]
-            remember_position: self.active_provider.map(|p| (p, self.prefs.remembers_position(p))),
         })
     }
 
@@ -2335,10 +2177,34 @@ impl HudController {
         self.update_hover(app);
     }
 
-    pub fn toggle_order(&mut self, app: &AppHandle) {
-        self.prefs.session_order = self.prefs.session_order.next();
+    pub fn set_order(&mut self, app: &AppHandle, order: SessionOrder) {
+        self.prefs.session_order = order;
         self.prefs.save();
         self.update_hover(app);
+    }
+
+    pub fn toggle_order(&mut self, app: &AppHandle) {
+        self.set_order(app, self.prefs.session_order.next());
+    }
+
+    /// Zero removes the budget. Only the Mac popover can set one so far.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn set_budget(&mut self, app: &AppHandle, provider: &str, amount: f64) {
+        if !Provider::ALL.iter().any(|p| p.as_str() == provider) || !amount.is_finite() {
+            return;
+        }
+        self.prefs.budgets.remove(provider);
+        if amount > 0.0 {
+            self.prefs.budgets.insert(provider.into(), amount.min(1e9));
+        }
+        self.prefs.save();
+        // A report can hold the engine for a moment. Do not block the main thread on it.
+        let (engine, budgets) = (Arc::clone(&self.engine), self.prefs.budgets.clone());
+        thread::spawn(move || {
+            if let Ok(mut eng) = engine.lock() { eng.budgets = budgets; }
+        });
+        self.last_daily_summary = Instant::now() - Duration::from_secs(3600);
+        self.tick(app);
     }
 
     pub fn toggle_history(&mut self, app: &AppHandle) {
@@ -2360,11 +2226,26 @@ impl HudController {
     }
 
     #[cfg(target_os = "macos")]
+    #[cfg(target_os = "macos")]
+    pub fn remembers_position(&self) -> bool {
+        Provider::ALL.into_iter().all(|p| self.prefs.remembers_position(p))
+    }
+
+    /// One setting for every app. Carry over where the bubble is right now.
+    #[cfg(target_os = "macos")]
     pub fn toggle_remember_position(&mut self, app: &AppHandle) {
-        let Some(surface) = self.last_surface.as_ref() else {
-            return;
-        };
-        self.placement.toggle(&mut self.prefs, surface);
+        let remember = !self.remembers_position();
+        if let Some(surface) = self.last_surface.as_ref() {
+            if self.prefs.remembers_position(surface.provider) != remember {
+                self.placement.set(&mut self.prefs, surface, remember);
+            }
+        }
+        for provider in Provider::ALL {
+            self.prefs.set_remember_position(provider, remember);
+        }
+        if !remember {
+            self.prefs.drag_offsets.clear();
+        }
         self.prefs.save();
         self.tick(app);
     }
@@ -2387,7 +2268,6 @@ impl HudController {
         self.prefs.save();
         self.update_tray_ui(app);
         if self.prefs.hud_hidden {
-            self.hide_detail(app);
             self.hide_panel(app);
             self.sync_hotkeys(app, false);
             self.sync_outside_monitor(app, false);
@@ -2556,7 +2436,7 @@ mod session_tests {
         let now = 1_800_000_000.0;
         let plan = |provider, observed_at, used, level| PlanLimits {
             provider, observed_at, credits: false,
-            windows: vec![LimitWindow { label: "Weekly".into(), used, resets_at: None, runs_out_at: None, level }],
+            windows: vec![LimitWindow { label: "Weekly".into(), used, resets_at: None, runs_out_at: None, level, budget: None }],
         };
         let mut s = Signals {
             limits: vec![plan("claude", now, 20.0, Level::Ok)],
@@ -2565,7 +2445,7 @@ mod session_tests {
         };
         assert_eq!(s.alert(now).as_deref(), Some("$18/h"));
         s.limits.push(plan("codex", now, 91.6, Level::Critical));
-        assert_eq!(s.alert(now).as_deref(), Some("8% left"));
+        assert_eq!(s.alert(now).as_deref(), Some("92% used"));
         assert_eq!(s.alert(now + 6.0 * 3600.0).as_deref(), Some("$18/h"));
         s.total_burn.hot = false;
         assert_eq!(s.alert(now + 6.0 * 3600.0), None);
@@ -2723,11 +2603,13 @@ mod placement_tests {
             assert_eq!(automatic_origin(&s, Some(&moved), 420., 36., 420.), None);
             placement.store(&mut prefs, &s, moved);
             assert_eq!(placement.offset(&prefs, &s), Some(moved));
-            placement.toggle(&mut prefs, &s);
+            let remember = !prefs.remembers_position(s.provider);
+        placement.set(&mut prefs, &s, remember);
             assert_eq!(placement.offset(&prefs, &s), Some(moved));
         }
         assert!(!prefs.remembers_position(Provider::Codex));
-        placement.toggle(&mut prefs, &s);
+        let remember = !prefs.remembers_position(s.provider);
+        placement.set(&mut prefs, &s, remember);
         assert!(prefs.remembers_position(Provider::Claude));
         assert_eq!(placement.offset(&prefs, &s), None);
         assert_eq!(draft_origin(&s, 112., 26., 1.), Some((775., 706.)));
@@ -2767,7 +2649,8 @@ mod placement_tests {
         let mut placement = Placement::default();
         let offset = DragOffset { x: 424., y: 345. };
         placement.store(&mut prefs, &s, offset);
-        placement.toggle(&mut prefs, &s);
+        let remember = !prefs.remembers_position(s.provider);
+        placement.set(&mut prefs, &s, remember);
         let saved = serde_json::to_string(&prefs).unwrap();
         let mut prefs: Prefs = serde_json::from_str(&saved).unwrap();
         let mut placement = Placement::default();
@@ -2776,7 +2659,8 @@ mod placement_tests {
         placement.update(&s);
         assert_eq!(placement.offset(&prefs, &s), Some(offset));
         assert_eq!(position_anchor_x(&s, 420.), s.frame.x);
-        placement.toggle(&mut prefs, &s);
+        let remember = !prefs.remembers_position(s.provider);
+        placement.set(&mut prefs, &s, remember);
         assert_eq!(placement.offset(&prefs, &s), None);
         assert!(prefs.drag_offsets.is_empty());
     }

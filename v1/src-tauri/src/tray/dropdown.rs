@@ -84,7 +84,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .focused(false)
         .skip_taskbar(true)
         .build()?;
-    host.with_webview(|webview| {
+    let app = app.clone();
+    host.with_webview(move |webview| {
         let mtm = MainThreadMarker::new().expect("AppKit webview thread");
         let controller = NSViewController::new(mtm);
         // SAFETY: Tauri supplies a live WKWebView (NSView subclass) on
@@ -97,7 +98,9 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         popup.setContentSize(NSSize::new(WIDTH, HEIGHT));
         popup.setBehavior(NSPopoverBehavior::ApplicationDefined);
         popup.setAnimates(false);
-        let closing = RcBlock::new(|_| {
+        let handle = app.clone();
+        let closing = RcBlock::new(move |_| {
+            let _ = handle.emit_to("tray", "tray-closed", ());
             MONITORS.with_borrow_mut(|tokens| {
                 for token in tokens.drain(..) {
                     // SAFETY: each retained token is removed exactly once.
@@ -108,7 +111,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             });
         });
         // SAFETY: the observer is scoped to this process-lifetime popover.
-        // NotificationCenter retains the block, which captures no state.
+        // NotificationCenter retains the block and its app handle.
         unsafe {
             let _observer = NSNotificationCenter::defaultCenter()
                 .addObserverForName_object_queue_usingBlock(
@@ -168,6 +171,51 @@ fn show(tray: &TrayIcon, toggle: bool) {
             }
         });
     });
+}
+
+/// Open the popover on its settings page, from the chip's own menu.
+pub fn open_settings(app: &AppHandle) {
+    let app = app.clone();
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(tray) = handle.tray_by_id(super::TRAY_ID) {
+            show(&tray, false);
+            let _ = handle.emit_to("tray", "tray-show-settings", ());
+        }
+    });
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preferences {
+    theme: crate::prefs::Theme,
+    fit_titles: bool,
+    remember_position: bool,
+    budgets: std::collections::BTreeMap<String, f64>,
+    version: &'static str,
+}
+
+#[tauri::command]
+pub fn tray_preferences(state: tauri::State<'_, SharedController>) -> Result<Preferences, String> {
+    let ctrl = state.0.lock().map_err(|_| "Controller unavailable")?;
+    Ok(Preferences {
+        theme: ctrl.prefs.theme,
+        fit_titles: ctrl.prefs.fit_titles,
+        remember_position: ctrl.remembers_position(),
+        budgets: ctrl.prefs.budgets.clone(),
+        version: env!("CARGO_PKG_VERSION"),
+    })
+}
+
+#[tauri::command]
+pub fn set_budget(app: AppHandle, provider: String, amount: f64) {
+    crate::dispatch_action(&app, crate::HudAction::SetBudget(provider, amount));
+}
+
+#[tauri::command]
+pub fn open_chat(app: AppHandle, provider: crate::platform::Provider, id: String, route: Option<String>) {
+    let _ = app.run_on_main_thread(dismiss);
+    crate::dispatch_action(&app, crate::HudAction::OpenChat(provider, id, route));
 }
 
 #[tauri::command]
@@ -233,11 +281,15 @@ struct Row {
     title: String,
     amount: String,
     cost: Option<f64>,
+    id: String,
+    route: Option<String>,
+    opens: bool,
 }
 
 #[derive(Serialize)]
 struct Group {
     name: &'static str,
+    provider: crate::platform::Provider,
     amount: String,
     rows: Vec<Row>,
 }
@@ -308,25 +360,31 @@ fn snapshot_from_activity(
         let mut titles = HashMap::new();
         if !sessions.is_empty() {
             for chat in engine.list(provider, route, &sessions.keys().cloned().collect()) {
-                titles.insert(chat.id, chat.title);
+                titles.insert(chat.id, (chat.title, chat.route));
             }
         }
         let total = app.daily(&daily.summary);
         let rows = sessions
             .into_iter()
-            .map(|(id, price)| Row {
-                title: titles
-                    .remove(&id)
-                    .filter(|t| !t.trim().is_empty())
-                    .unwrap_or_else(|| {
-                        format!("Session {}", id.chars().take(8).collect::<String>())
-                    }),
-                amount: amount(&price),
-                cost: price.cost,
+            .map(|(id, price)| {
+                let (title, route) = titles.remove(&id).unwrap_or_default();
+                Row {
+                    title: if title.trim().is_empty() {
+                        format!("Chat {}", id.chars().take(8).collect::<String>())
+                    } else {
+                        title
+                    },
+                    amount: amount(&price),
+                    cost: price.cost,
+                    opens: crate::controller::chat_url(app, &id, route.as_deref()).is_some(),
+                    route,
+                    id,
+                }
             })
             .collect();
         groups.push(Group {
             name,
+            provider: app,
             rows,
             amount: total.map(amount).unwrap_or_else(|| "—".into()),
         });

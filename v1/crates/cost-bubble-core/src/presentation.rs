@@ -369,6 +369,7 @@ impl Usage {
             agents: self.agents.clone(),
             latest: self.latest.clone(),
             cost: estimated,
+            active: self.active + children.iter().map(|u| u.active).sum::<f64>(),
             ended,
             calls: sum_i64(|u| u.calls),
             input_tokens: sum_i64(|u| u.input_tokens),
@@ -957,7 +958,7 @@ impl crate::local_usage::LatestPrompt {
 
     pub fn idle(&self, now: f64) -> bool {
         self.low_hit().is_none() && self.cached > 0
-            && self.ts.is_some_and(|ts| now - ts >= 30.0 * 60.0)
+            && self.ts.is_some_and(|ts| now - ts >= self.idle_after.unwrap_or(crate::timeline::DEFAULT_LIFETIME))
             && self.rewrite_extra.is_some_and(|cost| cost >= 0.01)
     }
 }

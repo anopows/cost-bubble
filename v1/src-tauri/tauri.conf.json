@@ -26,21 +26,6 @@
         "resizable": false,
         "shadow": true,
         "focus": false
-      },
-      {
-        "label": "detail",
-        "title": "Cost Bubble Detail",
-        "url": "detail.html",
-        "width": 336,
-        "height": 200,
-        "decorations": false,
-        "transparent": true,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "visible": false,
-        "resizable": false,
-        "shadow": true,
-        "focus": false
       }
     ],
     "security": {

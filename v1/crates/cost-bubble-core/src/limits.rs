@@ -29,6 +29,8 @@ pub struct LimitWindow {
     /// Set only when the average pace so far would exhaust the window early.
     pub runs_out_at: Option<f64>,
     pub level: Level,
+    /// Dollars spent and allowed, for a budget the user set.
+    pub budget: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -86,6 +88,7 @@ impl RawWindow {
                 resets_at: None,
                 runs_out_at: None,
                 level: Level::Ok,
+                budget: None,
             };
         }
         let used = self.used.clamp(0.0, 100.0);
@@ -106,7 +109,7 @@ impl RawWindow {
         } else {
             Level::Ok
         };
-        LimitWindow { label: self.label.clone(), used, resets_at: self.resets_at, runs_out_at, level }
+        LimitWindow { label: self.label.clone(), used, resets_at: self.resets_at, runs_out_at, level, budget: None }
     }
 }
 
@@ -270,6 +273,29 @@ pub fn codex(paths: &AppPaths) -> Option<Reading> {
     best
 }
 
+/// A monthly budget, for gateways and API keys that report no limits.
+/// Spend is the local estimate, so it can miss usage on other machines.
+pub fn budget(spent: f64, limit: f64, now: f64) -> LimitWindow {
+    use chrono::{Datelike, Local, TimeZone};
+    let start = month_start(now);
+    let first = Local.timestamp_opt(start as i64, 0).single().unwrap_or_else(Local::now);
+    let (year, month) = if first.month() == 12 { (first.year() + 1, 1) } else { (first.year(), first.month() + 1) };
+    let reset = Local.with_ymd_and_hms(year, month, 1, 0, 0, 0).earliest()
+        .map_or(start + 30.0 * 86_400.0, |d| d.timestamp() as f64);
+    let raw = RawWindow {
+        label: "Monthly budget".into(), used: 100.0 * spent / limit,
+        resets_at: Some(reset), seconds: Some(reset - start),
+    };
+    LimitWindow { budget: Some([spent, limit]), ..raw.at(now, now) }
+}
+
+pub fn month_start(now: f64) -> f64 {
+    use chrono::{Datelike, Local, TimeZone};
+    let day = Local.timestamp_opt(now as i64, 0).single().unwrap_or_else(Local::now);
+    Local.with_ymd_and_hms(day.year(), day.month(), 1, 0, 0, 0).earliest()
+        .map_or(now, |d| d.timestamp() as f64)
+}
+
 /// Spend during the last 15 minutes against the usual active quarter hour.
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -392,6 +418,18 @@ mod tests {
         assert_eq!(claude(&paths), Ok(None));
         std::fs::write(paths.claude_state_file(), "{\"partial").unwrap();
         assert_eq!(claude(&paths), Err(()));
+    }
+
+    #[test]
+    fn a_budget_warns_like_any_other_window() {
+        let noon = |d| chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 12, d, 12, 0, 0).unwrap().timestamp() as f64;
+        let w = budget(1_800.0, 2_000.0, noon(29));
+        assert_eq!((w.used, w.level, w.budget), (90.0, Level::Critical, Some([1_800.0, 2_000.0])));
+        assert!(w.resets_at.unwrap() - noon(31) <= 43_200.0);
+        // Half the money after a third of the month runs out early.
+        let w = budget(1_000.0, 2_000.0, noon(10));
+        assert!(w.level == Level::Warning && w.runs_out_at.is_some());
+        assert_eq!(budget(200.0, 2_000.0, noon(10)).level, Level::Ok);
     }
 
     #[test]

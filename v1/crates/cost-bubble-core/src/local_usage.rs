@@ -37,6 +37,9 @@ pub struct LatestPrompt {
     pub input: i64,
     pub cached: i64,
     pub rewrite_extra: Option<f64>,
+    /// Seconds this prompt is expected to stay cached without another request.
+    #[serde(default)]
+    pub idle_after: Option<f64>,
     pub model: String,
     pub window: Option<i64>,
 }
@@ -63,7 +66,7 @@ impl LatestPrompt {
         } else {
             None
         };
-        Self { first: false, ts: c.ts, input, cached: c.cr, rewrite_extra, model: c.model.clone(), window: c.window }
+        Self { first: false, ts: c.ts, input, cached: c.cr, rewrite_extra, idle_after: None, model: c.model.clone(), window: c.window }
     }
 }
 
@@ -118,6 +121,9 @@ pub struct Usage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest: Option<LatestPrompt>,
     pub cost: Option<f64>,
+    /// Cost weighted toward the last few minutes. Only used for ordering.
+    #[serde(skip)]
+    pub active: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -908,8 +914,10 @@ pub(crate) fn codex_sources(codex_home: &Path) -> HashMap<String, (Option<String
     sources
 }
 
-pub fn antigravity_dbs(paths: &AppPaths) -> HashMap<String, PathBuf> {
-    let mut dbs: HashMap<String, Vec<PathBuf>> = HashMap::new();
+/// Every conversation database, newest first. The same conversation can exist
+/// in more than one app folder, so callers must count each request once.
+pub fn antigravity_dbs(paths: &AppPaths) -> Vec<(String, PathBuf)> {
+    let mut dbs = Vec::new();
     for folder in paths.antigravity_conversation_dirs() {
         let Ok(entries) = fs::read_dir(&folder) else {
             continue;
@@ -918,14 +926,15 @@ pub fn antigravity_dbs(paths: &AppPaths) -> HashMap<String, PathBuf> {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) == Some("db") && path.is_file() {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    dbs.entry(stem.to_lowercase()).or_default().push(path);
+                    dbs.push((stem.to_lowercase(), path));
                 }
             }
         }
     }
-    dbs.into_iter()
-        .filter_map(|(sid, mut v)| if v.len() == 1 { Some((sid, v.remove(0))) } else { None })
-        .collect()
+    dbs.sort_by_cached_key(|(sid, path)| {
+        (std::cmp::Reverse(file_signature(path).ok().map(|s| s[2])), sid.clone(), path.clone())
+    });
+    dbs
 }
 
 fn cached_calls<F>(
@@ -1134,13 +1143,13 @@ pub fn classify_call_driver(
     let (kind, label) = if unc_cost >= out_cost && unc_cost >= cac_cost {
         let lbl = if threshold.is_some_and(|th| prompt > th) {
             format!(
-                ">{}k tier · {} fresh{}",
+                ">{}k tier · {} new{}",
                 threshold.unwrap() / 1000,
                 fmt_compact_tokens(fresh),
                 spd
             )
         } else {
-            format!("Fresh input · {}{}", fmt_compact_tokens(fresh), spd)
+            format!("New input · {}{}", fmt_compact_tokens(fresh), spd)
         };
         ("uncached", lbl)
     } else if out_cost >= cac_cost {
@@ -1290,6 +1299,7 @@ pub(crate) fn summarize_calls(
     let mut cr_sum: i64 = 0;
     let mut cw_sum: i64 = 0;
     let mut latest_ts: Option<f64> = None;
+    let mut active = 0.0;
 
     let mut latest: Option<&CallRecord> = None;
     // A helper finishing later must not replace the main agent's cache signal.
@@ -1329,6 +1339,9 @@ pub(crate) fn summarize_calls(
                 catalog,
             ) {
                 total_cost += split.0;
+                if let (Some(ts), Some(start)) = (call.ts, since) {
+                    active += split.0 * 0.5f64.powf((start + RECENT_SECONDS - ts).max(0.0) / 600.0);
+                }
                 if split.0 > 0.0 {
                     let model = models.entry(call.model.clone()).or_default();
                     model.uncached += split.1;
@@ -1376,10 +1389,13 @@ pub(crate) fn summarize_calls(
         latest: latest.map(|call| {
             let mut prompt = LatestPrompt::from_call(call, catalog, &call.billing_provider);
             // Count every main request in the chat, excluding helpers.
+            let main: Vec<_> = calls.iter().filter(|c| !c.estimated).collect();
+            prompt.idle_after = crate::timeline::recorded_lifetime(&main);
             prompt.first = calls.iter().filter(|c| !c.estimated).nth(1).is_none();
             prompt
         }),
         cost: if priced_calls > 0 { Some(total_cost) } else { None },
+        active,
         ended: latest_ts,
         calls: Some(total_calls),
         input_tokens: Some(in_sum),
@@ -1656,7 +1672,7 @@ pub fn antigravity_detail(
     cache_path: Option<&Path>,
 ) -> Option<TokenDetail> {
     let sid = session.to_lowercase();
-    let db = antigravity_dbs(paths).remove(&sid)?;
+    let db = antigravity_dbs(paths).into_iter().find(|(id, _)| *id == sid)?.1;
     conversation_detail(&sid, paths, cache_path, &db)
 }
 
