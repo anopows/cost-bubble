@@ -31,12 +31,12 @@
       </section>
       <section id="overview">
         <button class="hero">
-          <span class="eyebrow">Today across apps</span>
+          <span class="eyebrow">Last 24 hours</span>
           <div class="amount">…</div>
           <span class="link"
             ><span id="count">Loading sessions…</span> <svg class="chev"><use href="#next" /></svg
           ></span>
-          <svg class="graph" style="display: none" viewBox="0 0 108 48" aria-label="Hourly spend today">
+          <svg class="graph" style="display: none" viewBox="0 0 108 48" aria-label="Hourly spend, last 24 hours">
             <defs>
               <linearGradient id="fade" x1="0" x2="0" y1="0" y2="1">
                 <stop stop-color="#bc93ff" stop-opacity=".58" />
@@ -185,6 +185,8 @@
             ><span class="price">…</span><svg class="chev"><use href="#next" /></svg
           ></span>
         </button>
+        <div class="sep" id="limits-divider" hidden></div>
+        <div id="limits" hidden></div>
         <div class="sep"></div>
         <button class="line setting" role="switch" aria-checked="true" id="show">
           <span class="icon"

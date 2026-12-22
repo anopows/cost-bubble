@@ -1,4 +1,5 @@
 import type { HudAppearance } from './appearance';
+import type { Burn, PlanLimits } from './limits';
 
 export type TokenTone = 'mint' | 'cyan' | 'yellow' | 'orange' | 'red';
 export type RowPart = 'title' | 'tokens' | 'price' | 'today' | 'cache';
@@ -63,6 +64,8 @@ export interface PillState {
   activeDetailPart: RowPart | null;
   hoveredRowId: string | null;
   breakdown: CostBreakdown | null;
+  limits?: PlanLimits | null;
+  burn?: Burn | null;
 }
 
 export interface BreakdownMetric {

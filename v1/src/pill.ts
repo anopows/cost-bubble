@@ -1,6 +1,7 @@
 import { applyAppearance } from './appearance';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { alerting, hourly, planNames, readingAge, usedPercent, windowNote } from './limits';
 import { CostBreakdown, DisplayRow, PillState, RowPart } from './types';
 
 const appEl = document.getElementById('app')!;
@@ -62,6 +63,36 @@ function hit(row: DisplayRow) {
   const rate = Number(((100 * last.cached) / last.input).toFixed(1));
   return rate === 60 && last.cached * 100 < last.input * 60 ? '&lt;60%' : rate + '%';
 }
+const gauge = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 12a6.3 6.3 0 1 1 10.8 0M8 9.6l2.7-3.2"/></svg>';
+const rise = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m1.8 11.4 4-4.3 2.7 2.6 5.4-5.6m-4 0h4v4"/></svg>';
+
+// One subscription or spend signal. Running out matters more than a fast hour.
+function pressure(s: PillState) {
+  const w = alerting(s.limits);
+  if (w) return {
+    icon: gauge, label: w.label, value: usedPercent(w), tone: w.level === 'critical' ? 'critical' : 'caution',
+    text: `${w.label} limit ${usedPercent(w)} used. ${windowNote(w, s.limits!.credits)}`,
+  };
+  if (s.burn?.hot) return {
+    icon: rise, label: '', value: hourly(s.burn), tone: 'caution', text: `High burn rate, ${hourly(s.burn)}`,
+  };
+  return null;
+}
+
+function limitRows(s: PillState) {
+  const plan = s.limits;
+  const hot = s.burn?.hot ? `<div class="kv burn-note"><span>High burn rate</span><b>${hourly(s.burn)}</b></div>` : '';
+  if (!plan) return hot && `<div class="limits">${hot}</div>`;
+  const alert = alerting(plan);
+  const age = readingAge(plan);
+  return `<div class="limits">
+    <span class="section-name">${planNames[plan.provider]} limits<small>${age}</small></span>
+    ${plan.windows.map((w) => `<div class="limit ${w.level}">
+      <span>${esc(w.label)}</span><span class="rank-bar"><i style="width:${w.used}%"></i></span><b>${usedPercent(w)}</b>
+      <small>${esc(windowNote(w, plan.credits))}</small></div>`).join('')}
+    ${hot}</div>`;
+}
+
 function usageChip(row: DisplayRow, s: PillState, fraction: number | null) {
   const used = metric(row.contextTokens);
   const pct = fraction === null ? '' : ' of ' + metric(row.contextWindow) + ' (' + Math.round(fraction * 100) + '%)';
@@ -74,19 +105,23 @@ function usageChip(row: DisplayRow, s: PillState, fraction: number | null) {
   const rate = !row.latest && row.cacheWarnPercent !== null ? row.cacheWarnPercent + '%' : hit(row);
   const cache = row.cacheIdle ? 'Cache idle, last hit rate' : warning ? 'Low cache reuse' : 'Cache';
   const amount = cost(row.amount, row.partial);
+  const extra = pressure(s);
+  const alerts = Number(!!tone) + Number(!!warning) + Number(!!extra);
   // Only shorten positive prices. Rounding down preserves a lower bound.
   const short = row.partial && row.amount.match(/^\$(\d{3,})\.\d{2}$/);
   const compact = short && fraction !== null && tone && warning
     ? '<span class="strip-short">' + cost('$' + short[1], row.partial) + '</span>'
     : '';
   return `<button class="twin usage-chip" data-provider="${s.provider}" data-row-id="${esc(row.id)}" data-part="title"
-      aria-label="This chat today, API estimate ${amount}, ${used} tokens${pct}, ${cache} ${rate}. Toggle usage breakdown" aria-expanded="${s.expanded}">
+      aria-label="This chat in the last 24 hours, API estimate ${amount}, ${used} tokens${pct}, ${cache} ${rate}.${extra ? ' ' + esc(extra.text) + '.' : ''} Toggle usage breakdown" aria-expanded="${s.expanded}">
     <span class="strip-price">${amount}</span>${compact}
-    <span class="strip-fallback">${tone || warning ? alert + (Number(!!tone) + Number(!!warning)) : 'Usage'}</span>
+    <span class="strip-fallback">${alerts ? alert + alerts : 'Usage'}</span>
     <i aria-hidden="true"></i>
     <span class="strip-tokens ${tone}"${fill}>${tone ? alert : ''}<span class="used">${used}</span>${compact ? '<span class="short-percent">' + Math.floor(fraction! * 100) + '%</span>' : ''}<small>tokens</small></span>
-    <i aria-hidden="true"></i>
-    <span class="strip-cache${warning ? ' caution' : ''}">${warning}<small>${row.cacheIdle ? 'Idle' : 'Cache'}</small><span>${rate}</span></span>
+    ${extra && !warning ? '' : `<i aria-hidden="true"></i>
+    <span class="strip-cache${warning ? ' caution' : ''}">${warning}<small>${row.cacheIdle ? 'Idle' : 'Cache'}</small><span>${rate}</span></span>`}
+    ${extra ? `<i aria-hidden="true"></i>
+    <span class="strip-limit ${extra.tone}">${extra.icon}<small>${esc(extra.label)}</small><span>${extra.value}</span></span>` : ''}
   </button>`;
 }
 
@@ -103,7 +138,7 @@ function fitChip(chip: HTMLElement) {
     chip.dataset.size = size;
   }
   if (chip.scrollWidth > chip.clientWidth ||
-      (chip.clientWidth <= 62 && chip.querySelector('.strip-fallback')?.textContent === '2')) {
+      (chip.clientWidth <= 62 && chip.querySelectorAll('.caution, .critical').length > 1)) {
     chip.dataset.size = 'fallback';
   }
   chip.style.justifyContent = '';
@@ -113,11 +148,11 @@ function signal(row: DisplayRow, s: PillState) {
   const draft = row.id === '__idle__';
   const loading = s.headerTotal === '…';
   const amount = cost(s.headerTotal, s.partial);
-  const label = loading ? 'Reading usage' : draft ? labels[s.provider] + ' · ' + amount + ' today · View chats' : 'Waiting for usage';
+  const label = loading ? 'Reading usage' : draft ? labels[s.provider] + ' · ' + amount + ' in the last 24 hours · View chats' : 'Waiting for usage';
   const chart = '<span class="signal-chart" aria-hidden="true"><i></i><i></i><i></i></span>';
   const body = loading ? '<span class="signal-ring"></span>' :
     !draft ? '<span class="signal-line"></span>' :
-    chart + '<span>Today</span>' + (s.headerTotal === '$0.00' || s.headerTotal === '—' ? '' : '<b>' + amount + '</b>');
+    chart + '<span>24h</span>' + (s.headerTotal === '$0.00' || s.headerTotal === '—' ? '' : '<b>' + amount + '</b>');
   return `<button class="twin signal" data-row-id="${esc(row.id)}" data-part="${draft ? 'today' : 'title'}"
     aria-label="${label}" aria-expanded="${s.expanded}">${body}</button>`;
 }
@@ -140,8 +175,8 @@ function twin(row: DisplayRow, s: PillState) {
   if (s.inline && (!active || (!row.latest && row.contextTokens == null &&
       (row.amount === '…' || (row.amount === '$0.00' && !row.calls))))) return signal(row, s);
   if (s.composer && !active) {
-    return `<button class="twin" data-row-id="__idle__" data-part="today" aria-label="${labels[s.provider]} · ${today} today · View chats">
-      <span class="strip-price"><b>${today}</b><small>today</small></span>
+    return `<button class="twin" data-row-id="__idle__" data-part="today" aria-label="${labels[s.provider]} · ${today} in the last 24 hours · View chats">
+      <span class="strip-price"><b>${today}</b><small>24h</small></span>
     </button>`;
   }
   if (s.composer) {
@@ -159,39 +194,44 @@ function twin(row: DisplayRow, s: PillState) {
     const mini = s.minimized;
     const gauge = fraction === null ? '' : `<i style="--fill:${fill}%"></i>`;
     const layers = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m2 5 6-3 6 3-6 3zM2 8l6 3 6-3M2 11l6 3 6-3"/></svg>';
+    const extra = pressure(s);
     const reuse = row.cacheIdle ? moon + '<span>Idle</span>' : layers + `<span>${hit(row)}</span>`;
     return `<div class="twin" ${attrs}>
       <span class="strip-price">
         <button data-part="price" aria-label="Session cost ${amount}"><b>${amount}</b></button>
-        <button data-part="today" aria-label="All sessions today ${today}"><small>${today} today</small></button>
+        <button data-part="today" aria-label="All sessions in the last 24 hours ${today}"><small>${today} 24h</small></button>
       </span>
       <button data-part="tokens" class="strip-tokens${fill >= 90 ? ' high' : ''}" aria-label="Context ${metric(used)} of ${metric(limit)} tokens ${percent}">
         ${gauge || (mini ? '<i style="--fill:0%"></i>' : '')}
         ${mini ? '' : `<span><b>${metric(used)}</b>${limit ? ` / ${metric(limit)}` : ''}</span>`}
         ${percent || mini ? `<strong>${percent || metric(used)}</strong>` : ''}
       </button>
-      <button data-part="cache" aria-label="${cache}" class="strip-cache${warning ? ' warning' : ''}">${mini ? reuse : moon + cache}</button>
+      ${extra && !warning
+        ? `<span class="strip-cache ${extra.tone}" role="img" aria-label="${esc(extra.text)}">${extra.icon}<span>${mini ? '' : esc(extra.label) + ' '}${extra.value}</span></span>`
+        : `<button data-part="cache" aria-label="${cache}" class="strip-cache${warning ? ' warning' : ''}">${mini ? reuse : moon + cache}</button>`}
     </div>`;
   }
-  return `<div class="twin${warning ? ' warned' : ''}" ${attrs}>
+  const extra = active && !warning ? pressure(s) : null;
+  return `<div class="twin${warning || extra ? ' warned' : ''}" ${attrs}>
     <span class="price-stack">
       <button data-part="${spend}"><b>${active ? cost(row.amount, row.partial) : 'New chat'}</b></button>
-      <button data-part="today"><small>of ${today} today</small></button>
+      <button data-part="today"><small>of ${today} 24h</small></button>
     </span>
     <button class="token-target" data-part="${active ? 'tokens' : 'today'}" aria-label="Context ${metric(row.contextTokens)} of ${metric(row.contextWindow)} tokens">
       <span class="meter"><i style="height:${100 * Math.max(0, Math.min(1, ratio))}%;background:var(--${row.tokenTone === 'mint' ? 'emerald' : row.tokenTone})"></i></span>
       <span class="token-stack"><b>${metric(row.contextTokens)}</b><small>${metric(row.contextWindow)}</small></span>
     </button>
-    ${warning ? `<button data-part="cache" class="alert">${warning}</button>` : ''}</div>`;
+    ${warning ? `<button data-part="cache" class="alert">${warning}</button>` : ''}
+    ${extra ? `<span class="alert" role="img" aria-label="${esc(extra.text)}">${esc(extra.label)} ${extra.value}</span>` : ''}</div>`;
 }
 const panelNames: Record<string, string> = {
-  mix: 'Chat cost', threads: 'Today', tokens: 'Context', cache: 'Cache',
+  mix: 'Chat cost', threads: 'Last 24 hours', tokens: 'Context', cache: 'Cache',
   models: 'Cost by model', drivers: 'Top requests', history: 'Thread details', agents: 'Agents', lifetimeAgents: 'Agents',
 };
 function panelTitle(s: PillState, row: DisplayRow) {
   if (page === 'main' && s.inline && row.id !== '__idle__') {
     return `<button class="day-link" data-row-id="${esc(s.rows[0].id)}" data-part="today">
-      <span>${labels[s.provider]} today</span><b>${cost(s.headerTotal, s.partial)} ›</b></button>`;
+      <span>${labels[s.provider]} · 24h</span><b>${cost(s.headerTotal, s.partial)} ›</b></button>`;
   }
   if (page === 'main') return '<b>Cost Bubble</b>';
   const paths: Record<string, string> = {
@@ -230,7 +270,7 @@ function contextPanel(row: DisplayRow, b: CostBreakdown | null) {
   }
   const input = latest ? '<div><b>Latest input</b>' + pair('Cached', exact(latest.cached)) +
     pair('New', exact(Math.max(0, latest.input - latest.cached))) + '</div>' : '';
-  const today = b?.tokens.length ? '<div><b>Chat today</b>' +
+  const today = b?.tokens.length ? '<div><b>Chat, last 24h</b>' +
     b.tokens.map((x) => pair(x.label, esc(x.value))).join('') + '</div>' : '';
   return meter + (input || today ? `<div class="stat-columns usage">${input}${today}</div>` : '');
 }
@@ -254,15 +294,15 @@ function threads(s: PillState) {
   const count = `${rows.length} session${rows.length === 1 ? '' : 's'}`;
   const total = cost(s.headerTotal, s.partial);
   const heading = s.composer
-    ? `<div class="thread-nav daily"><span class="hero-amount">${total} <small>today</small></span>${sort}</div>
+    ? `<div class="thread-nav daily"><span class="hero-amount">${total} <small>last 24h</small></span>${sort}</div>
       <div class="session-head"><span>${count}</span><span>Cache</span><span>Cost</span></div>`
-    : `<div class="thread-nav">${back()}${sort}</div>` + pair(`${labels[s.provider]} today · ${count}`, total);
+    : `<div class="thread-nav">${back()}${sort}</div>` + pair(`${labels[s.provider]}, last 24h · ${count}`, total);
   return (
     heading +
     '<div class="thread-list">' +
-    (rows.map(entry).join('') || `<p>${s.headerTotal === '…' ? 'Loading sessions…' : 'No recorded usage today'}</p>`) +
+    (rows.map(entry).join('') || `<p>${s.headerTotal === '…' ? 'Loading sessions…' : 'No usage in the last 24 hours'}</p>`) +
     (recent.length ? '<p>Other recent sessions</p>' + recent.map(entry).join('') : '') +
-    '</div>' + (s.composer ? '' : '<p>Select a cache hit rate or cost for details.</p>')
+    '</div>' + limitRows(s) + (s.composer ? '' : '<p>Select a cache hit rate or cost for details.</p>')
   );
 }
 function modelCosts(b: CostBreakdown) {
@@ -296,12 +336,12 @@ function inlineOverview(s: PillState, row: DisplayRow, b: CostBreakdown, sum: nu
     ? 100 * overhead / sum : null;
   const pct = share === null ? '' : share > 0 && share < 1 ? '&lt;1%' : Math.round(share) + '%';
   const warning = row.cacheWarnPercent != null;
-  const hint = warning ? `Low reuse · ${hit(row)}` : pct ? pct + ' of chat today' : 'Cache details ›';
+  const hint = warning ? `Low reuse · ${hit(row)}` : pct ? pct + ' of chat cost' : 'Cache details ›';
   const cache = first ? '<small>Cache</small><b>First recorded request</b>' :
     `<small>Cache miss cost</small><strong>${row.partial && overhead != null ? '≥ ' : ''}${money(overhead)}</strong><small>${hint}</small>`;
-  const chat = `<small>This chat today</small><strong>${cost(row.amount, row.partial)}</strong><small>${esc(b.lifetime || '—')} all time</small>`;
+  const chat = `<small>This chat · 24h</small><strong>${cost(row.amount, row.partial)}</strong><small>${esc(b.lifetime || '—')} all time</small>`;
   const meter = share === null ? '' : button('cache',
-    `<span class="miss-track"><i style="width:${share}%"></i></span><span class="sr-share">${pct} of this chat today</span>`, 'miss-share');
+    `<span class="miss-track"><i style="width:${share}%"></i></span><span class="sr-share">${pct} of this chat’s last 24 hours</span>`, 'miss-share');
   const estimate = miss == null ? '' : button('cache',
     `<span>Cache idle · Full miss estimate</span><b>+${money(miss)} ›</b>`, 'kv forecast');
   const max = Math.max(0, ...b.drivers.map(d => d.cost));
@@ -309,15 +349,17 @@ function inlineOverview(s: PillState, row: DisplayRow, b: CostBreakdown, sum: nu
     '<span class="section-name">Top drivers<span>›</span></span>' +
     b.drivers.slice(0, 3).map(d => `<span class="ranked"><span>${esc(d.label)}</span>
       <span class="rank-bar"><i style="width:${100 * d.cost / max}%"></i></span><b>${money(d.cost)}</b></span>`).join(''), 'driver-summary') : '';
+  const limits = limitRows(s);
+  const urgent = pressure(s);
   const nearLimit = row.contextWindow && row.contextTokens != null && row.contextTokens >= row.contextWindow * 0.9;
   const agents = b.subagents.length || b.lifetimeAgents?.length || b.reviewSummary;
   const tools = button('tokens', 'Context ›', 'context-link') +
     (agents ? button('agents', 'Agents ›', '') : '') + button('history', 'Details ›', '');
   return `<div class="split-overview">
     <div class="split-totals">${button('cache', cache, 'cache-info' + (warning ? ' low' : ''))}${button('mix', chat, 'chat-total')}</div>
-    ${meter}${estimate}
+    ${meter}${estimate}${urgent ? limits : ''}
     ${nearLimit ? '<p class="limit-note">Context is nearly full.' + (s.provider === 'codex' ? ' Codex may compact earlier messages.' : '') + '</p>' : ''}
-    ${drivers}${modelOverview(b, row.partial)}
+    ${drivers}${modelOverview(b, row.partial)}${urgent ? '' : limits}
     <div class="split-links">${tools}</div></div>`;
 }
 
@@ -327,11 +369,11 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
   const total = cost(s.headerTotal, s.partial);
   const current = `data-row-id="${esc(s.rows[0].id)}"`;
   if (row.id === '__idle__') {
-    return `<button class="kv summary" ${current} data-part="today"><span>Today’s chats</span><b>${total} ›</b></button>`;
+    return `<button class="kv summary" ${current} data-part="today"><span>Chats, last 24h</span><b>${total} ›</b></button>` + limitRows(s);
   }
   const header = `<div class="kv summary">
     <button data-row-id="${esc(row.id)}" data-part="price"><span>${row.current ? (s.composer ? 'This chat' : 'This thread') : esc(row.title)}</span><b>${cost(row.amount, row.partial)}</b></button>
-    <button ${current} data-part="today"><small>of ${total} today ›</small></button>
+    <button ${current} data-part="today"><small>of ${total} 24h ›</small></button>
   </div>`;
   if (s.composer && page === 'tokens') return contextPanel(row, b);
   if (!b) return header + '<p>Open a thread to see spend and context.</p>';
@@ -369,20 +411,20 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
         pair('Used', Math.round((used / limit) * 100) + '%') : '') +
       (latest ? '<p>Latest main call</p>' + pair('Cached input', exact(latest.cached)) +
         pair('New input', exact(Math.max(0, latest.input - latest.cached))) : '') +
-      (b.tokens.length ? '<p>Session tokens today</p>' + b.tokens.map((x) => pair(x.label, esc(x.value))).join('') : '')
+      (b.tokens.length ? '<p>Session tokens, last 24h</p>' + b.tokens.map((x) => pair(x.label, esc(x.value))).join('') : '')
     );
   }
   if (page === 'cache')
     return (
       heading('Cache') +
       (s.composer
-        ? `<div class="stat-columns rates">${rate(hit(row), 'latest')}${rate(hitToday, 'today')}</div>`
-        : pair('Cache hits today', hitToday) + pair('Latest main call', hit(row))) +
+        ? `<div class="stat-columns rates">${rate(hit(row), 'latest')}${rate(hitToday, '24h')}</div>`
+        : pair('Cache hits, 24h', hitToday) + pair('Latest main call', hit(row))) +
       pair(s.composer ? 'Cached · latest' : 'Cached input', exact(latest?.cached ?? null)) +
       (latest ? pair(s.composer ? 'New · latest' : 'New input', exact(Math.max(0, latest.input - latest.cached))) : '') +
-      b.cache.map((x) => pair(x.label + ' today', esc(x.value))).join('') +
+      b.cache.map((x) => pair(x.label + ' · 24h', esc(x.value))).join('') +
       overhead +
-      '<p>Already in today’s total. This estimates the extra cost of new input and cache writes over cache reads.</p>' +
+      '<p>Already in the 24-hour total. This estimates the extra cost of new input and cache writes over cache reads.</p>' +
       (miss !== null
         ? pair('Full miss estimate', money(miss)) +
           '<p>Extra cost to reprocess cached input. Excludes new text and output. Idle time doesn’t confirm expiry.</p>'
@@ -390,16 +432,16 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
     );
   if (page === 'models') {
     return modelCosts(b).map(m => `<div class="model-breakdown">
-      ${pair(esc(m.name), money(m.amount))}
+      ${pair(m.name, money(m.amount))}
       ${pair('New input and writes', money(m.uncached))}
       ${pair('Cache reads', money(m.cached))}
       ${pair('Output', money(m.output))}</div>`).join('') +
-      '<p>Today · Priced calls including agents.</p>';
+      '<p>Last 24 hours · Priced calls including agents.</p>';
   }
   if (page === 'history')
     return (
       back() +
-      pair('Today', cost(b.total, row.partial)) +
+      pair('Last 24 hours', cost(b.total, row.partial)) +
       pair('All time', esc(b.lifetime || '—')) +
       pair(
         'Context',
@@ -422,7 +464,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
     return (
       back() +
       (drivers.map((d) => pair((fmtClock(d.ts) || '') + ' · ' + d.label, money(d.cost))).join('') ||
-        '<p>No priced calls today</p>')
+        '<p>No priced calls in the last 24 hours</p>')
     );
   if (page === 'agents' || page === 'lifetimeAgents') {
     const all = page === 'lifetimeAgents';
@@ -430,7 +472,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
     const extra = all ? b.lifetimeExtra : b.extraSubagents;
     return (
       back() +
-      '<div class="period">' + button('agents', 'Today', all ? '' : 'chosen') +
+      '<div class="period">' + button('agents', '24 hours', all ? '' : 'chosen') +
       button('lifetimeAgents', 'All time', all ? 'chosen' : '') + '</div>' +
       pair('Main chat', money((all ? b.lifetimeMain : b.mainCost) ?? null)) +
       agents
@@ -440,7 +482,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
         )
         .join('') +
       (extra ? pair(extra.label, esc(extra.value)) : '') +
-      pair(all ? 'All time · API estimate' : 'Today · API estimate', all ? esc(b.lifetime || '—') : cost(b.total, row.partial)) +
+      pair(all ? 'All time · API estimate' : 'Last 24 hours · API estimate', all ? esc(b.lifetime || '—') : cost(b.total, row.partial)) +
       (all && b.reviewSummary ? pair(b.reviewSummary.label, esc(b.reviewSummary.value)) : '')
     );
   }
@@ -457,14 +499,14 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
         <small>${share}</small><b>${money(amount)}</b>`;
       return link ? button('agents', body, 'kv cost-share') : `<div class="kv cost-share">${body}</div>`;
     }).join('');
-    return `<div class="kv cost-total"><span class="hero-amount">${cost(row.amount, row.partial)} <small>today</small></span>
+    return `<div class="kv cost-total"><span class="hero-amount">${cost(row.amount, row.partial)} <small>last 24h</small></span>
       <small>${esc(b.lifetime || '—')} all time</small></div>` + bar +
       (rows || '<p>No cost split available</p>') + details;
   }
   if (page === 'mix')
     return (
       heading('Session cost') +
-      pair('Today', cost(row.amount, row.partial)) +
+      pair('Last 24 hours', cost(row.amount, row.partial)) +
       (segments.map(([label, v]) => label === 'Agents' && b.subagents.length
         ? button('agents', `<span>Agents ›</span><b>${money(v)}</b>`)
         : pair(label, money(v))).join('') || '<p>No cost split available</p>') +
@@ -484,11 +526,11 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
      ),
    )
    .join('')}</div>`
-    : `<p>${b.total === '…' ? 'Loading usage…' : b.total === '—' ? 'Pricing unavailable' : 'No priced calls today'}</p>`;
+    : `<p>${b.total === '…' ? 'Loading usage…' : b.total === '—' ? 'Pricing unavailable' : 'No priced calls in the last 24 hours'}</p>`;
   const warning = row.cacheIdle || row.cacheWarnPercent !== null;
   const cache = button(
     'cache',
-    `<span class="kv"><span>${row.cacheIdle ? 'Cache idle' : warning ? 'Low cache reuse' : 'Cache hits'}</span><b>${hitToday} today <small> · ${hit(row)} latest</small></b></span>
+    `<span class="kv"><span>${row.cacheIdle ? 'Cache idle' : warning ? 'Low cache reuse' : 'Cache hits'}</span><b>${hitToday} 24h <small> · ${hit(row)} latest</small></b></span>
  ${row.cacheIdle && miss !== null ? pair('Full miss estimate', money(miss)) : ''}${latest?.first ? '<span class="kv"><small>First recorded request · No previous comparison</small></span>' : overhead}`,
     warning ? 'cache-info warning' : 'cache-info',
   );
@@ -502,6 +544,7 @@ function panel(s: PillState, row: DisplayRow, b: CostBreakdown | null): string {
     (s.inline && row.cacheWarnPercent !== null
       ? '<p>Less than 60% of the latest large input was cached.</p>' : '') +
     cache +
+    limitRows(s) +
     (top
       ? button(
           'drivers',

@@ -35,6 +35,8 @@ const { webkit, chromium } = require('playwright-core'),
             return {
               hidden: false,
               zoom: 1,
+              limits: window.planLimits,
+              burn: window.planBurn,
               amount: window.t3 ? '$56.85' : '$36.85',
               hours: [
                 0, 0.1, 1, 0.1, 0, 1.6, 2.2, 0, 3, 0.9, 2, 4, 3.5, 0.7, 2, 1.6, 5, 4.8, 2, 1, 1.35,
@@ -131,7 +133,7 @@ const { webkit, chromium } = require('playwright-core'),
     await p.waitForFunction(h => window.trayHeight === h, height + 36);
     await p.setViewportSize({ width: 324, height: height + 36 });
     await agy.click();
-    assert.match(await p.innerText('#sessions'), /No recorded/);
+    assert.match(await p.innerText('#sessions'), /No usage in the last 24 hours/);
     await p.evaluate(() => {
       window.t3 = true;
       window.handlers['tray-open']({});
@@ -161,6 +163,27 @@ const { webkit, chromium } = require('playwright-core'),
       return el.scrollTop > 0 && el.scrollWidth === el.clientWidth;
     }));
     await p.click('#back');
+    // Both plans with alerts must still fit under the native height cap.
+    assert(await p.isHidden('#limits'));
+    await p.evaluate(() => {
+      const now = Date.now() / 1000;
+      const w = (label, used, level) => ({ label, used, level, resetsAt: now + 7200, runsOutAt: null });
+      window.planBurn = { recent: 4.5, typical: 1, hot: true };
+      window.planLimits = [
+        { provider: 'codex', observedAt: now - 90000, credits: true, windows: [w('5-hour', 0, 'ok'), w('Weekly', 100, 'critical')] },
+        { provider: 'claude', observedAt: now, credits: false, windows: [w('5-hour', 78, 'warning'), w('Weekly', 8, 'ok')] },
+      ];
+      window.handlers['tray-open']({});
+    });
+    await p.waitForSelector('#limits .window');
+    assert.equal(await p.locator('.window').count(), 4);
+    assert.match(await p.innerText('#limits'), /\$18\/h[^]*25 h ago[^]*On paid credits[^]*78%/);
+    await p.waitForFunction((h) => window.trayHeight > h + 100, fullHeight);
+    const withLimits = await p.evaluate(() => window.trayHeight);
+    assert(withLimits <= 720, 'height ' + withLimits);
+    await p.setViewportSize({ width: 324, height: withLimits });
+    assert(await p.locator('#quit').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+    if (process.env.PREVIEW) await p.screenshot({ path: process.env.PREVIEW.replace('.png', '-limits.png') });
     await p.click('#show');
     await p.click('#plus');
     await p.click('#minus');

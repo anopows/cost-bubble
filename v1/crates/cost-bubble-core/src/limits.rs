@@ -1,0 +1,409 @@
+//! Subscription limits that Codex and Claude Code already record locally.
+//! Reads their last reported percentages. Sends no requests and never touches
+//! credentials, so a reading is only as recent as the provider's last update.
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::local_usage::{self, parse_timestamp_str, parse_timestamp_value};
+use crate::AppPaths;
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Ok,
+    Warning,
+    Critical,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitWindow {
+    pub label: String,
+    /// Percent of the allowance used, 0 to 100.
+    pub used: f64,
+    pub resets_at: Option<f64>,
+    /// Set only when the average pace so far would exhaust the window early.
+    pub runs_out_at: Option<f64>,
+    pub level: Level,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanLimits {
+    pub provider: &'static str,
+    pub observed_at: f64,
+    pub windows: Vec<LimitWindow>,
+    /// Paid credits keep the provider working after a window is used up.
+    pub credits: bool,
+}
+
+impl PlanLimits {
+    /// The window most worth showing when there is room for one.
+    pub fn tightest(&self) -> Option<&LimitWindow> {
+        self.windows.iter().max_by(|a, b| {
+            a.level.cmp(&b.level).then(a.used.total_cmp(&b.used))
+        })
+    }
+}
+
+/// A provider's reading before it is compared with the current time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reading {
+    observed_at: f64,
+    windows: Vec<RawWindow>,
+    credits: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct RawWindow {
+    label: String,
+    used: f64,
+    resets_at: Option<f64>,
+    seconds: Option<f64>,
+}
+
+fn window_label(minutes: i64) -> String {
+    match minutes {
+        10_080 => "Weekly".into(),
+        m if m >= 1440 && m % 1440 == 0 => format!("{}-day", m / 1440),
+        m if m >= 60 && m % 60 == 0 => format!("{}-hour", m / 60),
+        m => format!("{m}-minute"),
+    }
+}
+
+impl RawWindow {
+    fn at(&self, observed_at: f64, now: f64) -> LimitWindow {
+        // Usage only grows within a window, so an old reading stays a lower
+        // bound until the reset. Afterwards it says nothing about the new one.
+        if self.resets_at.is_some_and(|r| r <= now) {
+            return LimitWindow {
+                label: self.label.clone(),
+                used: 0.0,
+                resets_at: None,
+                runs_out_at: None,
+                level: Level::Ok,
+            };
+        }
+        let used = self.used.clamp(0.0, 100.0);
+        let runs_out_at = self.resets_at.zip(self.seconds).and_then(|(reset, seconds)| {
+            let start = reset - seconds;
+            let elapsed = observed_at - start;
+            // A single burst at the start of a window is not a pace.
+            if used <= 0.0 || used >= 100.0 || elapsed < seconds * 0.1 {
+                return None;
+            }
+            let end = start + elapsed * 100.0 / used;
+            (end > now && end < reset).then_some(end)
+        });
+        let level = if used >= 90.0 {
+            Level::Critical
+        } else if used >= 75.0 || (used >= 50.0 && runs_out_at.is_some()) {
+            Level::Warning
+        } else {
+            Level::Ok
+        };
+        LimitWindow { label: self.label.clone(), used, resets_at: self.resets_at, runs_out_at, level }
+    }
+}
+
+impl Reading {
+    pub fn at(&self, provider: &'static str, now: f64) -> PlanLimits {
+        PlanLimits {
+            provider,
+            observed_at: self.observed_at,
+            windows: self.windows.iter().map(|w| w.at(self.observed_at, now)).collect(),
+            credits: self.credits,
+        }
+    }
+}
+
+// Deserialize only these fields. The file also holds account details.
+#[derive(Deserialize)]
+struct ClaudeState {
+    #[serde(rename = "cachedUsageUtilization")]
+    usage: Option<ClaudeUsage>,
+    #[serde(rename = "oauthAccount")]
+    account: Option<ClaudeAccount>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeAccount {
+    #[serde(rename = "accountUuid")]
+    id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeUsage {
+    #[serde(rename = "fetchedAtMs")]
+    fetched_at_ms: f64,
+    #[serde(rename = "accountUuid")]
+    account: Option<String>,
+    utilization: Value,
+}
+
+/// `Err` means the file could not be read right now, so keep the last reading.
+pub fn claude(paths: &AppPaths) -> Result<Option<Reading>, ()> {
+    let path = paths.claude_state_file();
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(path).map_err(|_| ())?;
+    let state: ClaudeState = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    let Some(usage) = state.usage else { return Ok(None) };
+    // Never show one account's limits after switching to another.
+    let current = state.account.and_then(|a| a.id);
+    if usage.account.is_some() && current.is_some() && usage.account != current {
+        return Ok(None);
+    }
+    let u = &usage.utilization;
+    let reset = |v: &Value| v["resets_at"].as_str().and_then(parse_timestamp_str);
+    let seconds = |group: &str| match group {
+        "session" => Some(5.0 * 3600.0),
+        "weekly" => Some(7.0 * 86_400.0),
+        _ => None,
+    };
+    let mut windows = Vec::new();
+    for limit in u["limits"].as_array().into_iter().flatten() {
+        let Some(used) = limit["percent_precise"].as_f64().or_else(|| limit["percent"].as_f64()) else {
+            continue;
+        };
+        let group = limit["group"].as_str().unwrap_or_default();
+        let label = match (limit["kind"].as_str(), group) {
+            (_, "session") => "5-hour".to_string(),
+            (Some("weekly_all"), _) => "Weekly".to_string(),
+            (_, "weekly") => {
+                let scope = &limit["scope"];
+                let name = scope["model"]["display_name"].as_str()
+                    .or_else(|| scope["display_name"].as_str())
+                    .or_else(|| scope.as_str());
+                name.map_or_else(|| "Weekly, other".to_string(), |n| format!("Weekly {n}"))
+            }
+            _ => continue,
+        };
+        windows.push(RawWindow { label, used, resets_at: reset(limit), seconds: seconds(group) });
+    }
+    if windows.is_empty() {
+        for (key, label, group) in [
+            ("five_hour", "5-hour", "session"),
+            ("seven_day", "Weekly", "weekly"),
+            ("seven_day_opus", "Weekly Opus", "weekly"),
+            ("seven_day_sonnet", "Weekly Sonnet", "weekly"),
+        ] {
+            let w = &u[key];
+            if let Some(used) = w["utilization_precise"].as_f64().or_else(|| w["utilization"].as_f64()) {
+                windows.push(RawWindow { label: label.into(), used, resets_at: reset(w), seconds: seconds(group) });
+            }
+        }
+    }
+    Ok((!windows.is_empty()).then(|| Reading {
+        observed_at: usage.fetched_at_ms / 1000.0,
+        windows,
+        credits: u["extra_usage"]["is_enabled"].as_bool() == Some(true)
+            && u["extra_usage"]["spend_limit_reached"].as_bool() != Some(true),
+    }))
+}
+
+const TAIL: u64 = 2 * 1024 * 1024;
+
+fn codex_reading(line: &str) -> Option<Reading> {
+    let event: Value = serde_json::from_str(line).ok()?;
+    let limits = &event["payload"]["rate_limits"];
+    // Other IDs are separate allowances for individual models or features.
+    if !matches!(limits["limit_id"].as_str(), None | Some("codex")) {
+        return None;
+    }
+    let windows: Vec<_> = ["primary", "secondary"].iter().filter_map(|slot| {
+        let w = &limits[slot];
+        // Plans put the weekly window in either slot. Trust its length.
+        let minutes = w["window_minutes"].as_i64().filter(|m| *m > 0)?;
+        Some(RawWindow {
+            label: window_label(minutes),
+            used: w["used_percent"].as_f64()?,
+            resets_at: w["resets_at"].as_f64(),
+            seconds: Some(minutes as f64 * 60.0),
+        })
+    }).collect();
+    let credits = &limits["credits"];
+    (!windows.is_empty()).then_some(Reading {
+        observed_at: parse_timestamp_value(event.get("timestamp"))?,
+        windows,
+        credits: credits["unlimited"].as_bool() == Some(true) || credits["has_credits"].as_bool() == Some(true),
+    })
+}
+
+fn last_codex_reading(path: &Path) -> Option<Reading> {
+    let mut file = File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(size.saturating_sub(TAIL))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(TAIL).read_to_end(&mut bytes).ok()?;
+    String::from_utf8_lossy(&bytes).lines().rev()
+        .filter(|line| line.contains("\"rate_limits\":{"))
+        .find_map(codex_reading)
+}
+
+/// Every request reports the account's current usage, so the newest one wins.
+pub fn codex(paths: &AppPaths) -> Option<Reading> {
+    let mut files: Vec<_> = local_usage::codex_sources(&paths.codex_home).into_keys()
+        .filter(|p| p.ends_with(".jsonl"))
+        .filter_map(|p| {
+            let modified = std::fs::metadata(&p).ok()?.modified().ok()?;
+            Some((modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64(), p))
+        })
+        .collect();
+    files.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut best: Option<Reading> = None;
+    for (modified, path) in files.into_iter().take(24) {
+        if best.as_ref().is_some_and(|b| b.observed_at > modified + 2.0) {
+            break;
+        }
+        if let Some(next) = last_codex_reading(Path::new(&path)) {
+            if best.as_ref().is_none_or(|b| next.observed_at > b.observed_at) {
+                best = Some(next);
+            }
+        }
+    }
+    best
+}
+
+/// Spend during the last 15 minutes against the usual active quarter hour.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Burn {
+    pub recent: f64,
+    pub typical: Option<f64>,
+    pub hot: bool,
+}
+
+pub const BURN_SECONDS: f64 = 900.0;
+
+pub fn burn(costs: &[(f64, f64)], now: f64) -> Burn {
+    let mut slots = [0.0; 96];
+    for &(ts, cost) in costs {
+        // Clock skew can put the newest call slightly in the future.
+        let age = (now - ts).max(0.0) / BURN_SECONDS;
+        if age < 96.0 {
+            slots[age as usize] += cost;
+        }
+    }
+    let mut active: Vec<_> = slots[1..].iter().copied().filter(|v| *v > 0.0).collect();
+    active.sort_by(f64::total_cmp);
+    let typical = (active.len() >= 4).then(|| active[active.len() / 2]);
+    let recent = slots[0];
+    // Small spikes are normal. Without a baseline only flag a clearly high rate.
+    let hot = recent >= typical.map_or(10.0, |t| (3.0 * t).max(5.0));
+    Burn { recent, typical, hot }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const HOUR: f64 = 3600.0;
+
+    fn window(used: f64, elapsed_hours: f64, now_offset: f64) -> LimitWindow {
+        let (start, now) = (1_800_000_000.0, 1_800_000_000.0 + elapsed_hours * HOUR);
+        RawWindow { label: "5-hour".into(), used, resets_at: Some(start + 5.0 * HOUR), seconds: Some(5.0 * HOUR) }
+            .at(now, now + now_offset)
+    }
+
+    #[test]
+    fn warns_near_the_limit_or_when_the_pace_runs_out_early() {
+        for (used, elapsed, level, early) in [
+            (30.0, 2.5, Level::Ok, false),
+            (60.0, 2.0, Level::Warning, true), // Runs out after 3h20.
+            (60.0, 4.0, Level::Ok, false),
+            (40.0, 1.0, Level::Ok, true), // Shown in the panel, too early to alert.
+            (45.0, 0.2, Level::Ok, false),
+            (80.0, 4.9, Level::Warning, false),
+            (90.0, 4.9, Level::Critical, false),
+            (100.0, 3.0, Level::Critical, false),
+        ] {
+            let w = window(used, elapsed, 0.0);
+            assert_eq!((w.level, w.runs_out_at.is_some()), (level, early), "{used}% after {elapsed}h");
+        }
+        let end = window(60.0, 2.0, 0.0).runs_out_at.unwrap();
+        assert!((end - 1_800_000_000.0 - 12_000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_stale_reading_holds_until_the_reset_only() {
+        assert_eq!(window(95.0, 2.0, 2.9 * HOUR).level, Level::Critical);
+        let after = window(95.0, 2.0, 3.0 * HOUR);
+        assert_eq!((after.used, after.level, after.resets_at), (0.0, Level::Ok, None));
+        // A projected time in the past is no longer a projection.
+        assert_eq!(window(60.0, 2.0, 1.5 * HOUR).runs_out_at, None);
+    }
+
+    #[test]
+    fn codex_uses_the_newest_reading_and_the_window_length() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = AppPaths::for_test_home(home.path());
+        let dir = paths.codex_home.join("sessions/2026/12/11");
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = |ts: &str, id: &str, primary: Value, secondary: Value| json!({
+            "type":"event_msg","timestamp":ts,"payload":{"type":"token_count","info":null,"rate_limits":{
+                "limit_id":id,"primary":primary,"secondary":secondary,
+                "credits":{"has_credits":true,"unlimited":false}}}}).to_string();
+        let w = |used: f64, minutes: i64| json!({"used_percent":used,"window_minutes":minutes,"resets_at":1_797_000_000});
+        std::fs::write(dir.join("a.jsonl"), [
+            line("2026-12-11T10:00:00Z", "codex", w(10.0, 300), w(20.0, 10080)),
+            line("2026-12-11T12:00:00Z", "codex", w(55.0, 300), w(21.0, 10080)),
+            line("2026-12-11T12:01:00Z", "other_model", w(99.0, 300), Value::Null),
+        ].join("\n")).unwrap();
+        std::fs::write(dir.join("b.jsonl"), line("2026-12-11T11:00:00Z", "codex", w(90.0, 10080), Value::Null)).unwrap();
+        let r = codex(&paths).unwrap().at("codex", 1_796_990_500.0);
+        assert_eq!(r.windows.iter().map(|w| (w.label.as_str(), w.used)).collect::<Vec<_>>(),
+            [("5-hour", 55.0), ("Weekly", 21.0)]);
+        assert!(r.credits);
+        std::fs::remove_file(dir.join("a.jsonl")).unwrap();
+        assert_eq!(codex(&paths).unwrap().windows[0].label, "Weekly");
+    }
+
+    #[test]
+    fn claude_reads_plan_usage_for_the_signed_in_account_only() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = AppPaths::for_test_home(home.path());
+        assert_eq!(claude(&paths), Ok(None));
+        let mut state = json!({"oauthAccount":{"accountUuid":"a"},"cachedUsageUtilization":{
+            "fetchedAtMs":1_797_000_000_000_i64,"accountUuid":"a","utilization":{
+                "five_hour":{"utilization":81,"resets_at":"2026-12-11T15:00:00+00:00"},
+                "seven_day":{"utilization":8,"utilization_precise":7.7,"resets_at":null},
+                "seven_day_opus":null,"extra_usage":{"is_enabled":false}}}});
+        let write = |v: &Value| std::fs::write(paths.claude_state_file(), v.to_string()).unwrap();
+        write(&state);
+        let r = claude(&paths).unwrap().unwrap();
+        assert_eq!(r.windows.iter().map(|w| (w.label.as_str(), w.used)).collect::<Vec<_>>(),
+            [("5-hour", 81.0), ("Weekly", 7.7)]);
+        state["cachedUsageUtilization"]["utilization"]["limits"] = json!([
+            {"kind":"session","group":"session","percent":82,"resets_at":null},
+            {"kind":"weekly_scoped","group":"weekly","percent":40,"resets_at":null,"scope":{"model":{"display_name":"Opus"}}}]);
+        write(&state);
+        let r = claude(&paths).unwrap().unwrap();
+        assert_eq!(r.windows.iter().map(|w| (w.label.as_str(), w.used)).collect::<Vec<_>>(),
+            [("5-hour", 82.0), ("Weekly Opus", 40.0)]);
+        state["oauthAccount"]["accountUuid"] = json!("b");
+        write(&state);
+        assert_eq!(claude(&paths), Ok(None));
+        std::fs::write(paths.claude_state_file(), "{\"partial").unwrap();
+        assert_eq!(claude(&paths), Err(()));
+    }
+
+    #[test]
+    fn burn_compares_the_last_quarter_hour_with_active_ones() {
+        let now = 1_800_000_000.0;
+        let past: Vec<_> = (1..=8).map(|i| (now - i as f64 * 1000.0, 1.0)).collect();
+        let with = |cost| [past.clone(), vec![(now - 60.0, cost)]].concat();
+        assert!(!burn(&with(4.5), now).hot);
+        assert!(burn(&with(5.0), now).hot);
+        assert!(!burn(&past, now).hot);
+        assert!(!burn(&[(now, 9.0)], now).hot);
+        assert!(burn(&[(now + 5.0, 10.0)], now).hot);
+        assert!(!burn(&[(now - 90_000.0, 50.0)], now).hot);
+    }
+}

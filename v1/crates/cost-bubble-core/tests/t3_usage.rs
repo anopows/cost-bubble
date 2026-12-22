@@ -90,7 +90,7 @@ fn local_t3_smoke() {
     assert!(!today.is_empty() && !detail.is_empty());
 }
 
-use chrono::{Local, TimeZone, Timelike};
+use chrono::{Local, TimeZone};
 use rusqlite::Connection;
 use serde_json::json;
 use std::fs;
@@ -257,14 +257,11 @@ fn exclusive_native_ownership_multi_driver_switch_and_cross_provider_folding() {
         4. * astra + 2. * claude + neon,
     );
     close(daily.hours.iter().sum(), expected);
-    close(
-        daily.hours[Local.timestamp_opt(now() as i64, 0).unwrap().hour() as usize],
-        expected,
-    );
+    close(daily.hours[23], expected);
     let mut hours = [0.; 24];
     for app in t3_usage::APPS {
         assert_eq!(
-            engine.today_with_hours(app, now(), &mut hours),
+            engine.recent_with_hours(app, now(), &mut hours),
             daily.sessions[app]
         );
     }
@@ -343,7 +340,7 @@ fn missing_execution_and_unpriced_models_are_never_verified_zero() {
 }
 
 #[test]
-fn cached_calls_repartition_with_projection_changes_and_local_hours() {
+fn cached_calls_repartition_with_projection_changes_and_rolling_hours() {
     let (_tmp, paths, db) = setup();
     db.execute_batch(
         r#"
@@ -379,8 +376,8 @@ fn cached_calls_repartition_with_projection_changes_and_local_hours() {
     assert_eq!(after.sessions["codex"]["switch"].calls, Some(1));
     assert_eq!(after.sessions["t3code"]["switched"].calls, Some(1));
     assert_eq!(after.hours, before.hours);
-    close(after.hours[9], after.summary.codex.unwrap().cost.unwrap());
-    close(after.hours[12], after.summary.t3code.unwrap().cost.unwrap());
+    close(after.hours[21], after.summary.codex.unwrap().cost.unwrap());
+    close(after.hours[23], after.summary.t3code.unwrap().cost.unwrap());
     close(after.hours.iter().sum(), before.summary.total.cost.unwrap());
 }
 

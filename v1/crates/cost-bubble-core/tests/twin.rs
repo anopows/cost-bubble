@@ -47,7 +47,7 @@ fn only_known_account_scoped_guardian_calls_are_free() {
 }
 
 #[test]
-fn claude_day_and_latest_ignore_older_turns_and_helper_recency() {
+fn claude_recent_and_latest_ignore_older_turns_and_helper_recency() {
     let temp = TempDir::new().unwrap();
     let paths = AppPaths::for_test_home(temp.path());
     let dir = paths.claude_projects_dir().join("project");
@@ -71,11 +71,11 @@ fn claude_day_and_latest_ignore_older_turns_and_helper_recency() {
         .timestamp() as f64;
     let report =
         |scope| local_usage::session_report("claude", &paths, scope, Some(now), &prices, None);
-    let today = &report("today")["chat"];
+    let today = &report("24h")["chat"];
     assert_eq!(today.calls, Some(2));
     let mut engine = cost_bubble_core::SessionEngine::new(paths.clone(), false);
     let mut hours = [0.0; 24];
-    let menu = engine.today_with_hours("claude", now, &mut hours);
+    let menu = engine.recent_with_hours("claude", now, &mut hours);
     assert_eq!(menu["chat"].cost, today.cost);
     assert_eq!(hours.iter().filter(|&&v| v > 0.0).count(), 1);
     assert!((hours.iter().sum::<f64>() - today.cost.unwrap()).abs() < 1e-9);
@@ -91,7 +91,7 @@ fn claude_day_and_latest_ignore_older_turns_and_helper_recency() {
 
     let tomorrow = now + 86_400.0;
     let next_day =
-        local_usage::session_report("claude", &paths, "today", Some(tomorrow), &prices, None);
+        local_usage::session_report("claude", &paths, "24h", Some(tomorrow), &prices, None);
     assert!(!next_day.contains_key("chat"));
     let lifetime = report("lifetime");
     let retained = cost_bubble_core::Usage::latest_prompt(next_day.get("chat"), lifetime.get("chat"));
@@ -209,20 +209,22 @@ fn resumed_metadata_does_not_reclassify_previous_calls() {
 }
 
 #[test]
-fn duplicated_project_and_cross_midnight_helper_reconcile() {
+fn duplicated_project_and_helpers_reconcile_across_the_24_hour_window() {
     let temp = TempDir::new().unwrap();
     let paths = AppPaths::for_test_home(temp.path());
     let prices = pricing::load_bundled_snapshot();
     let today = chrono::Local::now().date_naive().and_hms_opt(12, 0, 0).unwrap()
         .and_local_timezone(chrono::Local).unwrap();
-    let yesterday = today - chrono::Duration::days(1);
+    // Yesterday evening is still recent. The same time yesterday has aged out.
+    let evening = today - chrono::Duration::hours(13);
+    let yesterday = today - chrono::Duration::hours(25);
     let request = |id, ts: chrono::DateTime<chrono::Local>, tokens| {
         json!({"type":"assistant","requestId":id,"sessionId":"chat","timestamp":ts.to_rfc3339(),
              "message":{"model":"claude-opus-4-6","usage":{"input_tokens":tokens,"output_tokens":0}}})
     };
     let main = request("main", today, 10000);
     let one = request("one", yesterday, 100000);
-    let two = request("two", today, 20000);
+    let two = request("two", evening, 20000);
     let three = request("three", today, 20000);
     let now = Some(today.timestamp() as f64);
     let report = |period| local_usage::session_report("claude", &paths, period, now, &prices, None);
@@ -231,7 +233,7 @@ fn duplicated_project_and_cross_midnight_helper_reconcile() {
         fs::create_dir_all(dir.join("chat/subagents")).unwrap();
         fs::write(dir.join("chat.jsonl"), format!("{main}\n")).unwrap();
         fs::write(dir.join("chat/subagents/agent-one.jsonl"), format!("{one}\n{two}\n{three}\n")).unwrap();
-        for (scope, calls, agent, total) in [("today", 2, 0.20, 0.25), ("lifetime", 3, 0.70, 0.75)] {
+        for (scope, calls, agent, total) in [("24h", 2, 0.20, 0.25), ("lifetime", 3, 0.70, 0.75)] {
             let usage = &report(scope)["chat"];
             assert_eq!(usage.agents.len(), 1);
             assert_eq!(usage.agents[0].calls, Some(calls));
@@ -244,7 +246,7 @@ fn duplicated_project_and_cross_midnight_helper_reconcile() {
         assert_eq!(cost_bubble_core::session_cost::claude_detail(&paths, "chat").unwrap().context, Some(10000));
     }
     fs::write(paths.claude_projects_dir().join("b/chat.jsonl"), format!("{two}\n")).unwrap();
-    assert_eq!(report("today")["chat"].cost, None);
+    assert_eq!(report("24h")["chat"].cost, None);
     assert_eq!(local_usage::daily_summary(&paths, now, &prices, None).total.cost, None);
 }
 

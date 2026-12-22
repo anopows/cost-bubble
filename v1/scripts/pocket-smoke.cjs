@@ -195,7 +195,7 @@ const assert = require('node:assert');
 
         if (i === 0 && zoom === 1) {
           await p.locator('.cache-info').click();
-          assert((await p.locator('.pocket').innerText()).includes('Already in today’s total'));
+          assert((await p.locator('.pocket').innerText()).includes('Already in the 24-hour total'));
           await p.locator('.back').click();
           await select('.summary [data-part="today"]', 'a', 'today');
           assert.equal(await p.locator('.thread-entry').count(), 2);
@@ -226,7 +226,7 @@ const assert = require('node:assert');
           assert((await p.locator('.pocket').innerText()).includes('$62.10'));
         } else if ((i === 1 || i === 2) && zoom === 1) {
           await select('.alert', 'a', 'cache');
-          assert((await p.locator('.pocket').innerText()).includes('Cache hits today'));
+          assert((await p.locator('.pocket').innerText()).includes('Cache hits, 24h'));
         }
       }
     }
@@ -467,7 +467,7 @@ const assert = require('node:assert');
         assert((await p.locator('.twin').getAttribute('aria-label')).startsWith(label + ' ·'));
       }
       const text = await p.locator('.twin').innerText();
-      assert(text.includes(state.headerTotal) && text.includes('today'));
+      assert(text.includes(state.headerTotal) && text.includes('24h'));
       assert(!/New chat|Cache|—|%/.test(text));
       state.expanded = true;
       state.stripOffset = Math.round(336 * zoom) - width;
@@ -475,7 +475,7 @@ const assert = require('node:assert');
       await check(['new chat expanded', zoom]);
       const strip = await p.locator('.twin-line').boundingBox();
       assert(Math.abs(strip.x + strip.width - p.viewportSize().width + 1) < 1);
-      assert((await p.locator('.summary').innerText()).includes('Today’s chats'));
+      assert((await p.locator('.summary').innerText()).includes('Chats, last 24h'));
       await select('.twin', '__idle__', 'today');
       assert(await p.locator('.thread-entry').isVisible());
     }
@@ -503,7 +503,7 @@ const assert = require('node:assert');
     assert.equal(await p.locator('.signal-ring').evaluate(el => getComputedStyle(el).opacity), '1');
     state.headerTotal = '$0.00';
     await emit(134, 26);
-    assert.equal(await p.locator('.signal').innerText(), 'Today');
+    assert.equal(await p.locator('.signal').innerText(), '24h');
     state.headerTotal = '$28.90';
     await emit(60, 26);
     await check('narrow draft');
@@ -752,6 +752,73 @@ const assert = require('node:assert');
     await emit(336,300);
     assert.match(await p.innerText('.model-legend'), /Other/);
     await check('many models');
+    // Limits stay quiet in the panel until one needs attention in the chip.
+    const now = Date.now() / 1000;
+    const limit = (label, used, level = 'ok', extra = {}) =>
+      ({ label, used, level, resetsAt: now + 7200, runsOutAt: null, ...extra });
+    const chip = p.locator('.usage-chip');
+    row.cacheWarnPercent = null;
+    row.cacheIdle = false;
+    state.limits = { provider: 'codex', observedAt: now, credits: false,
+      windows: [limit('5-hour', 31), limit('Weekly', 8)] };
+    await emit(420, 300);
+    await check('limits');
+    assert.equal(await p.locator('.limit').count(), 2);
+    assert.match(await p.innerText('.limits'), /31%[^]*Resets/);
+    assert.equal(await chip.locator('.strip-limit').count(), 0);
+    state.limits.windows[0] = limit('5-hour', 92, 'critical', { runsOutAt: now + 1800 });
+    await emit(420, 300);
+    assert.match(await p.innerText('.limit.critical'), /92%[^]*Runs out about/);
+    // An urgent limit moves above the cost drivers.
+    assert(await p.evaluate(() => !!(document.querySelector('.limits').compareDocumentPosition(
+      document.querySelector('.driver-summary')) & Node.DOCUMENT_POSITION_FOLLOWING)));
+    state.limits.windows[1] = limit('Weekly', 100, 'critical', { resetsAt: now + 3 * 86400 });
+    await emit(420, 300);
+    assert.match(await p.innerText('.limits'), /Limit reached · resets \w{3} /);
+    state.limits.credits = true;
+    state.limits.observedAt = now - 25 * 3600;
+    await emit(420, 300);
+    assert.match(await p.innerText('.limits'), /25 h ago[^]*On paid credits/);
+    state.expanded = false;
+    state.activeDetailRowId = state.activeDetailPart = null;
+    state.stripOffset = 0;
+    state.limits.windows = [limit('5-hour', 92, 'critical')];
+    for (const w of [310, 210, 139, 60]) {
+      for (const low of [null, 19]) {
+        row.cacheWarnPercent = low;
+        await emit(w, 28);
+        await check(['limit chip', w, low]);
+        if (w === 60) {
+          assert.match(await chip.innerText(), low ? /^2$/ : /92%|^1$/);
+          continue;
+        }
+        assert.match(await chip.locator('.strip-limit').innerText(), w === 310 && !low ? /5-hour\s*92%/ : /92%/);
+        // A healthy cache rate gives up its place. A cache warning does not.
+        assert.equal(await chip.locator('.strip-cache').count(), low ? 1 : 0);
+      }
+    }
+    row.cacheWarnPercent = null;
+    assert.match(await chip.getAttribute('aria-label'), /5-hour limit 92% used/);
+    state.limits.windows = [limit('5-hour', 31)];
+    state.burn = { recent: 4.5, typical: 1, hot: true };
+    await emit(310, 28);
+    assert.equal(await chip.locator('.strip-limit').innerText(), '$18/h');
+    state.inline = false;
+    await emit(420, 36);
+    await check('limit strip');
+    assert.match(await p.locator('.strip-cache').innerText(), /18\/h/);
+    state.composer = false;
+    await emit(252, 39);
+    await check('limit bubble');
+    assert.match(await p.locator('.alert').innerText(), /18\/h/);
+    state.composer = state.inline = true;
+    state.burn = state.limits = null;
+    await emit(310, 28);
+    state.expanded = true;
+    state.activeDetailRowId = 'a';
+    state.activeDetailPart = 'title';
+    await emit(420, 300);
+    assert.equal(await p.locator('.limits').count(), 0);
     await select('.day-link', 'a', 'today', 420);
     assert(await p.locator('.thread-list').isVisible());
     assert.deepEqual(errors, []);

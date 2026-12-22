@@ -1,10 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { Burn, hourly, planNames, PlanLimits, readingAge, usedPercent, windowNote } from './limits';
 import './tray.css';
 
 type Row = { title: string; amount: string; cost: number | null };
 type Group = { name: string; amount: string; rows: Row[] };
-type Snapshot = { amount: string; groups: Group[]; hours: number[]; hidden: boolean; zoom: number };
+type Snapshot = { amount: string; groups: Group[]; hours: number[]; limits?: PlanLimits[]; burn?: Burn; hidden: boolean; zoom: number };
 
 const $ = (selector: string) => document.querySelector<HTMLElement>(selector)!;
 const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
@@ -19,6 +20,39 @@ function settings(hidden: boolean, zoom: number) {
   $('#scale').textContent = Math.round(100 * zoom) + '%';
   button('#minus').disabled = zoom <= 1.12 ** -2 + 1e-6;
   button('#plus').disabled = zoom >= 1.12 ** 4 - 1e-6;
+}
+
+const ago = (hours: number) => (hours < 1 ? 'in the last hour' : hours === 1 ? '1 hour ago' : hours + ' hours ago');
+
+function plans(limits: PlanLimits[], burn?: Burn) {
+  const box = $('#limits');
+  box.replaceChildren();
+  $('#limits-divider').hidden = box.hidden = !limits.length && !burn?.hot;
+  const add = (parent: HTMLElement, tag: string, cls: string, text = '') => {
+    const el = document.createElement(tag);
+    el.className = cls;
+    el.textContent = text;
+    parent.append(el);
+    return el;
+  };
+  if (burn?.hot) {
+    const row = add(box, 'div', 'plan warning');
+    add(row, 'span', 'plan-name', 'High burn rate');
+    add(row, 'b', '', hourly(burn));
+  }
+  for (const plan of limits) {
+    const head = add(box, 'div', 'plan');
+    add(head, 'span', 'plan-name', planNames[plan.provider] + ' limits');
+    add(head, 'small', '', readingAge(plan));
+    for (const w of plan.windows) {
+      const row = add(box, 'div', 'window ' + w.level);
+      add(row, 'span', '', w.label);
+      add(add(row, 'span', 'track'), 'i', '').style.width = w.used + '%';
+      add(row, 'b', '', usedPercent(w));
+      row.title = windowNote(w, plan.credits);
+      if (w.level !== 'ok') add(row, 'small', '', row.title);
+    }
+  }
 }
 
 function plot(hours: number[]) {
@@ -42,7 +76,7 @@ function plot(hours: number[]) {
     .querySelectorAll('.graph circle')
     .forEach((el) => el.setAttribute('cy', String(points.at(-1)![1])));
   $('#chart-title').textContent =
-    'Hourly spend today · Peak $' + max.toFixed(2) + ' at ' + hours.indexOf(max) + ':00';
+    'Hourly spend, last 24 hours · Peak $' + max.toFixed(2) + ' ' + ago(hours.length - 1 - hours.indexOf(max));
 }
 
 function details(index: number) {
@@ -76,10 +110,10 @@ function details(index: number) {
   info.className = 'note';
   info.textContent =
     rows.length === 0
-      ? 'No recorded usage today.'
+      ? 'No usage in the last 24 hours.'
       : rows.some((r) => r.amount === '—' || r.amount.startsWith('≥'))
         ? 'Some usage has no price. Totals include known costs only.'
-        : 'Today · ' + count(rows.length);
+        : 'Last 24 hours · ' + count(rows.length);
   list.append(info);
   list.scrollTop = 0;
 }
@@ -100,6 +134,7 @@ function render(snapshot: Snapshot) {
   });
   $('#app-divider').hidden = data.groups.every((g) => g.amount === '$0.00');
   plot(data.hours);
+  plans(data.limits ?? [], data.burn);
   if (selected !== null) details(selected);
 }
 

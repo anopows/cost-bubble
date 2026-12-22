@@ -285,3 +285,23 @@ button:focus-visible {
 #enable { background: var(--accent); color: #22232e; }
 @media (prefers-color-scheme: light) { #enable { color: white; } }
 #skip, #focus-chip { color: var(--accent); }
+
+/* Subscription limits. Notes appear only on windows that need attention. */
+#limits { padding: 5px 10px 6px; }
+.plan { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 3px 0; }
+.plan:not(:first-child) { margin-top: 5px; }
+.plan-name { font-weight: 470; }
+.plan small, .window small { color: var(--muted); font-size: 11.5px; }
+.window { display: grid; grid-template-columns: 78px 1fr 40px; align-items: center; gap: 0 10px; min-height: 22px; font-size: 12.5px; color: var(--muted); }
+.window b { color: #fff; font-weight: 550; text-align: right; }
+.window small { grid-column: 2 / -1; color: inherit; padding-bottom: 3px; }
+.track { height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.track i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+body { --caution: #ffc355; --critical: #ff8a80; }
+:is(.window, .plan).warning, .window.warning b { color: var(--caution); }
+.window.critical, .window.critical b { color: var(--critical); }
+:is(.warning, .critical) .track i { background: currentColor; }
+@media (prefers-color-scheme: light) {
+  body { --caution: #8f4e00; --critical: #b3261e; }
+  .window b { color: #171829; }
+}

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, Local, TimeZone, Timelike};
+use chrono::{DateTime, Local, TimeZone};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1199,24 +1199,17 @@ pub fn build_hourly_buckets(split_events: &[(f64, f64, f64, f64, f64)], now: f64
         .collect()
 }
 
-pub fn today_start(now: Option<f64>) -> f64 {
-    let dt = match now {
-        Some(ts) => {
-            let secs = ts.floor() as i64;
-            let nanos = ((ts - ts.floor()) * 1e9) as u32;
-            Local
-                .timestamp_opt(secs, nanos)
-                .single()
-                .unwrap_or_else(Local::now)
-        }
-        None => Local::now(),
-    };
-    let midnight = dt.date_naive().and_hms_opt(0, 0, 0).unwrap();
-    Local
-        .from_local_datetime(&midnight)
-        .earliest()
-        .map(|d| d.timestamp() as f64)
-        .unwrap_or(0.0)
+/// Every recent total covers the last 24 hours, not a calendar day. A chat
+/// that runs past midnight keeps its cost, and old calls age out one by one.
+pub const RECENT_SECONDS: f64 = 24.0 * 3600.0;
+
+pub fn recent_start(now: Option<f64>) -> f64 {
+    now.unwrap_or_else(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0)
+    }) - RECENT_SECONDS
 }
 
 pub fn select_top_drivers(
@@ -1225,22 +1218,22 @@ pub fn select_top_drivers(
     limit: usize,
     lifetime_fallback: Option<&[CostDriver]>,
 ) -> Vec<CostDriver> {
-    let day_start = today_start(Some(now));
+    let since = recent_start(Some(now));
     let positive: Vec<CostDriver> = candidates.iter().filter(|c| c.cost > 0.0).cloned().collect();
-    let today_positive: Vec<CostDriver> = positive
+    let recent_positive: Vec<CostDriver> = positive
         .iter()
-        .filter(|c| c.ts.is_some_and(|t| t >= day_start))
+        .filter(|c| c.ts.is_some_and(|t| t >= since))
         .cloned()
         .collect();
 
-    let mut pool = if !today_positive.is_empty() {
-        let filtered: Vec<_> = today_positive
+    let mut pool = if !recent_positive.is_empty() {
+        let filtered: Vec<_> = recent_positive
             .iter()
             .filter(|c| c.cost >= 0.005)
             .cloned()
             .collect();
         if filtered.is_empty() {
-            today_positive
+            recent_positive
         } else {
             filtered
         }
@@ -1279,7 +1272,7 @@ pub fn select_top_drivers(
 pub(crate) fn summarize_calls(
     calls: &[CallRecord],
     catalog: &PricingCatalog,
-    day_start: Option<f64>,
+    since: Option<f64>,
     sub_calls: Option<&[CallRecord]>,
     mut hours: Option<&mut [f64; 24]>,
 ) -> Option<Usage> {
@@ -1301,7 +1294,7 @@ pub(crate) fn summarize_calls(
     let mut latest: Option<&CallRecord> = None;
     // A helper finishing later must not replace the main agent's cache signal.
     for call in calls {
-        if !call.estimated && day_start.is_none_or(|ds| call.ts.is_some_and(|t| t >= ds))
+        if !call.estimated && since.is_none_or(|ds| call.ts.is_some_and(|t| t >= ds))
             && latest.is_none_or(|prev| prev.ts <= call.ts)
         {
             latest = Some(call);
@@ -1312,7 +1305,7 @@ pub(crate) fn summarize_calls(
             if call.estimated {
                 continue;
             }
-            if let Some(ds) = day_start {
+            if let Some(ds) = since {
                 if call.ts.is_none_or(|t| t < ds) {
                     continue;
                 }
@@ -1342,10 +1335,9 @@ pub(crate) fn summarize_calls(
                     model.cached += split.2;
                     model.output += split.3;
                 }
-                if let (Some(buckets), Some(ts)) = (hours.as_deref_mut(), call.ts) {
-                    if let Some(time) = Local.timestamp_opt(ts as i64, 0).single() {
-                        buckets[time.hour() as usize] += split.0;
-                    }
+                // Oldest hour first, ending now. Clock skew stays in the last one.
+                if let (Some(buckets), Some(ts), Some(start)) = (hours.as_deref_mut(), call.ts, since) {
+                    buckets[(((ts - start) / 3600.0) as usize).min(23)] += split.0;
                 }
                 cache_miss_overhead += pricing::cache_miss_overhead(
                     Some(&call.model),
@@ -1383,7 +1375,7 @@ pub(crate) fn summarize_calls(
         agents: Vec::new(),
         latest: latest.map(|call| {
             let mut prompt = LatestPrompt::from_call(call, catalog, &call.billing_provider);
-            // Count the chat's main requests across midnight, excluding helpers.
+            // Count every main request in the chat, excluding helpers.
             prompt.first = calls.iter().filter(|c| !c.estimated).nth(1).is_none();
             prompt
         }),
@@ -1431,7 +1423,7 @@ pub(crate) fn session_report_with_hours(
     cache_path: Option<&Path>,
     hours: Option<&mut [f64; 24]>,
 ) -> HashMap<String, Usage> {
-    let start = (period == "today").then(|| today_start(now));
+    let start = (period == "24h").then(|| recent_start(now));
     crate::t3_usage::Ledger::read(paths, cache_path, Some(provider))
         .report(provider, start, catalog, hours)
 }
@@ -1465,11 +1457,11 @@ pub fn claude_spend(
             .map(|d| d.as_secs_f64())
             .unwrap_or(0.0)
     });
-    let day_start = today_start(Some(now_ts));
+    let since = recent_start(Some(now_ts));
 
     let mut recent_events: Vec<(f64, f64)> = Vec::new();
     let mut split_events: Vec<(f64, f64, f64, f64, f64)> = Vec::new();
-    let mut today_drivers: Vec<CostDriver> = Vec::new();
+    let mut recent_drivers: Vec<CostDriver> = Vec::new();
     let mut lifetime_drivers: Vec<CostDriver> = Vec::new();
     let mut turn_totals: HashMap<i64, f64> = HashMap::new();
     let mut turn_times: HashMap<i64, f64> = HashMap::new();
@@ -1495,8 +1487,8 @@ pub fn claude_spend(
                 let (amt, unc_c, cac_c, out_c) = sp;
                 *turn_totals.entry(turn).or_insert(0.0) += amt;
                 let drv = classify_call_driver(call, sp, catalog);
-                if call.ts.is_some_and(|t| t >= day_start) {
-                    today_drivers.push(drv.clone());
+                if call.ts.is_some_and(|t| t >= since) {
+                    recent_drivers.push(drv.clone());
                 }
                 lifetime_drivers.push(drv);
                 if let Some(ts) = call.ts {
@@ -1533,9 +1525,9 @@ pub fn claude_spend(
         };
 
         let mut sub_cost = 0.0;
-        let mut sub_today_cost = 0.0;
+        let mut sub_recent_cost = 0.0;
         let mut sub_latest_ts: Option<f64> = None;
-        let mut sub_today_ts: Option<f64> = None;
+        let mut sub_recent_ts: Option<f64> = None;
         let mut priced = 0usize;
         let mut sub_model: Option<String> = None;
 
@@ -1564,9 +1556,9 @@ pub fn claude_spend(
                 priced += 1;
                 if let Some(ts) = call.ts {
                     sub_latest_ts = Some(sub_latest_ts.map_or(ts, |p| p.max(ts)));
-                    if ts >= day_start {
-                        sub_today_cost += a;
-                        sub_today_ts = Some(sub_today_ts.map_or(ts, |p| p.max(ts)));
+                    if ts >= since {
+                        sub_recent_cost += a;
+                        sub_recent_ts = Some(sub_recent_ts.map_or(ts, |p| p.max(ts)));
                     }
                     if ts > now_ts - 3600.0 && ts <= now_ts + 60.0 && a > 0.0 {
                         recent_events.push((ts, a));
@@ -1600,10 +1592,10 @@ pub fn claude_spend(
                         kind: "subagent".to_string(),
                         label: lbl.clone(),
                     });
-                    if sub_today_cost > 0.0 && sub_today_ts.is_some() {
-                        today_drivers.push(CostDriver {
-                            ts: sub_today_ts,
-                            cost: round_n(sub_today_cost, 5),
+                    if sub_recent_cost > 0.0 && sub_recent_ts.is_some() {
+                        recent_drivers.push(CostDriver {
+                            ts: sub_recent_ts,
+                            cost: round_n(sub_recent_cost, 5),
                             kind: "subagent".to_string(),
                             label: lbl,
                         });
@@ -1647,7 +1639,7 @@ pub fn claude_spend(
     if !buckets.is_empty() {
         result.buckets = Some(buckets);
     }
-    let drivers = select_top_drivers(&today_drivers, now_ts, 3, Some(&lifetime_drivers));
+    let drivers = select_top_drivers(&recent_drivers, now_ts, 3, Some(&lifetime_drivers));
     if !drivers.is_empty() {
         result.drivers = Some(drivers);
     }

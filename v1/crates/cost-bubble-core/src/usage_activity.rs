@@ -11,7 +11,7 @@ use crate::codex_sessions;
 use crate::local_database::open_read_only;
 use crate::local_usage::{
     self, build_hourly_buckets, classify_call_driver, is_reviewer, round_n, select_top_drivers,
-    today_start, CostDriver, SessionHelper, SpendDetail,
+    recent_start, CostDriver, SessionHelper, SpendDetail,
 };
 use crate::paths::AppPaths;
 use crate::pricing::{self, PricingCatalog};
@@ -557,7 +557,7 @@ pub fn overview(
             .map(|d| d.as_secs_f64())
             .unwrap_or(0.0)
     });
-    let day_start = today_start(Some(now_ts));
+    let since = recent_start(Some(now_ts));
     let mut all_sessions: HashSet<String> = groups.keys().cloned().collect();
     all_sessions.extend(events.keys().filter(|k| !native_helpers.contains(*k)).cloned());
 
@@ -571,22 +571,22 @@ pub fn overview(
         let mut combined = own.clone();
         let mut combined_splits = own_splits.get(&session).cloned().unwrap_or_default();
         let mut lifetime_drivers = own_drivers.get(&session).cloned().unwrap_or_default();
-        let mut today_drivers: Vec<CostDriver> = lifetime_drivers
+        let mut recent_drivers: Vec<CostDriver> = lifetime_drivers
             .iter()
-            .filter(|d| d.ts.is_some_and(|t| t >= day_start))
+            .filter(|d| d.ts.is_some_and(|t| t >= since))
             .cloned()
             .collect();
 
         for child in &mut children {
             let detail = events.get(&child.id).cloned().unwrap_or_default();
             combined.extend(detail.iter().copied());
-            let mut child_today_cost = 0.0;
-            let mut child_today_ts: Option<f64> = None;
+            let mut child_recent_cost = 0.0;
+            let mut child_recent_ts: Option<f64> = None;
             for (ts, cost_usd) in detail {
                 combined_splits.push((ts, 0.0, 0.0, 0.0, cost_usd));
-                if ts >= day_start {
-                    child_today_cost += cost_usd;
-                    child_today_ts = Some(child_today_ts.map_or(ts, |p| p.max(ts)));
+                if ts >= since {
+                    child_recent_cost += cost_usd;
+                    child_recent_ts = Some(child_recent_ts.map_or(ts, |p| p.max(ts)));
                 }
             }
             if !child.reviewer && child.model.is_none() {
@@ -611,10 +611,10 @@ pub fn overview(
                                 kind: "subagent".to_string(),
                                 label: lbl.clone(),
                             });
-                            if child_today_cost > 0.0 && child_today_ts.is_some() {
-                                today_drivers.push(CostDriver {
-                                    ts: child_today_ts,
-                                    cost: round_n(child_today_cost, 5),
+                            if child_recent_cost > 0.0 && child_recent_ts.is_some() {
+                                recent_drivers.push(CostDriver {
+                                    ts: child_recent_ts,
+                                    cost: round_n(child_recent_cost, 5),
                                     kind: "subagent".to_string(),
                                     label: lbl,
                                 });
@@ -641,7 +641,7 @@ pub fn overview(
         if !buckets.is_empty() {
             record.buckets = Some(buckets);
         }
-        let drivers = select_top_drivers(&today_drivers, now_ts, 3, Some(&lifetime_drivers));
+        let drivers = select_top_drivers(&recent_drivers, now_ts, 3, Some(&lifetime_drivers));
         if !drivers.is_empty() {
             record.drivers = Some(drivers);
         }

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use chrono::{Local, TimeZone};
+use cost_bubble_core::limits::{Burn, Level, PlanLimits};
 use cost_bubble_core::presentation::{
     self, formatted_cost, inline_tokens, merge_helpers,
     row_opacity, token_fill, token_tone, usage_tip, CostBreakdown, DisplayRow,
@@ -84,6 +84,9 @@ pub struct PillState {
     #[serde(rename = "hoveredRowId")]
     pub hovered_row_id: Option<String>,
     pub breakdown: Option<CostBreakdown>,
+    /// The subscription behind the selected chat, if it reports limits.
+    pub limits: Option<PlanLimits>,
+    pub burn: Option<Burn>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -152,13 +155,36 @@ fn now_unix() -> f64 {
         .unwrap_or(0.0)
 }
 
-fn is_today(ts: f64) -> bool {
-    let today = Local::now().date_naive();
-    let secs = ts.floor() as i64;
-    Local
-        .timestamp_opt(secs, 0)
-        .single()
-        .is_some_and(|dt| dt.date_naive() == today)
+/// Subscription and spend signals shared by the chip, panel and menu bar.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Signals {
+    pub limits: Vec<PlanLimits>,
+    pub burn: HashMap<&'static str, Burn>,
+    pub total_burn: Burn,
+}
+
+impl Signals {
+    fn read(engine: &mut SessionEngine, daily: &cost_bubble_core::t3_usage::DailyActivity, now: f64) -> Self {
+        Self {
+            limits: engine.limits(now),
+            burn: daily.burn.clone(),
+            total_burn: daily.total_burn.clone(),
+        }
+    }
+
+    /// Menu bar text for the most urgent signal. An app that has been idle for
+    /// a whole session window stays in the menu but no longer needs attention.
+    pub fn alert(&self, now: f64) -> Option<String> {
+        let tightest = self.limits.iter()
+            .filter(|p| now - p.observed_at < 5.0 * 3600.0)
+            .filter_map(PlanLimits::tightest)
+            .filter(|w| w.level > Level::Ok)
+            .max_by(|a, b| a.level.cmp(&b.level).then(a.used.total_cmp(&b.used)));
+        if let Some(w) = tightest {
+            return Some(format!("{:.0}% left", (100.0 - w.used).floor()));
+        }
+        self.total_burn.hot.then(|| format!("${:.0}/h", self.total_burn.recent * 4.0))
+    }
 }
 
 fn twin_width(warning: bool, total: Option<&DailyTotal>) -> f64 {
@@ -301,6 +327,7 @@ pub enum WorkerResult {
         provider: Provider,
         app_id: String,
         identity: Option<SessionIdentity>,
+        plan: Option<&'static str>,
     },
     List {
         generation: u64,
@@ -311,8 +338,9 @@ pub enum WorkerResult {
         lifetime: HashMap<String, Usage>,
         daily: cost_bubble_core::t3_usage::DailyActivity,
         overview: HashMap<String, SpendDetail>,
+        signals: Signals,
     },
-    DailySummary(DailySummary),
+    DailySummary(DailySummary, Signals),
     TokenDetails {
         provider: Provider,
         requested: Vec<String>,
@@ -464,6 +492,8 @@ pub struct HudController {
     #[cfg(target_os = "macos")]
     last_valid_surface: Instant,
     scope: Option<String>,
+    /// Provider whose subscription pays for the selected chat.
+    plan: Option<&'static str>,
     first_usage: FirstUsage,
     idle_surface: bool,
     current_title: String,
@@ -511,6 +541,7 @@ pub struct HudController {
     spending: HashMap<String, (Instant, SpendDetail)>,
     token_details: HashMap<String, (Instant, Option<TokenDetail>)>,
     daily_summary: Option<DailySummary>,
+    signals: Signals,
 
     // Refresh scheduling & deduplication
     pending_identity: Option<u64>,
@@ -563,6 +594,7 @@ impl HudController {
             #[cfg(target_os = "macos")]
             last_valid_surface: past,
             scope: None,
+            plan: None,
             first_usage: FirstUsage::new(),
             idle_surface: false,
             current_title: String::new(),
@@ -602,6 +634,7 @@ impl HudController {
             spending: HashMap::new(),
             token_details: HashMap::new(),
             daily_summary: None,
+            signals: Signals::default(),
             pending_identity: None,
             next_identity: past,
             pending_list: None,
@@ -658,11 +691,13 @@ impl HudController {
                     provider,
                     app_id,
                     identity,
+                    plan,
                 } => {
                     if self.revision != generation {
                         continue;
                     }
                     self.pending_identity = None;
+                    self.plan = plan;
                     if self.prefs.hud_hidden || self.active_app_id.as_deref() != Some(app_id.as_str())
                     {
                         self.next_identity = Instant::now() + Duration::from_millis(350);
@@ -718,18 +753,16 @@ impl HudController {
                     lifetime,
                     daily,
                     overview,
+                    signals,
                 } => {
-                    self.apply_reports(app, provider, lifetime, daily, overview);
+                    self.apply_reports(app, provider, lifetime, daily, overview, signals);
                     self.report_pending.remove(&provider);
                     self.report_time.insert(provider, Instant::now());
                 }
-                WorkerResult::DailySummary(summary) => {
+                WorkerResult::DailySummary(summary, signals) => {
                     self.daily_summary_pending = false;
                     self.last_daily_summary = Instant::now();
-                    if self.daily_summary.as_ref() != Some(&summary) {
-                        self.daily_summary = Some(summary);
-                        self.update_tray_ui(app);
-                    }
+                    self.apply_summary(app, summary, signals);
                 }
                 WorkerResult::TokenDetails {
                     provider,
@@ -796,13 +829,14 @@ impl HudController {
         lifetime: HashMap<String, Usage>,
         daily: cost_bubble_core::t3_usage::DailyActivity,
         overview: HashMap<String, SpendDetail>,
+        signals: Signals,
     ) {
-        let today = &daily.sessions[provider.as_str()];
+        let recent = &daily.sessions[provider.as_str()];
         let fold = |raw: &HashMap<String, Usage>| {
             if provider == Provider::Claude { raw.clone() } else { inclusive_report(raw, &overview) }
         };
         self.reports.insert(provider, fold(&lifetime));
-        let folded_today = fold(today);
+        let folded_recent = fold(recent);
         self.activity.insert(provider, overview);
         let child_ids: HashSet<String> = if provider != Provider::Claude {
             self.activity
@@ -817,7 +851,7 @@ impl HudController {
             HashSet::new()
         };
         // Descendant costs are already folded into their top-level session.
-        let ids: HashSet<_> = folded_today.keys()
+        let ids: HashSet<_> = folded_recent.keys()
             .filter(|id| !child_ids.contains(*id))
             .cloned()
             .collect();
@@ -830,12 +864,17 @@ impl HudController {
             }
         }
         self.daily_ids.insert(provider, ids);
-        self.daily_reports.insert(provider, folded_today);
+        self.daily_reports.insert(provider, folded_recent);
 
         // Attribution can move between apps after an import. Replace all
         // subtotals together so a newly claimed call cannot count twice.
-        if self.daily_summary.as_ref() != Some(&daily.summary) {
-            self.daily_summary = Some(daily.summary);
+        self.apply_summary(app, daily.summary, signals);
+    }
+
+    fn apply_summary(&mut self, app: &AppHandle, summary: DailySummary, signals: Signals) {
+        if self.daily_summary.as_ref() != Some(&summary) || self.signals != signals {
+            self.daily_summary = Some(summary);
+            self.signals = signals;
             self.update_tray_ui(app);
         }
     }
@@ -844,6 +883,7 @@ impl HudController {
         tray::update_tray(
             app,
             self.daily_summary.as_ref(),
+            &self.signals,
             self.prefs.hud_hidden,
             self.prefs.zoom(),
         );
@@ -892,6 +932,7 @@ impl HudController {
         self.active_app_id = app_id;
         self.revision += 1;
         self.scope = None;
+        self.plan = None;
         self.idle_surface = false;
         self.pending_identity = None;
         self.pending_list = None;
@@ -971,12 +1012,15 @@ impl HudController {
         let engine = Arc::clone(&self.engine);
         let inbox = Arc::clone(&self.inbox);
         thread::spawn(move || {
-            let summary = {
+            let (summary, signals) = {
                 let Ok(mut eng) = engine.lock() else { return };
-                eng.daily_summary()
+                let now = now_unix();
+                let daily = eng.daily_activity(now);
+                let signals = Signals::read(&mut eng, &daily, now);
+                (daily.summary, signals)
             };
             if let Ok(mut q) = inbox.lock() {
-                q.push(WorkerResult::DailySummary(summary));
+                q.push(WorkerResult::DailySummary(summary, signals));
             }
         });
     }
@@ -985,6 +1029,8 @@ impl HudController {
         if matches!(provider, Provider::Antigravity | Provider::Claude | Provider::T3Code) && route == "new" {
             if !self.idle_surface || self.scope.is_some() {
                 self.scope = None;
+                // A T3 draft can still pick any provider.
+                self.plan = (provider == Provider::Claude).then_some("claude");
                 self.idle_surface = true;
                 self.current_title.clear();
                 self.locked_detail = None;
@@ -1008,9 +1054,11 @@ impl HudController {
         let route_owned = route.to_string();
         let app_id_owned = app_id.to_string();
         thread::spawn(move || {
-            let identity = {
+            let (identity, plan) = {
                 let Ok(eng) = engine.lock() else { return };
-                eng.identity(provider.as_str(), &route_owned)
+                let identity = eng.identity(provider.as_str(), &route_owned);
+                let plan = eng.plan_for(provider.as_str(), identity.as_ref().map(|i| i.id.as_str()));
+                (identity, plan)
             };
             if let Ok(mut q) = inbox.lock() {
                 q.push(WorkerResult::Identity {
@@ -1018,6 +1066,7 @@ impl HudController {
                     provider,
                     app_id: app_id_owned,
                     identity,
+                    plan,
                 });
             }
         });
@@ -1031,7 +1080,7 @@ impl HudController {
         )
     }
 
-    fn today_amount(&self, provider: Provider, id: &str, stats: Option<&Usage>) -> String {
+    fn recent_amount(&self, provider: Provider, id: &str, stats: Option<&Usage>) -> String {
         match stats {
             Some(usage) => usage.display_cost(),
             None if !self.daily_reports.contains_key(&provider) || self.waiting_for_usage(provider, id) =>
@@ -1062,13 +1111,15 @@ impl HudController {
         let engine = Arc::clone(&self.engine);
         let inbox = Arc::clone(&self.inbox);
         thread::spawn(move || {
-            let (lifetime, daily, overview) = {
+            let (lifetime, daily, overview, signals) = {
                 let Ok(mut eng) = engine.lock() else { return };
                 let p = provider.as_str();
                 let life = eng.report(p, "lifetime");
                 let ov = eng.overview(p, false);
-                let tod = eng.daily_activity(now_unix());
-                (life, tod, ov)
+                let now = now_unix();
+                let recent = eng.daily_activity(now);
+                let signals = Signals::read(&mut eng, &recent, now);
+                (life, recent, ov, signals)
             };
             if let Ok(mut q) = inbox.lock() {
                 q.push(WorkerResult::Reports {
@@ -1076,6 +1127,7 @@ impl HudController {
                     lifetime,
                     daily,
                     overview,
+                    signals,
                 });
             }
         });
@@ -1380,8 +1432,8 @@ impl HudController {
 
         let z = self.prefs.zoom();
         let longest = if self.prefs.fit_titles {
-            let max_chars = std::iter::once(self.current_title.len())
-                .chain(self.recent_chats.iter().map(|c| c.title.len()))
+            let max_chars = std::iter::once(self.current_title.chars().count())
+                .chain(self.recent_chats.iter().map(|c| c.title.chars().count()))
                 .max()
                 .unwrap_or(0);
             (max_chars as f64) * 7.2
@@ -1667,7 +1719,7 @@ impl HudController {
                         id: chat.id.clone(),
                         amount: "$0.00".to_string(),
                         title: chat.title.clone(),
-                        tooltip: "Hover to view today’s sessions".to_string(),
+                        tooltip: "Hover to view recent sessions".to_string(),
                         current: false,
                         daily: false,
                         show_arrow: false,
@@ -1687,7 +1739,7 @@ impl HudController {
                 }
                 let daily = self.daily_reports.get(&provider);
                 let stats = daily.and_then(|d| d.get(&chat.id));
-                let full_amount = self.today_amount(provider, &chat.id, stats);
+                let full_amount = self.recent_amount(provider, &chat.id, stats);
                 let key = format!("{}/{}", provider.as_str(), chat.id);
                 let detail = self.token_details.get(&key).and_then(|(_, d)| d.as_ref());
                 let spend = self.metrics_for(provider, &chat.id);
@@ -1743,7 +1795,11 @@ impl HudController {
         // Keep the editor-facing edge stable on hover. An empty chat
         // expands leftward from its compact daily total.
         let composer = self.last_surface.as_ref().is_some_and(uses_composer);
-        let warning = rows[0].cache_idle || rows[0].cache_warn_percent.is_some();
+        let limits = self.plan.and_then(|p| self.signals.limits.iter().find(|l| l.provider == p)).cloned();
+        let burn = self.signals.burn.get(provider.as_str()).cloned();
+        let warning = rows[0].cache_idle || rows[0].cache_warn_percent.is_some()
+            || burn.as_ref().is_some_and(|b| b.hot)
+            || limits.as_ref().and_then(PlanLimits::tightest).is_some_and(|w| w.level > Level::Ok);
         let total = self.raw_daily_total.get(&provider);
         let draft = composer && self.idle_surface;
         let (strip_width, minimized) = self.last_surface.as_ref()
@@ -1910,6 +1966,8 @@ impl HudController {
             active_detail_part: self.locked_detail.as_ref().map(|l| l.part),
             hovered_row_id: None,
             breakdown: inline_breakdown,
+            limits,
+            burn,
         };
         if self.last_pill_state.as_ref() != Some(&pill_state) {
             let _ = app.emit_to("pill", "pill-state", &pill_state);
@@ -2012,7 +2070,7 @@ impl HudController {
         }
         let key = format!("{}/{}", provider.as_str(), chat.id);
         let detail = self.token_details.get(&key).and_then(|(_, d)| d.clone());
-        let today_stats = self
+        let recent_stats = self
             .daily_reports
             .get(&provider)
             .and_then(|m| m.get(&chat.id))
@@ -2031,15 +2089,15 @@ impl HudController {
                 .and_then(|m| m.get(&chat.id))
                 .cloned()
         };
-        let today_text = self.today_amount(provider, &chat.id, today_stats.as_ref());
+        let recent_text = self.recent_amount(provider, &chat.id, recent_stats.as_ref());
         let lifetime_text = lifetime_stats
             .as_ref()
             .map(|u| if u.partial_cost == Some(true) { format!("≥ {}", u.display_cost()) } else { u.display_cost() })
             .unwrap_or_else(|| formatted_cost(None, !self.reports.contains_key(&provider)));
         let mut result = CostBreakdown::estimate(
-            &today_text,
+            &recent_text,
             &lifetime_text,
-            today_stats.as_ref(),
+            recent_stats.as_ref(),
             detail.as_ref().and_then(|d| d.model.clone()),
             spend.as_ref(),
             &helpers,
@@ -2055,14 +2113,15 @@ impl HudController {
             presentation::subagent_rows(agents, provider == Provider::Codex)
         };
         let main_cost = |u: &Usage| u.cost.map(|c| (c - u.subagent_cost.unwrap_or_default()).max(0.0));
-        result.main_cost = today_stats.as_ref().and_then(main_cost);
+        result.main_cost = recent_stats.as_ref().and_then(main_cost);
         result.lifetime_main = lifetime_stats.as_ref().and_then(main_cost);
-        (result.subagents, result.extra_subagents) = agent_rows(today_stats.as_ref());
+        (result.subagents, result.extra_subagents) = agent_rows(recent_stats.as_ref());
         (result.lifetime_agents, result.lifetime_extra) = agent_rows(lifetime_stats.as_ref());
         // Pocket shows the top priced call even for low-cost sessions.
-        // Never substitute a historic driver in today's overview.
+        // Never substitute an older driver in the recent overview.
+        let since = cost_bubble_core::local_usage::recent_start(None);
         result.drivers = spend.as_ref().and_then(|s| s.drivers.as_ref())
-            .into_iter().flatten().filter(|d| d.ts.is_some_and(is_today) && d.cost > 0.0)
+            .into_iter().flatten().filter(|d| d.ts.is_some_and(|t| t >= since) && d.cost > 0.0)
             .take(3).cloned().collect();
         Some(result)
     }
@@ -2492,6 +2551,27 @@ mod session_tests {
     use super::*;
 
     #[test]
+    fn menu_bar_alert_prefers_live_limits_then_burn_rate() {
+        use cost_bubble_core::limits::LimitWindow;
+        let now = 1_800_000_000.0;
+        let plan = |provider, observed_at, used, level| PlanLimits {
+            provider, observed_at, credits: false,
+            windows: vec![LimitWindow { label: "Weekly".into(), used, resets_at: None, runs_out_at: None, level }],
+        };
+        let mut s = Signals {
+            limits: vec![plan("claude", now, 20.0, Level::Ok)],
+            total_burn: Burn { recent: 4.5, typical: Some(1.0), hot: true },
+            ..Default::default()
+        };
+        assert_eq!(s.alert(now).as_deref(), Some("$18/h"));
+        s.limits.push(plan("codex", now, 91.6, Level::Critical));
+        assert_eq!(s.alert(now).as_deref(), Some("8% left"));
+        assert_eq!(s.alert(now + 6.0 * 3600.0).as_deref(), Some("$18/h"));
+        s.total_burn.hot = false;
+        assert_eq!(s.alert(now + 6.0 * 3600.0), None);
+    }
+
+    #[test]
     fn first_tokens_trigger_only_one_early_report() {
         let mut first = FirstUsage::new();
         let waiting = first.waiting(true, false);
@@ -2509,7 +2589,7 @@ mod session_tests {
     fn background_known_and_timed_out_chats_keep_normal_refresh() {
         let mut first = FirstUsage::new();
         assert!(!first.waiting(false, false));
-        assert!(!first.waiting(true, true)); // Includes sessions with no spend today.
+        assert!(!first.waiting(true, true)); // Includes sessions with no recent spend.
         assert_eq!(detail_ttl(Provider::Claude, false, false, None), Duration::from_secs(60));
         first.since -= Duration::from_secs(46);
         assert!(!first.waiting(true, false));

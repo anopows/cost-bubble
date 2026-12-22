@@ -245,13 +245,13 @@ impl DailyTotal {
 }
 
 impl Usage {
-    // A local day boundary resets spend, but the next send still uses the
-    // same thread. Never borrow yesterday's cost, rates or driver list.
+    // Spend ages out after 24 hours, but the next send still uses the same
+    // thread. Never borrow its older cost, rates or driver list.
     pub fn latest_prompt<'a>(
-        today: Option<&'a Self>,
+        recent: Option<&'a Self>,
         lifetime: Option<&'a Self>,
     ) -> Option<&'a crate::local_usage::LatestPrompt> {
-        today.and_then(|u| u.latest.as_ref())
+        recent.and_then(|u| u.latest.as_ref())
             .or_else(|| lifetime.and_then(|u| u.latest.as_ref()))
     }
 
@@ -436,7 +436,7 @@ impl TokenDetail {
 }
 
 pub fn usage_tip(usage: Option<&Usage>, amount: &str) -> String {
-    let mut parts = vec![format!("Today’s estimate  {}", amount)];
+    let mut parts = vec![format!("Last 24 h estimate  {}", amount)];
     if let Some(u) = usage {
         if let Some(calls) = u.calls {
             parts.push(format!("{} model calls", format_int(calls)));
@@ -785,7 +785,7 @@ impl CostBreakdown {
         pinned: bool,
     ) -> Self {
         let mut content = Self {
-            title: "Today’s estimate".to_string(),
+            title: "Last 24 h estimate".to_string(),
             total: amount.to_string(),
             model,
             lifetime: Some(lifetime.to_string()),

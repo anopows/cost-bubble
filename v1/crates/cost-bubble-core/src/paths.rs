@@ -185,6 +185,15 @@ impl AppPaths {
         dirs
     }
 
+    /// Claude Code keeps this beside its default folder, but inside a custom one.
+    pub fn claude_state_file(&self) -> PathBuf {
+        if self.claude_config_dir == self.home.join(".claude") {
+            self.home.join(".claude.json")
+        } else {
+            self.claude_config_dir.join(".claude.json")
+        }
+    }
+
     pub fn claude_projects_dir(&self) -> PathBuf {
         self.claude_config_dir.join("projects")
     }

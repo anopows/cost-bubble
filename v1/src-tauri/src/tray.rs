@@ -9,6 +9,7 @@ use tauri::menu::PredefinedMenuItem;
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager};
 
+use crate::controller::Signals;
 use crate::prefs::{SessionOrder, Theme};
 
 #[cfg(target_os = "macos")]
@@ -31,7 +32,7 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
     };
     #[cfg(not(target_os = "macos"))]
     let builder = builder.icon(icon)
-        .menu(&build_tray_menu(app, None, false, 1.0)?)
+        .menu(&build_tray_menu(app, None, &Signals::default(), false, 1.0)?)
         .show_menu_on_left_click(true);
 
     let tray = builder.build(app)?;
@@ -76,6 +77,7 @@ fn status_price(cost: Option<f64>, partial: bool) -> String {
 pub fn build_tray_menu(
     app: &AppHandle,
     summary: Option<&DailySummary>,
+    signals: &Signals,
     hud_hidden: bool,
     zoom: f64,
 ) -> tauri::Result<Menu<tauri::Wry>> {
@@ -85,7 +87,7 @@ pub fn build_tray_menu(
         let header = MenuItem::with_id(
             app,
             "info_total",
-            format!("Today across apps   {}", s.total.display()),
+            format!("Last 24 hours   {}", s.total.display()),
             false,
             None::<&str>,
         )?;
@@ -103,6 +105,18 @@ pub fn build_tray_menu(
             };
             let item = MenuItem::with_id(app, id, text, false, None::<&str>)?;
             menu.append(&item)?;
+        }
+        if signals.total_burn.hot {
+            let text = format!("High burn rate: ${:.0}/h", signals.total_burn.recent * 4.0);
+            menu.append(&MenuItem::with_id(app, "info_burn", text, false, None::<&str>)?)?;
+        }
+        for plan in &signals.limits {
+            let name = if plan.provider == "codex" { "Codex" } else { "Claude Code" };
+            let used: Vec<_> = plan.windows.iter().map(|w| format!("{} {:.0}%", w.label, w.used)).collect();
+            menu.append(&MenuItem::with_id(
+                app, format!("info_limits_{}", plan.provider),
+                format!("{name} limits used: {}", used.join(" · ")), false, None::<&str>,
+            )?)?;
         }
         menu.append(&PredefinedMenuItem::separator(app)?)?;
     } else {
@@ -150,6 +164,7 @@ pub fn build_tray_menu(
 pub fn update_tray(
     app: &AppHandle,
     summary: Option<&DailySummary>,
+    signals: &Signals,
     hud_hidden: bool,
     zoom: f64,
 ) {
@@ -158,7 +173,13 @@ pub fn update_tray(
     };
     let update = crate::updates::status(app);
     let mut tooltip = summary.map_or_else(|| "Cost Bubble".to_string(),
-        |s| format!("Cost Bubble — Today: {}", s.total.display()));
+        |s| format!("Cost Bubble · Last 24 hours: {}", s.total.display()));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let alert = signals.alert(now);
+    if let Some(text) = &alert {
+        tooltip.push_str(&format!(" · {text}"));
+    }
     if update.available.is_some() {
         tooltip.push_str(&format!(" · {}", update.label()));
     }
@@ -167,6 +188,9 @@ pub fn update_tray(
     {
         use tauri::Emitter;
         let mut title = summary.map_or_else(String::new, |s| format!(" {}", status_price(s.total.cost, s.total.partial)));
+        if let Some(text) = &alert {
+            title.push_str(&format!(" · {text}"));
+        }
         if update.available.is_some() {
             title.push_str(" ↑");
         }
@@ -174,7 +198,7 @@ pub fn update_tray(
         let _ = app.emit_to("tray", "tray-settings", (hud_hidden, zoom));
     }
     #[cfg(not(target_os = "macos"))]
-    if let Ok(menu) = build_tray_menu(app, summary, hud_hidden, zoom) {
+    if let Ok(menu) = build_tray_menu(app, summary, signals, hud_hidden, zoom) {
         let _ = tray.set_menu(Some(menu));
     }
 }
@@ -217,7 +241,7 @@ pub fn popup_options_menu(app: &AppHandle, options: OptionsMenu) {
         }
     }
     let next_order = match options.order {
-        SessionOrder::Decay => "Sort by today’s cost",
+        SessionOrder::Decay => "Sort by cost",
         SessionOrder::Cost => "Sort by most recent",
         SessionOrder::Recent => "Sort by decay",
     };
@@ -225,7 +249,7 @@ pub fn popup_options_menu(app: &AppHandle, options: OptionsMenu) {
         (
             "opt_history",
             if options.show_all {
-                "Show today’s chats"
+                "Show chats from the last 24 hours"
             } else {
                 "Show 12 recent chats"
             },

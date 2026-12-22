@@ -4,7 +4,7 @@ See how much your AI chat is costing, how full your context is, and whether prom
 
 [Install](#install) · [Warnings](#warnings) · [Cost breakdown](#cost-breakdown) · [How estimates work](#how-estimates-work)
 
-On macOS, the numbers beside your input show **today’s estimated API cost for this chat**, **context tokens** and the **latest cache hit rate**. The blue underline grows as the context fills. Click the numbers to see the limit, percentage used and cost breakdown.
+On macOS, the numbers beside your input show **this chat’s estimated API cost over the last 24 hours**, **context tokens** and the **latest cache hit rate**. The blue underline grows as the context fills. Click the numbers to see the limit, percentage used and cost breakdown.
 
 **Codex** keeps the numbers in the main input bar, even when Side chat is open.
 
@@ -24,7 +24,7 @@ These examples use sample data and illustrated composers. As space shrinks, labe
 
 ## Warnings
 
-Look for an amber triangle, down arrow or moon before sending your next prompt.
+Look for an amber triangle, down arrow, moon, gauge or rising line before sending your next prompt.
 
 ### Context nearly full
 
@@ -44,20 +44,30 @@ A down arrow appears and the cache percentage turns amber when the latest main r
 
 The moon appears after **30 minutes** of inactivity if losing the cached input could cost at least **$0.01** extra. Open the breakdown to see the estimate. The percentage is the last measured hit rate. Idle time alone can’t confirm expiry.
 
+### Subscription running out
+
+A gauge with the percentage used replaces the cache rate when your Codex or Claude Code plan needs attention. It turns amber at **75%** of a 5-hour or weekly window, or from **50%** when your average pace would use up the window before it resets. It turns red at **90%**. The breakdown and the menu always list each window with its reset time. The menu bar adds what is left, such as **$63 · 8% left**, while that app has reported usage within the last five hours.
+
+Cost Bubble reads the percentages Codex and Claude Code already save on your machine. It never uses your credentials or asks their servers, so a reading only updates while the app runs. Antigravity doesn’t save its limits locally. T3 Code chats show the plan of the provider they use.
+
+### High burn rate
+
+A rising line with an hourly rate appears when the last **15 minutes** cost at least **$5** and **three times** your typical active quarter hour of the last day. Without enough history the threshold is $10.
+
 ## Cost breakdown
 
 Click the inline chip or hover over the floating bubble to see where the money went without leaving your chat.
 
-On macOS, a new chat shows today’s total for the active provider. While the first request is waiting for usage data, a short line replaces the empty figures.
+On macOS, a new chat shows the last 24 hours for the active provider. While the first request is waiting for usage data, a short line replaces the empty figures.
 
-### Where did today’s spend go?
+### Where did the spend go?
 
-<p><img src="docs/readme/breakdown-split.webp" width="420" alt="Cost Bubble showing $28.90 for Codex today, $6.40 for this chat today and $18.90 for the lifetime of the chat. Cache miss cost is $2.13 or 33% of today’s chat cost."></p>
+<p><img src="docs/readme/breakdown-split.webp" width="420" alt="Cost Bubble showing $28.90 for Codex, $6.40 for this chat and $18.90 for the lifetime of the chat. Cache miss cost is $2.13 or 33% of the chat cost."></p>
 
 In this example, **$2.13 of $6.40** is the estimated extra cost of new input and cache writes compared with reading the same tokens from cache. That amount is already included in the chat total. Some new input may be unavoidable. The percentage is hidden when pricing is incomplete.
 
-- Click the provider total to compare today’s sessions, including CLI activity.
-- Open **This chat today** for input, cache reads, output and agent costs.
+- Click the provider total to compare sessions from the last 24 hours, including CLI activity.
+- Open **This chat** for input, cache reads, output and agent costs.
 - Open **Top drivers** for expensive requests or **Cost by model** for each model’s input, cache reads and output. Agent calls count once in the model totals.
 - **Context**, **Agents** and **Details** lead to remaining tokens, helper work and chat history. Press **Esc** to go back.
 
@@ -65,7 +75,7 @@ In this example, **$2.13 of $6.40** is the estimated extra cost of new input and
 
 <p><img src="docs/readme/breakdown-idle.webp" width="420" alt="After 30 minutes idle, the same breakdown shows a possible $1.36 extra for a full cache miss."></p>
 
-When the moon appears, the full miss estimate shows what reprocessing the cached prefix could add to the next request. It excludes new text and output. The estimate leaves today’s total unchanged.
+When the moon appears, the full miss estimate shows what reprocessing the cached prefix could add to the next request. It excludes new text and output. The estimate leaves the 24-hour total unchanged.
 
 ## Install
 
@@ -117,8 +127,8 @@ This works with npm install scripts disabled. If you switch npm prefixes, repeat
 
 Cost Bubble reads your local chat logs and estimates costs using public USD API prices from [LiteLLM](https://github.com/BerriAI/litellm) (with a built-in offline copy). Your chats stay on your machine. Subscription plans and actual bills may differ from API estimates.
 
-- **Daily totals** include usage recorded for the active app since local midnight, including CLI sessions in the same logs. Calls made through T3 Code count toward T3 Code alone, even when a subagent uses a different provider.
-- **Subagents** count once under the parent chat. The free Codex automatic reviewer is excluded. In **Agents**, choose **Today** or **All time** to see the main chat, helpers and total for that period.
+- **Totals** cover the last 24 hours, so work past midnight stays together and old calls drop out hour by hour. They include usage recorded for the active app, including CLI sessions in the same logs. Calls made through T3 Code count toward T3 Code alone, even when a subagent uses a different provider.
+- **Subagents** count once under the parent chat. The free Codex automatic reviewer is excluded. In **Agents**, choose **24 hours** or **All time** to see the main chat, helpers and total for that period.
 - **≥** marks a partial total when a model price or usage record is missing. A dash means a value is unavailable.
 
 <details>

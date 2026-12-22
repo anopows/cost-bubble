@@ -8,7 +8,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ptr::NonNull;
 
-use chrono::{Local, Timelike};
+use cost_bubble_core::limits::{Burn, PlanLimits};
 use cost_bubble_core::{DailyTotal, SessionEngine, SpendDetail, Usage};
 use objc2::rc::Retained;
 use objc2_app_kit::{NSPopover, NSPopoverBehavior, NSView, NSViewController};
@@ -175,8 +175,8 @@ pub fn tray_height(app: AppHandle, height: u32) {
     let _ = app.run_on_main_thread(move || {
         POPOVER.with(|slot| {
             if let Some(popup) = slot.get() {
-                // Four provider rows plus the optional focus action measure 500 pt.
-                popup.setContentSize(NSSize::new(WIDTH, f64::from(height.clamp(300, 540))));
+                // Four provider rows, both plans and the optional focus action.
+                popup.setContentSize(NSSize::new(WIDTH, f64::from(height.clamp(300, 720))));
             }
         });
     });
@@ -247,6 +247,8 @@ pub struct Snapshot {
     amount: String,
     groups: Vec<Group>,
     hours: Vec<f64>,
+    limits: Vec<PlanLimits>,
+    burn: Burn,
     hidden: bool,
     zoom: f64,
 }
@@ -275,14 +277,16 @@ fn group_sessions(
 }
 
 fn snapshot(engine: &mut SessionEngine, hidden: bool, zoom: f64) -> Snapshot {
-    let now = Local::now();
-    let daily = engine.daily_activity(now.timestamp() as f64);
-    snapshot_from_activity(engine, &daily, now.hour() as usize, hidden, zoom)
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let daily = engine.daily_activity(now);
+    let limits = engine.limits(now);
+    snapshot_from_activity(engine, &daily, limits, hidden, zoom)
 }
 
 fn snapshot_from_activity(
     engine: &mut SessionEngine, daily: &cost_bubble_core::t3_usage::DailyActivity,
-    hour: usize, hidden: bool, zoom: f64,
+    limits: Vec<PlanLimits>, hidden: bool, zoom: f64,
 ) -> Snapshot {
     use crate::platform::Provider;
     let mut groups = vec![];
@@ -330,7 +334,9 @@ fn snapshot_from_activity(
     Snapshot {
         amount: amount(&daily.summary.total),
         groups,
-        hours: daily.hours[..=hour].to_vec(),
+        hours: daily.hours.to_vec(),
+        limits,
+        burn: daily.total_burn.clone(),
         hidden,
         zoom,
     }
@@ -382,13 +388,14 @@ mod tests {
             codex: Some(total(1.)), claude: Some(total(2.)), antigravity: Some(total(3.)),
             t3code: Some(total(4.)), total: total(10.),
         };
-        let tray = snapshot_from_activity(&mut engine, &daily, 3, false, 1.);
+        let tray = snapshot_from_activity(&mut engine, &daily, vec![], false, 1.);
         assert_eq!(tray.groups.iter().map(|g| g.name).collect::<Vec<_>>(),
             ["Codex", "Claude Code", "Antigravity", "T3 Code"]);
         assert_eq!(tray.groups[3].amount, "$4.00");
         assert_eq!(tray.amount, "$10.00");
         assert_eq!(tray.groups.iter().flat_map(|g| &g.rows).filter_map(|r| r.cost).sum::<f64>(), 10.);
-        assert_eq!(tray.hours, [1., 2., 3., 4.]);
+        assert_eq!(tray.hours.len(), 24);
+        assert_eq!(tray.hours.iter().sum::<f64>(), 10.);
     }
 
     #[test]

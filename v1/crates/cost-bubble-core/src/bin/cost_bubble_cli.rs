@@ -13,8 +13,14 @@ fn main() {
     let out = match args.first().map(String::as_str) {
         Some("--check-bundle") => json!({ "reader": true, "pricing": engine.check_bundle() }),
         Some("--daily-summary") => json!(engine.daily_summary()),
+        Some("--limits") => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+            let daily = engine.daily_activity(now);
+            json!({ "limits": engine.limits(now), "burn": daily.burn, "totalBurn": daily.total_burn })
+        }
         Some("--report") if args.len() == 2 => json!(engine.report(&args[1], "lifetime")),
-        Some("--today") if args.len() == 2 => json!(engine.report(&args[1], "today")),
+        Some("--24h") if args.len() == 2 => json!(engine.report(&args[1], "24h")),
         Some("--overview") if args.len() == 2 => json!(engine.overview(&args[1], false)),
         Some("--helpers") if args.len() == 2 => json!(engine.overview(&args[1], true)),
         Some("--spend") if args.len() == 3 => json!(engine.spend(&args[1], &args[2])),

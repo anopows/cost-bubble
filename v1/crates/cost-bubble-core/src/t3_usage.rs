@@ -1,4 +1,5 @@
 //! Partition native billing records before computing app totals or folding descendants.
+use crate::limits::{burn, Burn};
 use crate::local_usage::{self, CallRecord, UsageReader};
 use crate::pricing::PricingCatalog;
 use crate::t3_sessions::{self, Index, PROVIDER};
@@ -12,7 +13,10 @@ pub struct DailyActivity {
     pub summary: DailySummary,
     /// Direct session usage. Fold descendants only for displaying parent rows.
     pub sessions: HashMap<&'static str, HashMap<String, Usage>>,
+    /// Rolling hours, oldest first and ending now.
     pub hours: [f64; 24],
+    pub burn: HashMap<&'static str, Burn>,
+    pub total_burn: Burn,
 }
 
 #[derive(Default)]
@@ -481,6 +485,21 @@ impl Ledger {
         })
     }
 
+    /// Priced calls since `start` as (time, cost), including native helpers.
+    fn costs(&self, app: &str, start: f64, catalog: &PricingCatalog) -> Vec<(f64, f64)> {
+        self.apps.get(app).into_iter().flat_map(|m| m.values())
+            .flat_map(|s| s.main.iter().chain(s.helpers.iter().flat_map(|(_, calls)| calls)))
+            .filter(|c| !c.estimated)
+            .filter_map(|c| {
+                let ts = c.ts.filter(|t| *t >= start)?;
+                let cost = crate::pricing::cost(
+                    Some(&c.model), c.input, c.output, c.cr, c.cw, c.cw1h, &c.speed, catalog,
+                )?;
+                Some((ts, cost))
+            })
+            .collect()
+    }
+
     pub fn report(
         &self,
         provider: &str,
@@ -530,7 +549,9 @@ pub(crate) fn daily_activity_from_ledger(
     now: Option<f64>,
     catalog: &PricingCatalog,
 ) -> DailyActivity {
-    let start = Some(local_usage::today_start(now));
+    let since = local_usage::recent_start(now);
+    let start = Some(since);
+    let now = since + local_usage::RECENT_SECONDS;
     let mut hours = [0.; 24];
     let mut sessions = HashMap::new();
     let totals = APPS.map(|app| {
@@ -545,6 +566,13 @@ pub(crate) fn daily_activity_from_ledger(
     });
     let combined = total(totals.iter().map(|t| (t.cost, t.partial)));
     let [codex, claude, antigravity, t3code] = totals.map(Some);
+    let mut all = Vec::new();
+    let burn_by_app = APPS.map(|app| {
+        let costs = ledger.costs(app, since, catalog);
+        let result = burn(&costs, now);
+        all.extend(costs);
+        (app, result)
+    });
     DailyActivity {
         summary: DailySummary {
             codex,
@@ -555,6 +583,8 @@ pub(crate) fn daily_activity_from_ledger(
         },
         sessions,
         hours,
+        burn: burn_by_app.into(),
+        total_burn: burn(&all, now),
     }
 }
 

@@ -99,8 +99,8 @@ function renderCostPopup(b: CostBreakdown): string {
         : b.total === '—'
           ? 'Pricing unavailable for this model'
           : b.lifetime && b.lifetime !== b.total && b.lifetime !== '$0.00'
-            ? `No spend recorded today · ${b.lifetime} lifetime`
-            : 'No spend recorded today';
+            ? `No spend in the last 24 hours · ${b.lifetime} lifetime`
+            : 'No spend in the last 24 hours';
     mixHtml = `<div class="bs-empty digits">${esc(fallbackMeta)}</div>`;
   }
 
