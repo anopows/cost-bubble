@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { compact, dollars, esc } from './format';
 import { alerting, hourly, planNames, usedPercent, windowNote } from './limits';
-import { atLeast, header, hitRate, labels, Page, pageBody, View } from './pages';
+import { atLeast, header, hitRate, labels, Page, pageBody, reasonPart, View } from './pages';
 import { DisplayRow, PillState, RowPart } from './types';
 
 const appEl = document.getElementById('app')!;
@@ -19,7 +19,7 @@ let downY = 0;
 let pressedStrip = false;
 let pressedRow: { id: string; part: RowPart } | null = null;
 
-const view: View = { page: 'main', hour: null, agents: false };
+const view: View = { page: 'main', hour: null, agents: false, reason: null };
 const pages: Record<RowPart, Page> = {
   title: 'main', price: 'mix', today: 'threads', tokens: 'tokens', cache: 'cache',
 };
@@ -43,7 +43,7 @@ function pressure(s: PillState): Signal | null {
   const found = alerting(plans);
   if (found) {
     const { plan, window: w } = found;
-    const label = w.budget ? 'Budget' : plans.length > 1 ? planNames[plan.provider] : w.label;
+    const label = w.label === 'Monthly budget' ? 'Budget' : plans.length > 1 ? planNames[plan.provider] : w.label;
     return {
       icon: icons.gauge, label, value: usedPercent(w), tone: w.level === 'critical' ? 'critical' : 'caution',
       text: `${planNames[plan.provider]} ${w.label}, ${usedPercent(w)} used. ${windowNote(w, plan.credits)}`,
@@ -173,9 +173,10 @@ function twin(row: DisplayRow, s: PillState) {
 
 const selectedRow = (s: PillState) => s.rows.find((r) => r.id === s.activeDetailRowId) ?? s.rows[0];
 
-function show(page: Page, hour: number | null = null, agents = false) {
-  Object.assign(view, { page, hour, agents });
-  shell.scrollTop = 0;
+function show(page: Page, hour: number | null = null, agents = false, reason: string | null = null) {
+  const moved = page !== view.page;
+  Object.assign(view, { page, hour, agents, reason });
+  if (moved) shell.scrollTop = 0;
   render();
 }
 
@@ -205,32 +206,38 @@ function goBack() {
 
 function escapePanel() {
   if (view.hour !== null) show(view.page, null, view.agents);
+  else if (view.reason) show(view.page, null, view.agents);
   else if (view.page !== 'main') goBack();
   else void invoke('hud_command', { cmd: 'close_list' });
 }
 
 /** Handles navigation inside the panel. Returns false for anything else. */
 function activate(el: HTMLElement): boolean {
-  const { page, helper, hour } = el.dataset;
+  const { page, helper, hour, reason, keep } = el.dataset;
   if (hour !== undefined) {
     const next = Number(hour);
     if (view.page === 'main') show('mix', next);
     else show(view.page, view.hour === next ? null : next, view.agents);
-  } else if (helper) void invoke('click_subagent', { subId: helper });
+  } else if (reason) show(view.page, null, view.agents, view.reason === reason ? null : reason);
+  else if (helper) void invoke('click_subagent', { subId: helper });
   else if (page === 'back') goBack();
   else if (page === 'agents') show('mix', view.page === 'mix' ? view.hour : null, view.page !== 'mix' || !view.agents);
   else if (page === 'models') show('models', view.hour);
-  else if (page) show(page as Page);
+  else if (page) show(page as Page, null, false, keep && page === 'cache' ? view.reason : null);
   else return false;
   return true;
 }
 
-// Point out when a cost happened while its reason is under the pointer.
-function highlight(el: Element | null | undefined) {
-  const hours = el?.closest<HTMLElement>('[data-hours]')?.dataset.hours;
+// Show which part of which hours a reason paid for. A selected reason stays lit
+// and pointing at another one previews it.
+function highlight(el?: Element | null) {
+  if (view.page !== 'main') return;
+  const id = el?.closest<HTMLElement>('.reason')?.dataset.reason ?? view.reason;
+  const reason = state?.breakdown?.timeline?.reasons.find((r) => r.id === id);
   const chart = pocket.querySelector('.chart');
-  chart?.classList.toggle('pointing', !!hours);
-  Array.from(chart?.children ?? []).forEach((bar, i) => bar.classList.toggle('match', hours?.[i] === '1'));
+  chart?.classList.toggle('focused', !!reason);
+  Array.from(chart?.children ?? []).forEach((bar, i) => bar.querySelectorAll<HTMLElement>('i').forEach((part) =>
+    part.classList.toggle('lit', !!reason && reason.hours[i] > 0 && part.dataset.k === reasonPart[reason.kind])));
 }
 
 // Keep the strip mounted while the panel opens and while usage updates.
@@ -319,6 +326,7 @@ function render() {
     pocket.innerHTML = body;
     if (scroll) pocket.querySelector('.thread-list')?.scrollTo(0, scroll);
     lastBody = body;
+    highlight();
   }
   if (restore && !focused.isConnected) {
     const match = Array.from(shell.querySelectorAll('button')).find(el =>
@@ -387,7 +395,7 @@ appEl.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   const el = e.target as HTMLElement | null;
 
-  const action = el?.closest<HTMLElement>('[data-page],[data-helper],[data-hour]');
+  const action = el?.closest<HTMLElement>('[data-page],[data-helper],[data-hour],[data-reason]');
   if (action && activate(action)) return;
   // Handle header control buttons
   const ctrlBtn = el?.closest<HTMLElement>('[data-cmd]');
@@ -497,7 +505,7 @@ async function init() {
       next.activeDetailRowId !== state?.activeDetailRowId ||
       next.activeDetailPart !== state?.activeDetailPart
     ) {
-      Object.assign(view, { page: next.expanded && next.activeDetailPart ? pages[next.activeDetailPart] : 'main', hour: null, agents: false });
+      Object.assign(view, { page: next.expanded && next.activeDetailPart ? pages[next.activeDetailPart] : 'main', hour: null, agents: false, reason: null });
       shell.scrollTop = 0;
     }
     state = next;

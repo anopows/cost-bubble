@@ -1,9 +1,9 @@
 import { clock, compact, dollars, duration, esc, share, sum } from './format';
-import { hourly, planNames, readingAge, tightest, usedPercent, windowNote } from './limits';
+import { hourly, planNames, readingAge, usedPercent, windowNote } from './limits';
 import { AgentRun, DisplayRow, ModelShare, Parts, PillState, Reason, Timeline } from './types';
 
 export type Page = 'main' | 'threads' | 'mix' | 'models' | 'tokens' | 'cache';
-export interface View { page: Page; hour: number | null; agents: boolean }
+export interface View { page: Page; hour: number | null; agents: boolean; reason: string | null }
 
 export const labels = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity', t3code: 'T3 Code' };
 const names: Record<Page, string> = {
@@ -49,7 +49,7 @@ function chart(t: Timeline, stacks: [color: string, value: number][][], hour: nu
     const value = sum(stack.map((x) => x[1]));
     const text = `${hourRange(t, i)}, ${dollars(value)}`;
     const fill = stack.filter((x) => x[1] > 0)
-      .map(([color, v]) => `<i style="height:${Math.max(1, (height * v) / max).toFixed(1)}px;background:var(--${color})"></i>`).join('');
+      .map(([color, v]) => `<i data-k="${color}" style="height:${Math.max(1, (height * v) / max).toFixed(1)}px;background:var(--${color})"></i>`).join('');
     return value > 0
       ? `<button data-hour="${i}" aria-label="${text}" aria-pressed="${hour === i}">${fill}<span>${text}</span></button>`
       : '<div></div>';
@@ -70,13 +70,11 @@ export function limitRows(s: PillState) {
   const hot = s.burn?.hot
     ? `<div class="line warning"><span>High burn rate</span><small>last 15 min</small><b>${hourly(s.burn)}</b></div>` : '';
   if (!plans.length) return hot && `<section class="limits">${hot}</section>`;
-  // One plan has room for every window. With several, show what matters in each.
-  const rows = plans.length === 1
-    ? plans[0].windows.map((w) => ({ plan: plans[0], w, name: w.label }))
-    : plans.flatMap((plan) => {
-        const w = tightest(plan);
-        return w ? [{ plan, w, name: `${planNames[plan.provider]} ${w.label[0].toLowerCase() + w.label.slice(1)}` }] : [];
-      });
+  // Every window, but only for providers this chat has used.
+  const rows = plans.flatMap((plan) => plan.windows.map((w) => ({
+    plan, w, name: plans.length === 1 ? w.label
+      : `${plan.provider === 'claude' ? 'Claude' : planNames[plan.provider]} ${w.label[0].toLowerCase() + w.label.slice(1)}`,
+  })));
   const title = plans.length === 1 ? planNames[plans[0].provider] + ' limits' : 'Limits used by this chat';
   return `<section class="limits"><h3>${title}<small>${plans.length === 1 ? readingAge(plans[0]) : ''}</small></h3>
     <div class="windows">${rows.map(({ plan, w, name }) => `<div class="limit ${w.level}">
@@ -87,12 +85,25 @@ export function limitRows(s: PillState) {
 
 // ---- Overview
 
-const targets: Record<Reason['kind'], string> = {
-  miss: 'data-page="cache"', context: 'data-page="tokens"', agents: 'data-page="agents"',
-  output: 'data-page="mix"', new: 'data-page="mix"',
+/** The part of each hour's bar that a reason paid for, and where to read more. */
+export const reasonPart: Record<Reason['kind'], keyof Parts> = {
+  miss: 'miss', context: 'read', agents: 'agents', output: 'output', new: 'new',
+};
+const more: Record<Reason['kind'], [page: string, label: string]> = {
+  miss: ['cache', 'Open cache'], context: ['tokens', 'Open context'], agents: ['agents', 'Open agent runs'],
+  output: ['mix', 'Open chat cost'], new: ['mix', 'Open chat cost'],
 };
 
-function overview(s: PillState, row: DisplayRow) {
+function reasonRow(t: Timeline, r: Reason, selected: boolean) {
+  const peak = r.hours.indexOf(Math.max(...r.hours));
+  const count = r.hours.filter((v) => v > 0).length;
+  const when = count === 1 ? hourRange(t, peak) : `Most in ${hourRange(t, peak)}, ${dollars(r.hours[peak])}`;
+  return `<button class="reason ${r.kind}" data-reason="${r.id}" aria-pressed="${selected}">
+      <span>${esc(r.title)}<small>${esc(r.detail)}</small></span><b>${dollars(r.cost)}</b></button>` +
+    (selected ? `<div class="when"><small>${when}</small><button data-page="${more[r.kind][0]}" data-keep="1">${more[r.kind][1]} ›</button></div>` : '');
+}
+
+function overview(s: PillState, row: DisplayRow, view: View) {
   const all = atLeast(s.headerTotal, s.partial);
   const everything = line(`All ${labels[s.provider]} chats`, 'last 24h', all, `data-row-id="${esc(s.rows[0].id)}" data-part="today"`);
   if (row.id === '__idle__') return everything + limitRows(s);
@@ -109,8 +120,7 @@ function overview(s: PillState, row: DisplayRow) {
     ${costChart(t, null)}
     ${nearLimit(s, row)}
     <section><h3>What made it cost this much</h3>
-      ${t.reasons.slice(0, 5).map((r) => `<button class="reason ${r.kind}" ${targets[r.kind]} data-hours="${r.hours.map((v) => (v > 0 ? 1 : 0)).join('')}">
-        <span>${esc(r.title)}<small>${esc(r.detail)}</small></span><b>${dollars(r.cost)}</b></button>`).join('')}</section>
+      ${t.reasons.slice(0, 5).map((r) => reasonRow(t, r, view.reason === r.id)).join('')}</section>
     ${limitRows(s)}<section>${everything}</section>`;
 }
 
@@ -255,7 +265,7 @@ export function hitRate(row: DisplayRow) {
   return rate === 60 && last.cached * 100 < last.input * 60 ? '&lt;60%' : rate + '%';
 }
 
-function cachePage(s: PillState, row: DisplayRow) {
+function cachePage(s: PillState, row: DisplayRow, view: View) {
   const recent = row.cacheHitPercent == null ? '' : row.cacheHitPercent + '% over 24h';
   const top = hero(hitRate(row), 'of last input cached', recent);
   const t = s.breakdown?.timeline;
@@ -264,9 +274,10 @@ function cachePage(s: PillState, row: DisplayRow) {
   if (!points.length) return top + `<p class="empty">No requests in the last 24 hours.</p>`;
   const spent = sum(t.hours.map(total));
   const miss = sum(t.hours.map((h) => h.miss));
-  const worst = points.reduce((a, b) => (b.miss > a.miss ? b : a));
+  const shown = points.filter((p) => !view.reason || p.cause === view.reason);
+  const worst = (shown.length ? shown : points).reduce((a, b) => (b.miss > a.miss ? b : a));
   const at = (i: number) => ((300 * i) / Math.max(1, points.length - 1)).toFixed(1);
-  const marks = points.map((p, i) => (p.miss > 0 ? `<path class="missed" d="M${at(i)} 4V96"/>` : '')).join('');
+  const marks = points.map((p, i) => (p.miss > 0 ? `<path class="missed${view.reason && view.reason !== p.cause ? ' dim' : ''}" d="M${at(i)} 4V96"/>` : '')).join('');
   const causes = t.reasons.filter((r) => r.kind === 'miss');
   const agents = sum(t.agents.map((a) => a.misses));
   const extra = row.latest?.rewriteExtra;
@@ -274,7 +285,7 @@ function cachePage(s: PillState, row: DisplayRow) {
   return top + plot(points.map((p) => p.hit), 100, marks, `Cache hit rate over ${t.points.length} requests, ${points.filter((p) => p.miss > 0).length} misses`, false) +
     `<div class="axis"><span>${clock(points[0].ts)}</span><span class="${worst.miss > 0 ? 'missed-text' : ''}">${worst.miss > 0 ? `${dollars(worst.miss)} miss at ${clock(worst.ts)}` : 'No misses'}</span><span>${Math.round(points.at(-1)!.hit)}%</span></div>
     <section>${line(chip('miss') + 'Cache misses', share(miss, spent) + ' of chat', dollars(miss))}
-      ${causes.map((r) => `<div class="run"><span>${esc(r.title)}<small>${esc(r.detail)}</small></span><b>${dollars(r.cost)}</b></div>`).join('')}
+      ${causes.map((r) => `<button class="run" data-reason="${r.id}" aria-pressed="${view.reason === r.id}"><span>${esc(r.title)}<small>${esc(r.detail)}</small></span><b>${dollars(r.cost)}</b></button>`).join('')}
       ${agents >= 0.01 ? `<div class="run"><span>In agents</span><b>${dollars(agents)}</b></div>` : ''}</section>
     ${lasts || row.cacheIdle ? `<section>${lasts ? line('Cache lasts about', 'without use', duration(lasts)) : ''}
       ${extra != null && extra >= 0.01 ? line(row.cacheIdle ? 'Probably expired' : 'If it expires', 'next request', '+' + dollars(extra), '', row.cacheIdle ? 'warning' : '') : ''}</section>` : ''}`;
@@ -282,8 +293,8 @@ function cachePage(s: PillState, row: DisplayRow) {
 
 export function pageBody(s: PillState, row: DisplayRow, view: View) {
   if (view.page === 'threads') return threads(s);
-  if (row.id === '__idle__' || view.page === 'main') return overview(s, row);
+  if (row.id === '__idle__' || view.page === 'main') return overview(s, row, view);
   if (view.page === 'mix') return costPage(s, row, view);
   if (view.page === 'models') return modelsPage(s, row, view);
-  return view.page === 'tokens' ? contextPage(s, row) : cachePage(s, row);
+  return view.page === 'tokens' ? contextPage(s, row) : cachePage(s, row, view);
 }

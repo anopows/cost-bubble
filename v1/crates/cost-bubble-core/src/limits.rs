@@ -63,6 +63,8 @@ pub struct Reading {
 #[derive(Debug, Clone, PartialEq)]
 struct RawWindow {
     label: String,
+    /// Dollars used and allowed, when the provider reports them.
+    dollars: Option<[f64; 2]>,
     used: f64,
     resets_at: Option<f64>,
     seconds: Option<f64>,
@@ -109,7 +111,7 @@ impl RawWindow {
         } else {
             Level::Ok
         };
-        LimitWindow { label: self.label.clone(), used, resets_at: self.resets_at, runs_out_at, level, budget: None }
+        LimitWindow { label: self.label.clone(), used, resets_at: self.resets_at, runs_out_at, level, budget: self.dollars }
     }
 }
 
@@ -187,7 +189,7 @@ pub fn claude(paths: &AppPaths) -> Result<Option<Reading>, ()> {
             }
             _ => continue,
         };
-        windows.push(RawWindow { label, used, resets_at: reset(limit), seconds: seconds(group) });
+        windows.push(RawWindow { label, dollars: None, used, resets_at: reset(limit), seconds: seconds(group) });
     }
     if windows.is_empty() {
         for (key, label, group) in [
@@ -198,8 +200,20 @@ pub fn claude(paths: &AppPaths) -> Result<Option<Reading>, ()> {
         ] {
             let w = &u[key];
             if let Some(used) = w["utilization_precise"].as_f64().or_else(|| w["utilization"].as_f64()) {
-                windows.push(RawWindow { label: label.into(), used, resets_at: reset(w), seconds: seconds(group) });
+                windows.push(RawWindow { label: label.into(), dollars: None, used, resets_at: reset(w), seconds: seconds(group) });
             }
+        }
+    }
+    // Paid usage beyond the plan has a limit of its own. Show it once it is in use.
+    let extra = &u["extra_usage"];
+    if extra["is_enabled"].as_bool() == Some(true) {
+        let scale = 10f64.powi(extra["decimal_places"].as_i64().unwrap_or(2).clamp(0, 6) as i32);
+        let (spent, limit) = (extra["used_credits"].as_f64(), extra["monthly_limit"].as_f64());
+        if let (Some(spent), Some(limit)) = (spent.filter(|v| *v > 0.0), limit.filter(|v| *v > 0.0)) {
+            windows.push(RawWindow {
+                label: "Extra usage".into(), dollars: Some([spent / scale, limit / scale]),
+                used: 100.0 * spent / limit, resets_at: None, seconds: None,
+            });
         }
     }
     Ok((!windows.is_empty()).then(|| Reading {
@@ -225,6 +239,7 @@ fn codex_reading(line: &str) -> Option<Reading> {
         let minutes = w["window_minutes"].as_i64().filter(|m| *m > 0)?;
         Some(RawWindow {
             label: window_label(minutes),
+            dollars: None,
             used: w["used_percent"].as_f64()?,
             resets_at: w["resets_at"].as_f64(),
             seconds: Some(minutes as f64 * 60.0),
@@ -273,8 +288,8 @@ pub fn codex(paths: &AppPaths) -> Option<Reading> {
     best
 }
 
-/// A monthly budget, for gateways and API keys that report no limits.
-/// Spend is the local estimate, so it can miss usage on other machines.
+/// A monthly budget the user set, for gateways and API keys that report no
+/// limits. Compares it with spend on this machine and never projects ahead.
 pub fn budget(spent: f64, limit: f64, now: f64) -> LimitWindow {
     use chrono::{Datelike, Local, TimeZone};
     let start = month_start(now);
@@ -283,10 +298,12 @@ pub fn budget(spent: f64, limit: f64, now: f64) -> LimitWindow {
     let reset = Local.with_ymd_and_hms(year, month, 1, 0, 0, 0).earliest()
         .map_or(start + 30.0 * 86_400.0, |d| d.timestamp() as f64);
     let raw = RawWindow {
-        label: "Monthly budget".into(), used: 100.0 * spent / limit,
+        label: "Monthly budget".into(), dollars: None, used: 100.0 * spent / limit,
         resets_at: Some(reset), seconds: Some(reset - start),
     };
-    LimitWindow { budget: Some([spent, limit]), ..raw.at(now, now) }
+    let window = raw.at(now, now);
+    let level = if window.used >= 90.0 { Level::Critical } else if window.used >= 75.0 { Level::Warning } else { Level::Ok };
+    LimitWindow { budget: Some([spent, limit]), runs_out_at: None, level, ..window }
 }
 
 pub fn month_start(now: f64) -> f64 {
@@ -334,7 +351,7 @@ mod tests {
 
     fn window(used: f64, elapsed_hours: f64, now_offset: f64) -> LimitWindow {
         let (start, now) = (1_800_000_000.0, 1_800_000_000.0 + elapsed_hours * HOUR);
-        RawWindow { label: "5-hour".into(), used, resets_at: Some(start + 5.0 * HOUR), seconds: Some(5.0 * HOUR) }
+        RawWindow { label: "5-hour".into(), dollars: None, used, resets_at: Some(start + 5.0 * HOUR), seconds: Some(5.0 * HOUR) }
             .at(now, now + now_offset)
     }
 
@@ -413,6 +430,11 @@ mod tests {
         let r = claude(&paths).unwrap().unwrap();
         assert_eq!(r.windows.iter().map(|w| (w.label.as_str(), w.used)).collect::<Vec<_>>(),
             [("5-hour", 82.0), ("Weekly Opus", 40.0)]);
+        state["cachedUsageUtilization"]["utilization"]["extra_usage"] =
+            json!({"is_enabled":true,"monthly_limit":1500,"used_credits":300,"decimal_places":2});
+        write(&state);
+        let extra = claude(&paths).unwrap().unwrap().at("claude", 1_797_000_000.0).windows.pop().unwrap();
+        assert_eq!((extra.label.as_str(), extra.used, extra.budget), ("Extra usage", 20.0, Some([3.0, 15.0])));
         state["oauthAccount"]["accountUuid"] = json!("b");
         write(&state);
         assert_eq!(claude(&paths), Ok(None));
@@ -426,9 +448,9 @@ mod tests {
         let w = budget(1_800.0, 2_000.0, noon(29));
         assert_eq!((w.used, w.level, w.budget), (90.0, Level::Critical, Some([1_800.0, 2_000.0])));
         assert!(w.resets_at.unwrap() - noon(31) <= 43_200.0);
-        // Half the money after a third of the month runs out early.
-        let w = budget(1_000.0, 2_000.0, noon(10));
-        assert!(w.level == Level::Warning && w.runs_out_at.is_some());
+        // Spending early in the month is not a forecast.
+        let w = budget(1_400.0, 2_000.0, noon(10));
+        assert_eq!((w.level, w.runs_out_at), (Level::Ok, None));
         assert_eq!(budget(200.0, 2_000.0, noon(10)).level, Level::Ok);
     }
 

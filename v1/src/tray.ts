@@ -77,7 +77,7 @@ function plans(limits: PlanLimits[], burn?: Burn) {
     for (const w of plan.windows) {
       const cell = element(windows, 'div', 'window ' + w.level);
       element(element(cell, 'span', 'track'), 'i', '').style.width = Math.min(100, w.used) + '%';
-      const label = w.budget ? 'Budget' : w.label;
+      const label = w.label === 'Monthly budget' ? 'Budget' : w.label;
       element(cell, 'small', '', `${label} ${usedPercent(w)}`);
       cell.title = windowNote(w, plan.credits);
       if (w.level !== 'ok' || w.budget) element(cell, 'small', 'why', cell.title);

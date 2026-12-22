@@ -92,6 +92,7 @@ export interface AgentRun {
 }
 
 export interface Reason {
+  id: string;
   kind: 'miss' | 'context' | 'agents' | 'output' | 'new';
   title: string;
   detail: string;
@@ -99,7 +100,7 @@ export interface Reason {
   cost: number;
 }
 
-export interface Point { ts: number; tokens: number; hit: number; miss: number; compacted: boolean }
+export interface Point { ts: number; tokens: number; hit: number; miss: number; compacted: boolean; cause: string | null }
 
 export interface Timeline {
   since: number;

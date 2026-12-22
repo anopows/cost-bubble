@@ -497,7 +497,11 @@ body {
 .chart button:is(:hover, .pointed) span { display: block; }
 .chart > :nth-child(-n + 7) span { left: 0; transform: none; }
 .chart > :nth-last-child(-n + 7) span { left: auto; right: 0; transform: none; }
-.chart.filtered button[aria-pressed=false] i, .chart.pointing > :not(.match) i { opacity: .3; }
+.chart.filtered button[aria-pressed=false] i { opacity: .3; }
+.chart i { transition: opacity .12s; }
+.chart.focused i:not(.lit) { opacity: .22; }
+.chart.focused i.lit { box-shadow: 0 0 0 1px var(--ink); }
+@media (prefers-reduced-motion: reduce) { .chart i { transition: none; } }
 .pocket .axis { display: flex; justify-content: space-between; color: var(--quiet); font-size: .85em; margin-top: .25em; }
 .pocket .filter { display: flex; justify-content: space-between; width: 100%; margin-top: .6em; padding: .4em .7em; background: rgba(var(--fg-rgb), .07); font-weight: 550; }
 .pocket .filter span { color: var(--accent); font-weight: 450; }
@@ -509,7 +513,11 @@ body {
 .plot .ceiling { stroke: var(--quiet); stroke-width: 1; stroke-dasharray: 3 4; }
 .plot .mark { stroke: var(--quiet); stroke-width: 1; }
 .plot .missed { stroke: var(--miss); stroke-width: 2; }
+.plot .missed.dim { opacity: .22; }
 .missed-text { color: var(--miss); }
+.pocket :is(.reason, .run)[aria-pressed=true] { background: rgba(var(--fg-rgb), .1); }
+.pocket .when { display: flex; align-items: center; justify-content: space-between; gap: .8em; padding: .1em 0 .5em; }
+.pocket .when button { color: var(--accent); padding: .2em .4em; margin-right: -.4em; white-space: nowrap; font-size: .92em; }
 
 .windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(11em, 1fr)); gap: .6em 1.3em; }
 .limit > div { display: flex; justify-content: space-between; gap: .5em; margin-bottom: .3em; }

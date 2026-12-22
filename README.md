@@ -51,7 +51,7 @@ The moon appears once the cached input has probably expired and losing it could 
 
 A gauge with the percentage used replaces the cache rate when your Codex or Claude Code plan needs attention. It turns amber at **75%** of a 5-hour or weekly window, or from **50%** when your average pace would use up the window before it resets. It turns red at **90%**. The breakdown and the menu always list each window with its reset time. The menu bar adds the percentage used, such as **$63 · 92% used**, while that app has reported usage within the last five hours.
 
-Cost Bubble reads the percentages Codex and Claude Code already save on your machine. It never uses your credentials or asks their servers, so a reading only updates while the app runs. Antigravity doesn’t save its limits locally. T3 Code chats show the plan of the provider they use.
+Cost Bubble reads the percentages Codex and Claude Code already save on your machine. It never uses your credentials or asks their servers, so a reading only updates while the app runs. Antigravity doesn’t save its limits locally. A T3 Code chat shows every limit of each provider it has used.
 
 ### High burn rate
 
@@ -64,7 +64,7 @@ Click the inline chip or hover over the floating bubble to see where the money w
 On macOS, a new chat shows the last 24 hours for the active provider. While the first request is waiting for usage data, a short line replaces the empty figures.
 
 - **Cache misses** are always red. They count only tokens that were cached before and had to be sent again, and only the extra paid over reading them from cache. New files and messages are not misses.
-- **What made it cost this much** lists the few things that explain the total, such as an expired cache, a long context that is reread on every request, agents or long output. Point at one to see its hours.
+- **What made it cost this much** lists the few things that explain the total, such as an expired cache, a long context that is reread on every request, agents or long output. Click one to light up exactly the part of the chart it paid for.
 - **Hours** open that hour’s costs. Select the hour again or press **Esc** to return to the full day.
 - **Agents** in the cost page open the individual runs. In Codex, click a run to open its thread.
 - **Context** and **Cache** plot every request, including compactions and misses.
@@ -73,7 +73,7 @@ Press **Esc** to go back.
 
 ### Budgets
 
-If you use an API key or a gateway such as LiteLLM, open **Settings** in the menu bar and set a monthly budget for that app. It appears and warns like a plan limit. Spend is this Mac’s estimate for the calendar month, so usage from other machines is not included. Budgets are available on macOS.
+If you use an API key or a gateway such as LiteLLM, open **Settings** in the menu bar and set a monthly budget for that app. It turns amber at 75% and red at 90%, without guessing when it will run out. It counts this Mac’s usage in the calendar month at API prices, so other machines are not included. Limits that Codex or Claude Code report themselves appear without any setup. Budgets are available on macOS.
 
 ## Install
 

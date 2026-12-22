@@ -141,17 +141,44 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     assert.equal(await p.locator('.chart button').count(), 7);
     assert.equal(await p.locator('.reason').count(), 5);
     assert.match(await text('.reason >> nth=0'), /Cache expired while idle[^]*361k[^]*\$1\.82/);
-    await p.locator('.reason').first().hover();
-    assert.equal(await p.locator('.chart .match').count(), 2);
+    // Pointing previews a reason. Clicking keeps exactly its part of the chart lit.
+    const lit = () => p.evaluate(() => [...document.querySelectorAll('.chart i.lit')].map((e) => e.dataset.k));
+    await p.locator('.reason').nth(1).hover();
+    assert((await lit()).length > 3 && (await lit()).every((k) => k === 'read'));
+    await p.click('[data-reason=prefix]');
+    await fit();
+    await p.mouse.move(5, 5);
+    assert.deepEqual(await lit(), ['miss']);
+    assert.equal(await p.getAttribute('[data-reason=prefix]', 'aria-pressed'), 'true');
+    assert.match(await text('.when'), /\d\d:\d\d to \d\d:\d\d[^]*Open cache/);
+    await emit();
+    assert.deepEqual(await lit(), ['miss'], 'a refresh keeps the selection');
+    await p.click('[data-reason=idle]');
+    await fit();
+    await p.mouse.move(5, 5);
+    assert.deepEqual(await lit(), ['miss', 'miss']);
+    await check('selected reason');
+    await p.click('.when button');
+    await fit();
+    assert.equal(await p.locator('.missed').count(), 3);
+    assert.equal(await p.locator('.missed.dim').count(), 1);
+    await p.click('[data-reason=prefix]');
+    assert.equal(await p.locator('.missed.dim').count(), 2);
+    assert.match(await text('.missed-text'), /\$0\.31/);
+    await p.keyboard.press('Escape');
+    assert.equal(await p.locator('.missed.dim').count(), 0);
+    await p.keyboard.press('Escape');
+    assert.deepEqual(await lit(), []);
     const red = await p.evaluate(() => getComputedStyle(document.querySelector('.reason.miss b')).color);
     assert.notEqual(red, await p.evaluate(() => getComputedStyle(document.querySelector('.reason.context b')).color));
-    await p.click('.reason.context');
+    const openReason = async (kind) => { await p.click('.reason.' + kind); await p.click('.when button'); };
+    await openReason('context');
     assert.match(await text('.pocket'), /tokens left/);
     await clear();
     await p.keyboard.press('Escape');
     // The chat was selected through its title, so its overview is already loaded.
     assert.equal(await p.locator('.ratio').count(), 1);
-    await p.click('.reason.agents');
+    await openReason('agents');
     assert.equal(await p.locator('.runs .run').count(), 2);
     await p.click('[data-page=back]');
 
@@ -192,7 +219,7 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     assert.match(await text('.pocket'), /Probably expired/);
     row.cacheIdle = false;
     await p.keyboard.press('Escape');
-    await p.click('.reason.context');
+    await openReason('context');
     await fit();
     await check('context');
     assert.match(await text('.pocket'), /116k\s*tokens left[^]*55% used[^]*Compacted[^]*Rereading long context/);
@@ -241,18 +268,18 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     assert.match(await text('.ratio'), /No cache misses/);
     assert(!/%/.test(await text('.ratio')));
 
-    // ---- Limits: one plan shows every window, several show the tightest of each
+    // ---- Limits: every window of every provider the chat used
     s.limits = [plan('codex', [limit('5-hour', 100, 'critical', { resetsAt: now() + 3 * 86400 }), limit('Weekly', 41)],
       { credits: true, observedAt: now() - 90000 })];
     await emit();
     assert.match(await text('.limits'), /25 h ago[^]*100%[^]*On paid credits · resets \w{3} /);
     s.provider = 't3code';
     s.limits = [plan('claude', [limit('5-hour', 78, 'warning'), limit('Weekly', 41)]), plan('codex', [limit('5-hour', 3), limit('Weekly', 12)]),
-      plan('t3code', [limit('Monthly budget', 62, 'warning', { budget: [1240, 2000], runsOutAt: now() + 5 * 86400 })])];
+      plan('t3code', [limit('Monthly budget', 62, 'warning', { budget: [1240, 2000] })])];
     await emit();
     await check('several plans');
-    assert.equal(await p.locator('.limit').count(), 3);
-    assert.match(await text('.limits'), /Claude Code 5-hour\s*78%[^]*Codex weekly\s*12%[^]*\$1,240 of \$2,000 · Runs out/);
+    assert.equal(await p.locator('.limit').count(), 5);
+    assert.match(await text('.limits'), /Claude 5-hour\s*78%[^]*Claude weekly\s*41%[^]*Codex 5-hour\s*3%[^]*Codex weekly\s*12%[^]*\$1,240 of \$2,000/);
     assert.match(await text('.usage-chip'), /Claude Code\s*78%/);
     s.update = '9.9.9';
     s.notice = 'Couldn’t open this chat';

@@ -417,8 +417,8 @@ pub async fn tray_snapshot(state: tauri::State<'_, SharedController>) -> Result<
         )
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let mut engine = engine.lock().map_err(|_| "Reader unavailable".to_owned())?;
-        Ok(snapshot(&mut engine, hidden, zoom))
+        crate::controller::read_engine(&engine, |engine| snapshot(engine, hidden, zoom))
+            .ok_or_else(|| "Reader unavailable".to_owned())
     })
     .await
     .map_err(|e| e.to_string())?

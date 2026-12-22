@@ -107,6 +107,8 @@ pub struct AgentRun {
 /// Something that made the chat expensive, with the hours it happened in.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Reason {
+    /// Names the cause. Points carry the same value for cache misses.
+    pub id: &'static str,
     pub kind: &'static str,
     pub title: String,
     pub detail: String,
@@ -122,6 +124,7 @@ pub struct Point {
     pub hit: f64,
     pub miss: f64,
     pub compacted: bool,
+    pub cause: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -132,13 +135,19 @@ pub struct Timeline {
     pub agents: Vec<AgentRun>,
     pub reasons: Vec<Reason>,
     pub points: Vec<Point>,
-    /// Subscriptions or gateways behind these calls, largest spend first.
+    /// Every provider this chat has used, not only today, largest spend first.
     pub providers: Vec<String>,
     pub calls: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Cause { Idle, Model, Prefix }
+
+impl Cause {
+    fn id(self) -> &'static str {
+        match self { Cause::Idle => "idle", Cause::Model => "model", Cause::Prefix => "prefix" }
+    }
+}
 
 struct Priced<'a> {
     call: &'a CallRecord,
@@ -241,6 +250,11 @@ pub(crate) fn build(
     let mut models: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut providers: HashMap<&str, f64> = HashMap::new();
     let own = price(main, since, catalog, lifetimes);
+    for c in main.iter().chain(agents.iter().flat_map(|a| a.calls)).filter(|c| !c.estimated) {
+        // Unpriced models still use their provider's allowance.
+        *providers.entry(&c.billing_provider).or_default() += pricing::cost(
+            Some(&c.model), c.input, c.output, c.cr, c.cw, c.cw1h, &c.speed, catalog).unwrap_or(0.0);
+    }
 
     for p in &own {
         let h = &mut out.hours[slot(p.ts)];
@@ -249,10 +263,9 @@ pub(crate) fn build(
         h.read += p.read;
         h.output += p.output;
         models.entry(p.call.model.clone()).or_insert_with(|| vec![0.0; 24])[slot(p.ts)] += p.cost;
-        *providers.entry(&p.call.billing_provider).or_default() += p.cost;
         let size = prompt(p.call);
         out.points.push(Point {
-            ts: p.ts, tokens: size, miss: p.miss, compacted: p.compacted,
+            ts: p.ts, tokens: size, miss: p.miss, compacted: p.compacted, cause: p.cause.map(Cause::id),
             hit: if size > 0 { 100.0 * p.call.cr as f64 / size as f64 } else { 0.0 },
         });
     }
@@ -273,7 +286,6 @@ pub(crate) fn build(
             run.hours[i] += p.cost;
             run.misses += p.miss;
             models.entry(p.call.model.clone()).or_insert_with(|| vec![0.0; 24])[i] += p.cost;
-            *providers.entry(&p.call.billing_provider).or_default() += p.cost;
         }
         out.calls += priced.len();
         out.agents.push(run);
@@ -283,7 +295,7 @@ pub(crate) fn build(
     out.models = models.into_iter().map(|(name, hours)| ModelShare { name, hours })
         .filter(|m| sum(&m.hours) > 0.0).collect();
     out.models.sort_by(|a, b| sum(&b.hours).total_cmp(&sum(&a.hours)));
-    let mut providers: Vec<_> = providers.into_iter().filter(|p| p.1 > 0.0).collect();
+    let mut providers: Vec<_> = providers.into_iter().collect();
     providers.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
     out.providers = providers.into_iter().map(|p| p.0.to_string()).collect();
     out.reasons = reasons(&own, &out, slot);
@@ -292,9 +304,9 @@ pub(crate) fn build(
 
 fn reasons(own: &[Priced], t: &Timeline, slot: impl Fn(f64) -> usize) -> Vec<Reason> {
     let mut found = Vec::new();
-    let mut add = |kind, title: String, detail: String, hours: Vec<f64>| {
+    let mut add = |id, kind, title: String, detail: String, hours: Vec<f64>| {
         let cost = hours.iter().sum();
-        found.push(Reason { kind, title, detail, hours, cost });
+        found.push(Reason { id, kind, title, detail, hours, cost });
     };
     let hours = |items: &[&Priced], cost: &dyn Fn(&Priced) -> f64| {
         let mut h = vec![0.0; 24];
@@ -314,12 +326,12 @@ fn reasons(own: &[Priced], t: &Timeline, slot: impl Fn(f64) -> usize) -> Vec<Rea
             let longest = items.iter().map(|p| p.pause).fold(0.0, f64::max);
             detail = format!("{detail} after {}{}", if items.len() > 1 { "up to " } else { "" }, duration(longest));
         }
-        add("miss", title.into(), detail, hours(&items, &|p| p.miss));
+        add(cause.id(), "miss", title.into(), detail, hours(&items, &|p| p.miss));
     }
     let long: Vec<_> = own.iter().filter(|p| prompt(p.call) >= 150_000).collect();
     if !long.is_empty() {
         let average = long.iter().map(|p| prompt(p.call)).sum::<i64>() / long.len() as i64;
-        add("context", "Long context".into(),
+        add("context", "context", "Long context".into(),
             format!("{} of {} averaged {} tokens", long.len(), requests(own.len()), fmt_compact_tokens(average)),
             hours(&long, &|p| p.read));
     }
@@ -328,9 +340,9 @@ fn reasons(own: &[Priced], t: &Timeline, slot: impl Fn(f64) -> usize) -> Vec<Rea
         for a in &t.agents { for (x, y) in h.iter_mut().zip(&a.hours) { *x += y; } }
         let calls: usize = t.agents.iter().map(|a| a.calls).sum();
         if t.agents.len() == 1 {
-            add("agents", format!("Agent: {}", top.role), format!("{} on {}", requests(calls), top.model), h);
+            add("agents", "agents", format!("Agent: {}", top.role), format!("{} on {}", requests(calls), top.model), h);
         } else {
-            add("agents", format!("{} agents", t.agents.len()),
+            add("agents", "agents", format!("{} agents", t.agents.len()),
                 format!("{}, most by {}", requests(calls), top.role), h);
         }
     }
@@ -340,12 +352,12 @@ fn reasons(own: &[Priced], t: &Timeline, slot: impl Fn(f64) -> usize) -> Vec<Rea
     let answers = all.iter().filter(|p| p.call.output >= 8_000).count();
     let mut detail = format!("{} written", tokens(written));
     if answers > 0 { detail += &format!(", {answers} answer{} over 8k", if answers == 1 { "" } else { "s" }); }
-    add("output", "Output".into(), detail, hours(&all, &|p| p.output));
+    add("output", "output", "Output".into(), detail, hours(&all, &|p| p.output));
     let added = |p: &Priced| (p.call.input + p.call.cw - p.lost).max(0);
     let big = all.iter().filter(|p| added(p) >= 20_000).count();
     let mut detail = format!("{} added", tokens(all.iter().map(|p| added(p)).sum()));
     if big > 0 { detail += &format!(", {} over 20k", requests(big)); }
-    add("new", "New input".into(), detail, hours(&all, &|p| p.new));
+    add("new", "new", "New input".into(), detail, hours(&all, &|p| p.new));
     // Keep what explains a real share of the chat.
     let total: f64 = t.hours.iter().map(Parts::total).sum();
     found.retain(|r| r.cost >= 0.01 && r.cost >= total * 0.03);

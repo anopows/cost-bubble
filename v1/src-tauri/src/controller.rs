@@ -334,6 +334,24 @@ fn automatic_origin(
     Some((x.round(), (top + 52.0).round()))
 }
 
+/// Which background read a failure belongs to.
+pub enum Read {
+    Identity(u64),
+    List(u64),
+    Reports(Provider),
+    DailySummary,
+    TokenDetails(Provider, Vec<String>),
+    Timeline,
+    PickerTitle,
+}
+
+/// Use the reader without letting a crash inside it stop every later read.
+/// Its state is only caches, so it stays usable after an interrupted call.
+pub(crate) fn read_engine<T>(engine: &Mutex<SessionEngine>, read: impl FnOnce(&mut SessionEngine) -> T) -> Option<T> {
+    let mut guard = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&mut guard))).ok()
+}
+
 pub enum WorkerResult {
     Identity {
         generation: u64,
@@ -364,6 +382,8 @@ pub enum WorkerResult {
         chat_id: String,
         value: Timeline,
     },
+    /// A reader crashed. Clear its pending flag so the next refresh tries again.
+    Failed(Read),
     PickerTitle {
         ticket: u64,
         revision: u64,
@@ -563,6 +583,7 @@ pub struct HudController {
     last_daily_summary: Instant,
     detail_pending: HashSet<String>,
     timeline_pending: bool,
+    timeline_retry: Instant,
 
     // Outbound worker queue & last emitted UI payloads
     inbox: Arc<Mutex<Vec<WorkerResult>>>,
@@ -652,6 +673,7 @@ impl HudController {
             last_daily_summary: past,
             detail_pending: HashSet::new(),
             timeline_pending: false,
+            timeline_retry: past,
             inbox: Arc::new(Mutex::new(Vec::new())),
             pending_picker: None,
             last_pill_state: None,
@@ -785,6 +807,37 @@ impl HudController {
                     let key = format!("{}/{}", provider.as_str(), chat_id);
                     self.timelines.insert(key, (Instant::now(), value));
                     self.timeline_pending = false;
+                }
+                WorkerResult::Failed(read) => {
+                    let now = Instant::now();
+                    match read {
+                        Read::Identity(gen) if self.pending_identity == Some(gen) => self.pending_identity = None,
+                        Read::List(gen) if self.pending_list == Some(gen) => {
+                            self.pending_list = None;
+                            self.next_list = now + Duration::from_secs(10);
+                        }
+                        Read::Reports(provider) => {
+                            self.report_pending.remove(&provider);
+                            self.report_time.insert(provider, now);
+                        }
+                        Read::DailySummary => {
+                            self.daily_summary_pending = false;
+                            self.last_daily_summary = now;
+                        }
+                        Read::TokenDetails(provider, ids) => {
+                            for id in ids {
+                                let key = format!("{}/{}", provider.as_str(), id);
+                                self.detail_pending.remove(&key);
+                                let last = self.token_details.get(&key).and_then(|(_, v)| v.clone());
+                                self.token_details.insert(key, (now, last));
+                            }
+                        }
+                        Read::Timeline => {
+                            self.timeline_pending = false;
+                            self.timeline_retry = now + Duration::from_secs(20);
+                        }
+                        Read::Identity(_) | Read::List(_) | Read::PickerTitle => {}
+                    }
                 }
                 WorkerResult::PickerTitle {
                     ticket,
@@ -985,25 +1038,26 @@ impl HudController {
         false
     }
 
+    fn spawn_read(&self, on_failure: Read, read: impl FnOnce(&mut SessionEngine) -> WorkerResult + Send + 'static) {
+        let engine = Arc::clone(&self.engine);
+        let inbox = Arc::clone(&self.inbox);
+        thread::spawn(move || {
+            let result = read_engine(&engine, read).unwrap_or(WorkerResult::Failed(on_failure));
+            inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(result);
+        });
+    }
+
     fn refresh_daily_summary(&mut self) {
         if self.daily_summary_pending || self.last_daily_summary.elapsed() < Duration::from_secs(60)
         {
             return;
         }
         self.daily_summary_pending = true;
-        let engine = Arc::clone(&self.engine);
-        let inbox = Arc::clone(&self.inbox);
-        thread::spawn(move || {
-            let (summary, signals) = {
-                let Ok(mut eng) = engine.lock() else { return };
-                let now = now_unix();
-                let daily = eng.daily_activity(now);
-                let signals = Signals::read(&mut eng, &daily, now);
-                (daily.summary, signals)
-            };
-            if let Ok(mut q) = inbox.lock() {
-                q.push(WorkerResult::DailySummary(summary, signals));
-            }
+        self.spawn_read(Read::DailySummary, |eng| {
+            let now = now_unix();
+            let daily = eng.daily_activity(now);
+            let signals = Signals::read(eng, &daily, now);
+            WorkerResult::DailySummary(daily.summary, signals)
         });
     }
 
@@ -1031,26 +1085,12 @@ impl HudController {
         let cooldown = if provider == Provider::Claude { 3000 } else { 700 };
         self.next_identity = now + Duration::from_millis(cooldown);
 
-        let engine = Arc::clone(&self.engine);
-        let inbox = Arc::clone(&self.inbox);
-        let route_owned = route.to_string();
-        let app_id_owned = app_id.to_string();
-        thread::spawn(move || {
-            let (identity, plan) = {
-                let Ok(eng) = engine.lock() else { return };
-                let identity = eng.identity(provider.as_str(), &route_owned);
-                let plan = eng.plan_for(provider.as_str(), identity.as_ref().map(|i| i.id.as_str()));
-                (identity, plan)
-            };
-            if let Ok(mut q) = inbox.lock() {
-                q.push(WorkerResult::Identity {
-                    generation: gen,
-                    provider,
-                    app_id: app_id_owned,
-                    identity,
-                    plan,
-                });
-            }
+        let route = route.to_string();
+        let app_id = app_id.to_string();
+        self.spawn_read(Read::Identity(gen), move |eng| {
+            let identity = eng.identity(provider.as_str(), &route);
+            let plan = eng.plan_for(provider.as_str(), identity.as_ref().map(|i| i.id.as_str()));
+            WorkerResult::Identity { generation: gen, provider, app_id, identity, plan }
         });
     }
 
@@ -1090,29 +1130,15 @@ impl HudController {
             return;
         }
         self.report_pending.insert(provider);
-        let engine = Arc::clone(&self.engine);
-        let inbox = Arc::clone(&self.inbox);
-        thread::spawn(move || {
-            let (lifetime, daily, overview, signals) = {
-                let Ok(mut eng) = engine.lock() else { return };
-                let p = provider.as_str();
-                // Also learns how long each model's cache lasts.
-                let now = now_unix();
-                let recent = eng.daily_activity(now);
-                let life = eng.report(p, "lifetime");
-                let ov = eng.overview(p, true);
-                let signals = Signals::read(&mut eng, &recent, now);
-                (life, recent, ov, signals)
-            };
-            if let Ok(mut q) = inbox.lock() {
-                q.push(WorkerResult::Reports {
-                    provider,
-                    lifetime,
-                    daily,
-                    overview,
-                    signals,
-                });
-            }
+        self.spawn_read(Read::Reports(provider), move |eng| {
+            let p = provider.as_str();
+            // Also learns how long each model's cache lasts.
+            let now = now_unix();
+            let daily = eng.daily_activity(now);
+            let lifetime = eng.report(p, "lifetime");
+            let overview = eng.overview(p, true);
+            let signals = Signals::read(eng, &daily, now);
+            WorkerResult::Reports { provider, lifetime, daily, overview, signals }
         });
     }
 
@@ -1131,19 +1157,9 @@ impl HudController {
         };
         let extra_ids = self.daily_ids.get(&provider).cloned().unwrap_or_default();
         self.pending_list = Some(gen);
-        let engine = Arc::clone(&self.engine);
-        let inbox = Arc::clone(&self.inbox);
-        thread::spawn(move || {
-            let chats = {
-                let Ok(eng) = engine.lock() else { return };
-                eng.list(provider.as_str(), &route, &extra_ids)
-            };
-            if let Ok(mut q) = inbox.lock() {
-                q.push(WorkerResult::List {
-                    generation: gen,
-                    chats,
-                });
-            }
+        self.spawn_read(Read::List(gen), move |eng| WorkerResult::List {
+            generation: gen,
+            chats: eng.list(provider.as_str(), &route, &extra_ids),
         });
     }
 
@@ -1175,20 +1191,10 @@ impl HudController {
         if missing.is_empty() {
             return;
         }
-        let engine = Arc::clone(&self.engine);
-        let inbox = Arc::clone(&self.inbox);
-        thread::spawn(move || {
-            let values = {
-                let Ok(mut eng) = engine.lock() else { return };
-                eng.details(provider.as_str(), &missing)
-            };
-            if let Ok(mut q) = inbox.lock() {
-                q.push(WorkerResult::TokenDetails {
-                    provider,
-                    requested: missing,
-                    values,
-                });
-            }
+        self.spawn_read(Read::TokenDetails(provider, missing.clone()), move |eng| WorkerResult::TokenDetails {
+            provider,
+            values: eng.details(provider.as_str(), &missing),
+            requested: missing,
         });
     }
 
@@ -1197,19 +1203,12 @@ impl HudController {
         let cached = self.timelines.get(&key).cloned();
         // Read again as soon as a newer report has seen this chat's calls.
         let fresh = cached.as_ref().is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(20));
-        if !self.timeline_pending && !fresh {
+        if !self.timeline_pending && !fresh && Instant::now() >= self.timeline_retry {
             self.timeline_pending = true;
-            let engine = Arc::clone(&self.engine);
-            let inbox = Arc::clone(&self.inbox);
-            let cid = chat_id.to_string();
-            thread::spawn(move || {
-                let value = {
-                    let Ok(mut eng) = engine.lock() else { return };
-                    eng.timeline(provider.as_str(), &cid, now_unix())
-                };
-                if let Ok(mut q) = inbox.lock() {
-                    q.push(WorkerResult::Timeline { provider, chat_id: cid, value });
-                }
+            let chat_id = chat_id.to_string();
+            self.spawn_read(Read::Timeline, move |eng| {
+                let value = eng.timeline(provider.as_str(), &chat_id, now_unix());
+                WorkerResult::Timeline { provider, chat_id, value }
             });
         }
         cached.map(|(_, v)| v)
@@ -1760,8 +1759,10 @@ impl HudController {
         let mut limits: Vec<PlanLimits> = used.iter()
             .filter_map(|p| self.signals.limits.iter().find(|l| l.provider == *p).cloned())
             .collect();
+        // A budget belongs to the app the chat runs in, whatever provider it uses.
         if !used.contains(&provider.as_str()) {
-            limits.extend(self.signals.limits.iter().find(|l| l.provider == provider.as_str()).cloned());
+            limits.extend(self.signals.limits.iter()
+                .find(|l| l.provider == provider.as_str() && l.windows.iter().all(|w| w.budget.is_some())).cloned());
         }
         let burn = self.signals.burn.get(provider.as_str()).cloned();
         let warning = rows[0].cache_idle || rows[0].cache_warn_percent.is_some()
@@ -2068,25 +2069,13 @@ impl HudController {
         let Some(source_route) = self.last_surface.as_ref().and_then(|s| s.route.clone()) else {
             return;
         };
-        let engine = Arc::clone(&self.engine);
-        let inbox = Arc::clone(&self.inbox);
-        let rev = self.revision;
-        let cid = chat.id.clone();
-        let ctitle = chat.title.clone();
-        thread::spawn(move || {
-            let pt = {
-                let Ok(eng) = engine.lock() else { return };
-                eng.picker_title(&cid)
-            };
-            if let Ok(mut q) = inbox.lock() {
-                q.push(WorkerResult::PickerTitle {
-                    ticket,
-                    revision: rev,
-                    source_route,
-                    chat_title: ctitle,
-                    picker_title: pt,
-                });
-            }
+        let revision = self.revision;
+        self.spawn_read(Read::PickerTitle, move |eng| WorkerResult::PickerTitle {
+            ticket,
+            revision,
+            source_route,
+            picker_title: eng.picker_title(&chat.id),
+            chat_title: chat.title,
         });
     }
 
@@ -2201,7 +2190,7 @@ impl HudController {
         // A report can hold the engine for a moment. Do not block the main thread on it.
         let (engine, budgets) = (Arc::clone(&self.engine), self.prefs.budgets.clone());
         thread::spawn(move || {
-            if let Ok(mut eng) = engine.lock() { eng.budgets = budgets; }
+            read_engine(&engine, |eng| eng.budgets = budgets);
         });
         self.last_daily_summary = Instant::now() - Duration::from_secs(3600);
         self.tick(app);
@@ -2429,6 +2418,14 @@ impl HudController {
 #[cfg(test)]
 mod session_tests {
     use super::*;
+
+    #[test]
+    fn a_crash_in_one_read_does_not_stop_the_next() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = Mutex::new(SessionEngine::new(AppPaths::for_test_home(home.path()), false));
+        assert!(read_engine(&engine, |_| -> i32 { panic!("bad record") }).is_none());
+        assert_eq!(read_engine(&engine, |e| e.daily_summary().total.cost), Some(Some(0.0)));
+    }
 
     #[test]
     fn menu_bar_alert_prefers_live_limits_then_burn_rate() {
