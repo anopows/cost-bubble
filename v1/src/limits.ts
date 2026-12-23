@@ -12,7 +12,8 @@ export interface LimitWindow {
 }
 
 export interface PlanLimits {
-  provider: keyof typeof planNames;
+  provider: string;
+  displayName?: string | null;
   observedAt: number;
   windows: LimitWindow[];
   credits: boolean;
@@ -26,6 +27,10 @@ export interface Burn {
 
 export const planNames = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity', t3code: 'T3 Code' };
 const rank: Record<Level, number> = { ok: 0, warning: 1, critical: 2 };
+
+export function planLabel(plan: PlanLimits): string {
+  return plan.displayName || planNames[plan.provider as keyof typeof planNames] || plan.provider;
+}
 
 // Never round up to 100% before the limit is reached.
 export const usedPercent = (w: LimitWindow) => (w.used > 99 && w.used < 100 ? 99 : Math.round(w.used)) + '%';

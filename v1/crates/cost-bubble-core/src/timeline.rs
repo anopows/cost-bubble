@@ -1,10 +1,11 @@
 //! One chat's last 24 hours: where the money went, hour by hour, and why.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Serialize;
 
 use crate::local_usage::{recent_start, CallRecord};
-use crate::pricing::{self, PricingCatalog};
+use crate::pricing::PricingCatalog;
+use crate::t3_usage::APPS;
 
 pub const DEFAULT_LIFETIME: f64 = 30.0 * 60.0;
 
@@ -132,6 +133,8 @@ pub struct Timeline {
     pub points: Vec<Point>,
     /// Every provider this chat has used, not only today, largest spend first.
     pub providers: Vec<String>,
+    /// Shared upstreams behind those apps, which can have a budget of their own.
+    pub gateways: Vec<String>,
     pub calls: usize,
 }
 
@@ -202,8 +205,7 @@ fn price<'a>(calls: &'a [CallRecord], since: f64, catalog: &PricingCatalog, life
         }
         same_model.insert(&c.model, c);
         if ts < since { continue; }
-        let split = |input, cr, cw, hour| pricing::cost_split(
-            Some(&c.model), input, c.output, cr, cw, hour, &c.speed, catalog);
+        let split = |input, cr, cw, hour| c.cost_split_as(input, cr, cw, hour, catalog);
         let Some((cost, new, read, output)) = split(c.input, c.cr, c.cw, c.cw1h) else { continue };
         // The same request with the lost tokens still cached. Writes go first,
         // since a lost Claude prefix is written again.
@@ -231,11 +233,14 @@ pub(crate) fn build(
     let mut out = Timeline { since, hours: vec![Parts::default(); 24], ..Default::default() };
     let mut models: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut providers: HashMap<&str, f64> = HashMap::new();
+    let mut gateways: BTreeSet<&str> = BTreeSet::new();
     let own = price(main, since, catalog, lifetimes);
     for c in main.iter().chain(agents.iter().flat_map(|a| a.calls)).filter(|c| !c.estimated) {
         // Unpriced models still use their provider's allowance.
-        *providers.entry(&c.billing_provider).or_default() += pricing::cost(
-            Some(&c.model), c.input, c.output, c.cr, c.cw, c.cw1h, &c.speed, catalog).unwrap_or(0.0);
+        *providers.entry(&c.billing_provider).or_default() += c.cost(catalog).unwrap_or(0.0);
+        if let Some(id) = c.provider_id.as_deref().filter(|id| !APPS.contains(id)) {
+            gateways.insert(id);
+        }
     }
 
     for p in &own {
@@ -281,6 +286,7 @@ pub(crate) fn build(
     out.models.sort_by(|a, b| sum(&b.hours).total_cmp(&sum(&a.hours)));
     let mut providers: Vec<_> = providers.into_iter().collect();
     providers.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    out.gateways = gateways.into_iter().map(str::to_string).collect();
     out.providers = providers.into_iter().map(|p| p.0.to_string()).collect();
     out
 }
@@ -288,12 +294,13 @@ pub(crate) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pricing;
 
     const NOW: f64 = 1_800_000_000.0;
 
     fn call(provider: &str, model: &str, minutes_ago: f64, input: i64, cr: i64, cw: i64, output: i64) -> CallRecord {
         CallRecord {
-            billing_provider: provider.into(), t3_thread_id: None, turn_id: None, id: None, rid: None,
+            billing_provider: provider.into(), upstream_provider: None, provider_id: None, billing: Default::default(), t3_thread_id: None, turn_id: None, id: None, rid: None,
             ts: Some(NOW - minutes_ago * 60.0), model: model.into(), input, output, cr, cw,
             cw1h: if provider == "claude" { cw } else { 0 }, speed: "standard".into(),
             turn: None, window: None, estimated: false,

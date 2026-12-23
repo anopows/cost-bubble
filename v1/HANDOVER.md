@@ -1,5 +1,17 @@
 # Cost Bubble handover
 
+## Provider discovery, added in 4.4.0, 23 December 2026
+
+- **What it does** (`providers.rs`). Finds custom providers in `<codex_home>/config.toml` and Claude's `settings.json` (`ANTHROPIC_BASE_URL`). Each provider is billed as estimated USD, quota or free. Only the first counts in dollar totals, burn rate and budgets. `cost_bubble_cli --providers` and `--provider-spend [today|month|24h|lifetime]` print the result, without the overrides from `prefs.json`.
+- **No rules by name**, by the owner's choice. Everything is estimated USD until the user changes it. Never infer billing or routing from a provider, model or product name.
+- **Model prefixes**. `team/` in `team/model` is offered in Settings once a chat used it through a custom provider. Until the user chooses a billing for it, those models stay with their gateway.
+- **One place decides billing**. `Ledger::assign` stamps every call with its provider and billing mode. Every view prices calls through `CallRecord::cost_split`. Do not call `pricing::cost` on a call directly, or totals and charts will disagree again. `tests/providers.rs` checks this.
+- **Links**. `same_as` in a provider override makes another provider pay for it (**Same as** in Settings). Links to a missing provider, to itself or to another link are ignored.
+- **Chip**. A chat shows the budget of the gateway behind it (`Timeline.gateways`, `chat_limits`). A new chat shows it after its first call.
+- **Cache**. The usage file name now follows `CACHE_VERSION` (`usage-v5.json`). The old `usage-v4.json` is left in place.
+- **Known gap**. `scripts/pocket-smoke.cjs:311` also fails on `main`: the chip shows `100%` without the word Antigravity. The rest of that test passes when the line is relaxed.
+- **Next**. Try it on a machine with a real gateway: link Claude Code to the gateway, set the model prefixes that are quota or free, set a budget, and check the chip, popover and Settings live. Windows and Linux have no Settings page for this.
+
 ## Published 4.3.3 and upgraded this Mac, 23 December 2026
 
 Continue on `main` in `~/work/cost-bubble`. [GitHub v4.3.3](https://github.com/anopows/cost-bubble/releases/tag/v4.3.3) and `release/4.3.3` point to metadata commit `0c3b3f9` (built from `46c527c`, containing feature/fix commit `5b94ef5`). All five [native CI jobs](https://github.com/anopows/cost-bubble/actions/runs/51343459723) passed on attempt 1. Apple accepted notarization submission `5ed50459-2493-4451-bdb5-2ae2e37a4dc7`. All eight uploaded assets matched `SHA256SUMS.txt` (`Cost-Bubble-macOS.zip` SHA-256 `ba78196b5a9fd98df2f80248a7d12567da19b18195aafc66978f635f438ac57d`).

@@ -6,6 +6,7 @@ pub mod local_usage;
 pub mod paths;
 pub mod presentation;
 pub mod pricing;
+pub mod providers;
 pub mod reviewer_records;
 pub mod session_cost;
 pub mod t3_sessions;
@@ -20,4 +21,5 @@ pub use presentation::{
     BreakdownMetric, CostBreakdown, CostSplit, DisplayRow, HourlyBucket, SubagentRow,
     TokenBreakdown, TokenTone,
 };
+pub use providers::{BillingMode, ProviderInfo, ProviderOverride, ProviderRegistry, ProviderSpend};
 pub use session_cost::{SessionEngine, SessionIdentity};

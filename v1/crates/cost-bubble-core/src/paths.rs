@@ -154,7 +154,7 @@ impl AppPaths {
     }
 
     pub fn usage_cache_path(&self) -> PathBuf {
-        self.cache_dir.join("usage-v4.json")
+        self.cache_dir.join(format!("usage-v{}.json", crate::local_usage::CACHE_VERSION))
     }
 
     pub fn review_index_path(&self) -> PathBuf {

@@ -14,7 +14,7 @@ use crate::local_usage::{
     recent_start, CostDriver, SessionHelper, SpendDetail,
 };
 use crate::paths::AppPaths;
-use crate::pricing::{self, PricingCatalog};
+use crate::pricing::PricingCatalog;
 use crate::reviewer_records::review_index;
 
 fn delegation_parent_re() -> &'static Regex {
@@ -433,6 +433,7 @@ pub fn overview(
     metadata_only: bool,
     catalog: &PricingCatalog,
     cache_path: Option<&Path>,
+    registry: &crate::providers::ProviderRegistry,
 ) -> HashMap<String, SpendDetail> {
     let mut groups = match provider {
         "t3code" => crate::t3_sessions::index(paths).helpers.clone(),
@@ -475,7 +476,7 @@ pub fn overview(
     // in a real T3 thread ID, so folding cannot add their costs a second time.
     let mut calls_by_session = HashMap::new();
     let mut native_helpers = HashSet::new();
-    for (session, data) in crate::t3_usage::Ledger::read(paths, cache_path, Some(provider))
+    for (session, data) in crate::t3_usage::Ledger::read(paths, cache_path, Some(provider), registry)
         .into_sessions(provider)
     {
         for (path, calls) in data.helpers {
@@ -517,16 +518,7 @@ pub fn overview(
                 let short = call.model.rsplit('/').next().unwrap_or(&call.model);
                 models.insert(session.clone(), truncate_chars(short, 28));
             }
-            if let Some(split) = pricing::cost_split(
-                Some(&call.model),
-                call.input,
-                call.output,
-                call.cr,
-                call.cw,
-                call.cw1h,
-                &call.speed,
-                catalog,
-            ) {
+            if let Some(split) = call.cost_split(catalog) {
                 let (cost_usd, unc_c, cac_c, out_c) = split;
                 if cost_usd.is_finite() && cost_usd >= 0.0 {
                     *priced_counts.entry(session.clone()).or_insert(0) += 1;

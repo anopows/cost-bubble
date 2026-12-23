@@ -306,7 +306,7 @@ fn first_large_input_is_a_baseline_and_second_can_warn() {
         let latest = report["chat"].latest.as_ref().unwrap();
         assert_eq!(latest.first, n == 1);
         assert_eq!(latest.low_hit(), (n == 2).then_some(0));
-        let spend = local_usage::claude_spend("chat", &paths, None, &prices, None);
+        let spend = local_usage::claude_spend("chat", &paths, None, &prices, None, &Default::default());
         assert!(spend.drivers.unwrap()[0].label.starts_with("New input"));
     }
 }

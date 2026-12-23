@@ -89,6 +89,8 @@ On macOS, click the total in the menu bar for every app, their limits and Settin
 
 If you use an API key or a gateway such as LiteLLM, open **Settings** in the menu bar and set a monthly budget for that app. It turns amber at 75% and red at 90%, without guessing when it will run out. It counts this Mac’s usage in the calendar month at API prices, so other machines are not included. Limits that Codex or Claude Code report themselves appear without any setup. Budgets are available on macOS.
 
+Cost Bubble also finds custom providers in your Codex and Claude Code settings. Each gateway can have its own budget across every app that uses it. Everything counts at API prices until you say otherwise. Under **Providers** you can rename one, mark it as **Quota** or **Free** to leave it out of dollar totals, or choose **Same as** when two entries share one budget, for example when one app uses a local proxy and another connects directly. If a gateway names models like `team/model`, you can bill each such group apart.
+
 ## Install
 
 With Node.js 18+, use the same command on macOS, Windows and Linux. Windows and Linux support starts with Cost Bubble 3.1.2.

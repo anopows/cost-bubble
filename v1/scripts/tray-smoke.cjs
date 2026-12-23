@@ -13,7 +13,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
         if (cmd === 'update_status') return { checked: true };
         if (cmd === 'tray_height') window.trayHeight = o.height;
         if (cmd === 'access_status') return [!window.denied, false, !!window.focusChip];
-        if (cmd === 'tray_preferences') return { theme: 'light', fitTitles: true, rememberPosition: false, antigravityLimits: false, budgets: { claude: 2000 }, version: '9.9.9' };
+        if (cmd === 'tray_preferences') return { theme: 'light', fitTitles: true, rememberPosition: false, antigravityLimits: false, budgets: { claude: 2000 }, providers: window.foundProviders, providerOverrides: {}, version: '9.9.9' };
         if (cmd === 'tray_snapshot') { window.reads++; if (window.fail) throw new Error('reader'); return structuredClone(window.snap); }
         window.commands.push([cmd, o]);
       } };`);
@@ -164,6 +164,47 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     assert(await p.isDisabled('#plus'));
     await p.click('#access');
     assert.deepEqual((await last())[1], { action: 'open_accessibility' });
+    await p.keyboard.press('Escape');
+    assert(await p.isVisible('#overview'));
+
+    // Providers found in local configs
+    assert(await p.isHidden('#providers-section'));
+    await p.evaluate(() => { window.foundProviders = [
+      { id: 'claude', displayName: 'Claude Code', discoveredName: 'Claude Code', source: 'claude_settings', billingMode: 'estimatedUsd' },
+      { id: 'gateway', displayName: 'Acme', discoveredName: 'Acme', source: 'codex_config', billingMode: 'estimatedUsd' },
+      { id: 'team/', displayName: 'team/', source: 'model_prefix', billingMode: 'estimatedUsd' },
+      { id: 'local', displayName: 'Local', discoveredName: 'Local', source: 'codex_config', billingMode: 'free' },
+    ]; });
+    await emit('tray-show-settings');
+    await p.waitForSelector('#providers select');
+    const saved = () => p.evaluate(() => window.commands.findLast(([cmd]) => cmd === 'set_provider_override')[1]);
+    const budgets = () => p.locator('#budgets label').evaluateAll((all) => all.slice(4).map((e) => e.firstChild.textContent));
+    assert.deepEqual(await budgets(), ['Acme']);
+    await p.selectOption('[aria-label="local billing"]', 'estimatedUsd');
+    assert.deepEqual(await budgets(), ['Acme', 'Local']);
+    await p.selectOption('[aria-label="claude billing"]', 'same:gateway');
+    assert.deepEqual(await saved(), { provider: 'claude', overrideCfg: { sameAs: 'gateway' } });
+    assert.equal(await p.inputValue('[aria-label="claude billing"]'), 'same:gateway');
+    // No chains: a link target cannot be linked, and a linked provider is not a target.
+    assert.equal(await p.locator('[aria-label="gateway billing"] optgroup').count(), 0);
+    assert.deepEqual(await p.locator('[aria-label="local billing"] optgroup option').allTextContents(), ['Acme']);
+    // A model prefix changes nothing until it is billed apart.
+    assert.equal(await p.inputValue('[aria-label="team/ billing"]'), '');
+    await p.selectOption('[aria-label="team/ billing"]', 'estimatedUsd');
+    assert.deepEqual(await budgets(), ['Acme', 'team/', 'Local']);
+    await p.selectOption('[aria-label="team/ billing"]', 'quota');
+    assert.deepEqual(await saved(), { provider: 'team/', overrideCfg: { sameAs: null, billingMode: 'quota' } });
+    await p.selectOption('[aria-label="team/ billing"]', '');
+    assert.deepEqual(await saved(), { provider: 'team/', overrideCfg: { sameAs: null, billingMode: null } });
+    assert.deepEqual(await budgets(), ['Acme', 'Local']);
+    await p.fill('[aria-label="gateway display name"]', '<b>Work</b>');
+    await p.keyboard.press('Enter');
+    assert.deepEqual(await budgets(), ['<b>Work</b>', 'Local']);
+    assert.equal(await p.locator('[aria-label="claude billing"] option:checked').textContent(), '<b>Work</b>');
+    await p.selectOption('[aria-label="claude billing"]', 'estimatedUsd');
+    assert.deepEqual((await saved()).overrideCfg, { sameAs: null, billingMode: 'estimatedUsd' });
+    assert((await settle()) > 780);
+    if (process.env.TRAY_SHOT) await p.locator('#providers-section').screenshot({ path: process.env.TRAY_SHOT });
     await p.keyboard.press('Escape');
     assert(await p.isVisible('#overview'));
     await p.keyboard.press('Escape');

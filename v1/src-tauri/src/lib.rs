@@ -19,6 +19,7 @@ pub struct SharedController(pub Arc<Mutex<HudController>>);
 pub enum HudAction {
     Tick,
     RefreshTray,
+    RefreshAfterPrefs,
     FrontendReady(String),
     ClickRow(String, RowPart),
     HoverRow(Option<String>),
@@ -29,6 +30,7 @@ pub enum HudAction {
     ToggleOrder,
     SetOrder(prefs::SessionOrder),
     SetBudget(String, f64),
+    SetProviderOverride(String, cost_bubble_core::ProviderOverride),
     ToggleAntigravityLimits,
     OpenChat(platform::Provider, String, Option<String>),
     ToggleHistory,
@@ -66,6 +68,7 @@ pub fn dispatch_action(app: &AppHandle, action: HudAction) {
         match action {
             HudAction::Tick => ctrl.tick(&handle),
             HudAction::RefreshTray => ctrl.update_tray_ui(&handle),
+            HudAction::RefreshAfterPrefs => ctrl.refresh_after_prefs(&handle),
             HudAction::FrontendReady(label) => ctrl.reemit_state(&handle, &label),
             HudAction::ClickRow(row_id, part) => ctrl.on_click_row(&handle, row_id, part),
             HudAction::HoverRow(row_id) => ctrl.on_hover_row(&handle, row_id),
@@ -77,6 +80,9 @@ pub fn dispatch_action(app: &AppHandle, action: HudAction) {
             HudAction::SetOrder(order) => ctrl.set_order(&handle, order),
             HudAction::ToggleAntigravityLimits => ctrl.toggle_antigravity_limits(&handle),
             HudAction::SetBudget(app, amount) => ctrl.set_budget(&handle, &app, amount),
+            HudAction::SetProviderOverride(provider, override_cfg) => {
+                ctrl.set_provider_override(&handle, provider, override_cfg)
+            }
             HudAction::OpenChat(provider, id, route) => {
                 if let Some(url) = controller::chat_url(provider, &id, route.as_deref()) {
                     let _ = ctrl.platform.open_deep_link(provider, &url);
@@ -267,6 +273,8 @@ pub fn run() {
             tray::dropdown::tray_preferences,
             #[cfg(target_os = "macos")]
             tray::dropdown::set_budget,
+            #[cfg(target_os = "macos")]
+            tray::dropdown::set_provider_override,
             #[cfg(target_os = "macos")]
             tray::dropdown::open_chat,
         ])

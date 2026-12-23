@@ -1,17 +1,39 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { clock, dollars } from './format';
-import { Burn, hourly, planNames, PlanLimits, readingAge, usedPercent, windowNote } from './limits';
+import { Burn, hourly, planLabel, planNames, PlanLimits, readingAge, usedPercent, windowNote } from './limits';
 import './tray.css';
 
 type Provider = keyof typeof planNames;
+type BillingMode = 'estimatedUsd' | 'quota' | 'free';
+type ProviderInfo = {
+  id: string;
+  displayName: string;
+  discoveredName?: string | null;
+  baseUrl?: string | null;
+  source: string;
+  billingMode: BillingMode;
+  sameAs?: string | null;
+};
+type ProviderOverride = {
+  displayName?: string | null;
+  billingMode?: BillingMode | null;
+  sameAs?: string | null;
+};
 type Row = { title: string; amount: string; cost: number | null; id: string; route: string | null; opens: boolean };
 type Group = { name: string; provider: Provider; amount: string; rows: Row[] };
 type Snapshot = {
   amount: string; groups: Group[]; hours: number[]; limits?: PlanLimits[]; burn?: Burn; antigravityLimits?: boolean; hidden: boolean; zoom: number;
 };
 type Preferences = {
-  theme: string; fitTitles: boolean; rememberPosition: boolean; antigravityLimits: boolean; budgets: Partial<Record<Provider, number>>; version: string;
+  theme: string;
+  fitTitles: boolean;
+  rememberPosition: boolean;
+  antigravityLimits: boolean;
+  budgets: Record<string, number>;
+  providers?: ProviderInfo[];
+  providerOverrides?: Record<string, ProviderOverride>;
+  version: string;
 };
 
 const $ = (selector: string) => document.querySelector<HTMLElement>(selector)!;
@@ -72,7 +94,7 @@ function plans(limits: PlanLimits[], antigravity: string | null, burn?: Burn) {
   if (limits.length || antigravity) element(box, 'div', 'caption', 'Limits');
   for (const plan of limits) {
     const row = element(box, 'div', 'plan');
-    element(row, 'span', '', plan.provider === 'claude' ? 'Claude' : planNames[plan.provider]);
+    element(row, 'span', '', !plan.displayName && plan.provider === 'claude' ? 'Claude' : planLabel(plan));
     const windows = element(row, 'div', 'windows');
     for (const w of plan.windows) {
       const cell = element(windows, 'div', 'window ' + w.level);
@@ -229,25 +251,112 @@ async function showSettings() {
   checked('#antigravity', prefs.antigravityLimits);
   theme(prefs.theme);
   $('#version').textContent = prefs.version;
-  const box = $('#budgets');
-  box.replaceChildren();
-  for (const [provider, name] of Object.entries(planNames)) {
-    const row = element(box, 'label', 'line', name);
-    const field = element(row, 'span', 'money', '$');
-    const input = element(field, 'input', '') as HTMLInputElement;
-    input.inputMode = 'decimal';
-    input.placeholder = 'None';
-    input.setAttribute('aria-label', name + ' monthly budget in dollars');
-    const saved = prefs.budgets[provider as Provider];
-    input.value = saved ? String(saved) : '';
-    input.onchange = () => {
-      const amount = Number(input.value.replace(/[$,\s]/g, ''));
-      const valid = Number.isFinite(amount) && amount >= 0;
-      input.setAttribute('aria-invalid', String(!valid));
-      if (valid) void invoke('set_budget', { provider, amount });
-    };
-    input.onkeydown = (e) => { if (e.key === 'Enter') input.blur(); };
-  }
+  const budgets: Record<string, number> = { ...prefs.budgets };
+  const providers = prefs.providers ?? [];
+  const overrides: Record<string, ProviderOverride> = { ...(prefs.providerOverrides ?? {}) };
+
+  const effectiveBilling = (p: ProviderInfo): BillingMode => overrides[p.id]?.billingMode ?? p.billingMode;
+  // Models with a prefix belong to their gateway until they are billed apart.
+  const apart = (p: ProviderInfo) => p.source !== 'model_prefix' || !!(overrides[p.id]?.billingMode || overrides[p.id]?.sameAs);
+  const linkOf = (p: ProviderInfo): string | null => {
+    const target = p.id in overrides ? overrides[p.id].sameAs : p.sameAs;
+    return target && target !== p.id && providers.some((o) => o.id === target && apart(o)) ? target : null;
+  };
+  const effectiveName = (p: ProviderInfo): string => overrides[p.id]?.displayName?.trim() || p.discoveredName || p.id;
+
+  const renderBudgets = () => {
+    const box = $('#budgets');
+    box.replaceChildren();
+    const entries: [string, string][] = Object.entries(planNames);
+    for (const p of providers) {
+      if (!(p.id in planNames) && apart(p) && !linkOf(p) && effectiveBilling(p) === 'estimatedUsd') {
+        entries.push([p.id, effectiveName(p)]);
+      }
+    }
+    for (const [provider, name] of entries) {
+      const row = element(box, 'label', 'line', name);
+      const field = element(row, 'span', 'money', '$');
+      const input = element(field, 'input', '') as HTMLInputElement;
+      input.inputMode = 'decimal';
+      input.placeholder = 'None';
+      input.setAttribute('aria-label', name + ' monthly budget in dollars');
+      const saved = budgets[provider];
+      input.value = saved ? String(saved) : '';
+      input.onchange = () => {
+        const amount = Number(input.value.replace(/[$,\s]/g, ''));
+        const valid = Number.isFinite(amount) && amount >= 0;
+        input.setAttribute('aria-invalid', String(!valid));
+        if (valid) {
+          if (amount > 0) budgets[provider] = amount;
+          else delete budgets[provider];
+          void invoke('set_budget', { provider, amount });
+        }
+      };
+      input.onkeydown = (e) => { if (e.key === 'Enter') input.blur(); };
+    }
+  };
+
+  renderBudgets();
+
+  const providersSection = $('#providers-section');
+  providersSection.hidden = !providers.length;
+  const billingOptions: [BillingMode, string][] = [
+    ['estimatedUsd', 'USD est.'],
+    ['quota', 'Quota'],
+    ['free', 'Free'],
+  ];
+  const renderProviders = () => {
+    const box = $('#providers');
+    box.replaceChildren();
+    for (const p of providers) {
+      const link = linkOf(p);
+      const row = element(box, 'div', 'line provider-row');
+      const nameInput = element(row, 'input', 'provider-name') as HTMLInputElement;
+      nameInput.type = 'text';
+      nameInput.value = overrides[p.id]?.displayName ?? '';
+      nameInput.placeholder = p.discoveredName ?? p.id;
+      nameInput.setAttribute('aria-label', p.id + ' display name');
+
+      const select = element(row, 'select', 'provider-billing') as HTMLSelectElement;
+      select.setAttribute('aria-label', p.id + ' billing');
+      const option = (parent: HTMLElement, value: string, label: string) => {
+        (element(parent, 'option', '', label) as HTMLOptionElement).value = value;
+      };
+      if (p.source === 'model_prefix') option(select, '', 'Default');
+      for (const [value, label] of billingOptions) option(select, value, label);
+      // A provider that others are linked to cannot be linked itself.
+      const targets = providers.some((o) => linkOf(o) === p.id) ? [] : providers.filter((o) => o.id !== p.id && apart(o) && !linkOf(o));
+      if (targets.length) {
+        const group = element(select, 'optgroup', '') as HTMLOptGroupElement;
+        group.label = 'Same as';
+        for (const o of targets) option(group, 'same:' + o.id, effectiveName(o));
+      }
+      select.value = link ? 'same:' + link : apart(p) ? effectiveBilling(p) : '';
+
+      const save = (change: ProviderOverride) => {
+        const next = { ...overrides[p.id], ...change };
+        overrides[p.id] = next;
+        void invoke('set_provider_override', { provider: p.id, overrideCfg: next });
+        renderBudgets();
+      };
+      nameInput.onchange = () => {
+        save({ displayName: nameInput.value.trim() || null });
+        // Update the names in the other rows without taking the focus away.
+        for (const o of box.querySelectorAll<HTMLOptionElement>('option')) {
+          if (o.value === 'same:' + p.id) o.textContent = effectiveName(p);
+        }
+      };
+      nameInput.onkeydown = (e) => { if (e.key === 'Enter') nameInput.blur(); };
+      select.onchange = () => {
+        save(select.value.startsWith('same:')
+          ? { sameAs: select.value.slice(5) }
+          : { sameAs: null, billingMode: (select.value as BillingMode) || null });
+        renderProviders();
+        box.querySelector<HTMLSelectElement>(`select[aria-label="${CSS.escape(p.id)} billing"]`)?.focus();
+      };
+    }
+  };
+  renderProviders();
 }
 function theme(value: string) {
   document.querySelectorAll<HTMLElement>('#theme button').forEach((el) => el.setAttribute('aria-pressed', String(el.dataset.theme === value)));

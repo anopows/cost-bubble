@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -177,6 +178,7 @@ pub struct Signals {
     pub limits: Vec<PlanLimits>,
     pub burn: HashMap<&'static str, Burn>,
     pub total_burn: Burn,
+    pub model_prefixes: Vec<String>,
 }
 
 impl Signals {
@@ -185,6 +187,7 @@ impl Signals {
             limits: engine.limits(now),
             burn: daily.burn.clone(),
             total_burn: daily.total_burn.clone(),
+            model_prefixes: engine.model_prefixes.clone(),
         }
     }
 
@@ -202,6 +205,19 @@ impl Signals {
         }
         self.total_burn.hot.then(|| format!("${:.0}/h", self.total_burn.recent * 4.0))
     }
+}
+
+/// The limits and budgets that apply to one chat.
+fn chat_limits(all: &[PlanLimits], used: &[&str], gateways: &[String], app: &str) -> Vec<PlanLimits> {
+    let find = |id: &str| all.iter().find(|l| l.provider == id);
+    let mut limits: Vec<PlanLimits> = used.iter().filter_map(|p| find(p)).cloned().collect();
+    // A budget belongs to the app the chat runs in, whatever provider it uses.
+    if !used.contains(&app) {
+        limits.extend(find(app).filter(|l| l.windows.iter().all(|w| w.budget.is_some())).cloned());
+    }
+    // A shared gateway has its own budget across every app that uses it.
+    limits.extend(gateways.iter().filter_map(|id| find(id)).cloned());
+    limits
 }
 
 fn twin_width(warning: bool, total: Option<&DailyTotal>) -> f64 {
@@ -514,7 +530,10 @@ fn detail_ttl(provider: Provider, current: bool, waiting: bool, tokens: Option<i
 pub struct HudController {
     pub platform: Box<dyn DesktopPlatform>,
     pub prefs: Prefs,
+    pub paths: AppPaths,
     pub engine: Arc<Mutex<SessionEngine>>,
+    engine_sync_lock: Arc<Mutex<()>>,
+    prefs_sync_version: Arc<AtomicU64>,
 
     // Live surface & navigation state
     active: Option<String>,
@@ -600,13 +619,23 @@ pub struct HudController {
     tracking_options: bool,
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn valid_provider_id(provider: &str) -> bool {
+    let trimmed = provider.trim();
+    !trimmed.is_empty()
+        && trimmed == provider
+        && trimmed.len() <= 64
+        && !trimmed.chars().any(char::is_control)
+}
+
 impl HudController {
     pub fn new(platform: Box<dyn DesktopPlatform>) -> Self {
         let prefs = Prefs::load_for_startup(&Prefs::path(), platform.is_accessibility_trusted());
 
         let paths = AppPaths::system();
-        let mut engine = SessionEngine::new(paths, true);
+        let mut engine = SessionEngine::new(paths.clone(), true);
         engine.budgets = prefs.budgets.clone();
+        engine.provider_overrides = prefs.provider_overrides.clone();
         engine.antigravity_allowed = prefs.antigravity_limits;
         let engine = Arc::new(Mutex::new(engine));
         let past = Instant::now() - Duration::from_secs(3600);
@@ -620,7 +649,10 @@ impl HudController {
         Self {
             platform,
             prefs,
+            paths,
             engine,
+            engine_sync_lock: Arc::new(Mutex::new(())),
+            prefs_sync_version: Arc::new(AtomicU64::new(0)),
             active: None,
             active_provider: None,
             active_app_id: None,
@@ -1781,26 +1813,22 @@ impl HudController {
         // expands leftward from its compact daily total.
         let composer = self.last_surface.as_ref().is_some_and(uses_composer);
         // A T3 chat can mix providers. Before its first call, assume the selected one.
-        let used = self.scope.as_ref()
+        let timeline = self.scope.as_ref()
             .and_then(|id| self.timelines.get(&format!("{}/{}", provider.as_str(), id)))
-            .map(|(_, t, _)| t.providers.iter().map(String::as_str).collect::<Vec<_>>())
+            .map(|(_, t, _)| t);
+        let used = timeline
+            .map(|t| t.providers.iter().map(String::as_str).collect::<Vec<_>>())
             .filter(|p| !p.is_empty())
             .unwrap_or_else(|| self.plan.into_iter().collect());
-        let mut limits: Vec<PlanLimits> = used.iter()
-            .filter_map(|p| self.signals.limits.iter().find(|l| l.provider == *p).cloned())
-            .collect();
-        // A budget belongs to the app the chat runs in, whatever provider it uses.
-        if !used.contains(&provider.as_str()) {
-            limits.extend(self.signals.limits.iter()
-                .find(|l| l.provider == provider.as_str() && l.windows.iter().all(|w| w.budget.is_some())).cloned());
-        }
+        let gateways = timeline.map_or(&[][..], |t| t.gateways.as_slice());
+        let limits = chat_limits(&self.signals.limits, &used, gateways, provider.as_str());
         let burn = self.signals.burn.get(provider.as_str()).cloned();
         let active_plan = self.plan.or_else(|| (provider != Provider::T3Code).then_some(provider.as_str()));
         let active_model = rows[0].latest.as_ref().map(|l| l.model.as_str());
         let warning = rows[0].cache_idle || rows[0].cache_warn_percent.is_some()
             || burn.as_ref().is_some_and(|b| b.hot)
             || limits.iter().filter_map(|p| {
-                let model = if active_plan.is_none() || active_plan == Some(p.provider) { active_model } else { None };
+                let model = if active_plan.is_none() || active_plan == Some(p.provider.as_str()) { active_model } else { None };
                 p.tightest_for_model(model)
             }).any(|w| w.level > Level::Ok);
         let total = self.raw_daily_total.get(&provider);
@@ -2238,22 +2266,15 @@ impl HudController {
     pub fn toggle_antigravity_limits(&mut self, app: &AppHandle) {
         self.prefs.antigravity_limits = !self.prefs.antigravity_limits;
         self.prefs.save();
-        let allowed = self.prefs.antigravity_limits;
-        let updated = self.engine.try_lock().map(|mut eng| eng.antigravity_allowed = allowed).is_ok();
-        if !updated {
-            let engine = Arc::clone(&self.engine);
-            thread::spawn(move || {
-                read_engine(&engine, |eng| eng.antigravity_allowed = allowed);
-            });
-        }
-        self.last_daily_summary = Instant::now() - Duration::from_secs(3600);
-        self.tick(app);
+        self.sync_engine_prefs(app);
     }
 
     /// Zero removes the budget. Only the Mac popover can set one so far.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn set_budget(&mut self, app: &AppHandle, provider: &str, amount: f64) {
-        if !Provider::ALL.iter().any(|p| p.as_str() == provider) || !amount.is_finite() {
+        let allowed = Provider::ALL.iter().any(|p| p.as_str() == provider)
+            || valid_provider_id(provider);
+        if !allowed || !amount.is_finite() {
             return;
         }
         self.prefs.budgets.remove(provider);
@@ -2261,13 +2282,79 @@ impl HudController {
             self.prefs.budgets.insert(provider.into(), amount.min(1e9));
         }
         self.prefs.save();
-        // A report can hold the engine for a moment. Do not block the main thread on it.
-        let (engine, budgets) = (Arc::clone(&self.engine), self.prefs.budgets.clone());
+        self.sync_engine_prefs(app);
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn set_provider_override(
+        &mut self,
+        app: &AppHandle,
+        provider: String,
+        mut override_cfg: cost_bubble_core::ProviderOverride,
+    ) {
+        if !valid_provider_id(&provider) {
+            return;
+        }
+        override_cfg.display_name = override_cfg
+            .display_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let is_empty = override_cfg.display_name.is_none()
+            && override_cfg.billing_mode.is_none()
+            && override_cfg.same_as.is_none();
+        if is_empty {
+            self.prefs.provider_overrides.remove(&provider);
+        } else {
+            self.prefs.provider_overrides.insert(provider, override_cfg);
+        }
+        self.prefs.save();
+        self.sync_engine_prefs(app);
+    }
+
+    fn sync_engine_prefs(&mut self, app: &AppHandle) {
+        // Serialize engine preference updates so an older background write can never
+        // overwrite a newer edit, and refresh only after the engine has the new prefs.
+        let version = self.prefs_sync_version.fetch_add(1, Ordering::SeqCst) + 1;
+        let engine = Arc::clone(&self.engine);
+        let sync_lock = Arc::clone(&self.engine_sync_lock);
+        let latest = Arc::clone(&self.prefs_sync_version);
+        let budgets = self.prefs.budgets.clone();
+        let overrides = self.prefs.provider_overrides.clone();
+        let allowed = self.prefs.antigravity_limits;
+        let handle = app.clone();
         thread::spawn(move || {
-            read_engine(&engine, |eng| eng.budgets = budgets);
+            let _guard = match sync_lock.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            if latest.load(Ordering::SeqCst) != version {
+                return;
+            }
+            read_engine(&engine, |eng| {
+                eng.budgets = budgets;
+                eng.provider_overrides = overrides;
+                eng.antigravity_allowed = allowed;
+            });
+            drop(_guard);
+            if latest.load(Ordering::SeqCst) == version {
+                crate::dispatch_action(&handle, crate::HudAction::RefreshAfterPrefs);
+            }
         });
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn model_prefixes(&self) -> &[String] {
+        &self.signals.model_prefixes
+    }
+
+    pub fn refresh_after_prefs(&mut self, app: &AppHandle) {
         self.last_daily_summary = Instant::now() - Duration::from_secs(3600);
+        // Billing can have changed, so price the open chat again too.
+        for entry in self.timelines.values_mut() {
+            entry.0 = Instant::now() - Duration::from_secs(3600);
+        }
         self.tick(app);
+        self.update_tray_ui(app);
     }
 
     pub fn toggle_history(&mut self, app: &AppHandle) {
@@ -2502,11 +2589,29 @@ mod session_tests {
     }
 
     #[test]
+    fn a_chat_shows_the_budget_of_the_gateway_behind_it() {
+        use cost_bubble_core::limits::budget;
+        let now = 1_800_000_000.0;
+        let plan = |id: &str| PlanLimits {
+            provider: id.into(), display_name: None, observed_at: now, credits: false,
+            windows: vec![budget(90.0, 100.0, now)],
+        };
+        let all = [plan("codex"), plan("claude"), plan("t3code"), plan("gateway")];
+        let ids = |used: &[&str], gateways: &[&str], app| {
+            let gateways: Vec<_> = gateways.iter().map(|g| g.to_string()).collect();
+            chat_limits(&all, used, &gateways, app).into_iter().map(|p| p.provider).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&["codex"], &["gateway", "no-budget"], "codex"), ["codex", "gateway"]);
+        assert_eq!(ids(&["claude"], &["gateway"], "t3code"), ["claude", "t3code", "gateway"]);
+        assert_eq!(ids(&["codex"], &[], "codex"), ["codex"]);
+    }
+
+    #[test]
     fn menu_bar_alert_prefers_live_limits_then_burn_rate() {
         use cost_bubble_core::limits::LimitWindow;
         let now = 1_800_000_000.0;
         let plan = |provider, observed_at, used, level| PlanLimits {
-            provider, observed_at, credits: false,
+            provider: String::from(provider), display_name: None, observed_at, credits: false,
             windows: vec![LimitWindow { label: "Weekly".into(), used, resets_at: None, runs_out_at: None, level, budget: None, group: None }],
         };
         let mut s = Signals {
@@ -2517,7 +2622,7 @@ mod session_tests {
         assert_eq!(s.alert(now).as_deref(), Some("$18/h"));
         // Exhausted 3p pool inside Antigravity must not override healthy Gemini pool in the menu bar.
         s.limits.push(PlanLimits {
-            provider: "antigravity", observed_at: now, credits: false,
+            provider: "antigravity".to_string(), display_name: None, observed_at: now, credits: false,
             windows: vec![
                 LimitWindow { label: "5-hour (Gemini)".into(), used: 13.0, resets_at: None, runs_out_at: None, level: Level::Ok, budget: None, group: Some("gemini".into()) },
                 LimitWindow { label: "5-hour (Claude and GPT)".into(), used: 100.0, resets_at: None, runs_out_at: None, level: Level::Critical, budget: None, group: Some("3p".into()) },

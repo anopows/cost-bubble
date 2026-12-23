@@ -369,6 +369,9 @@ fn usage_call(
     }
     Some(CallRecord {
         billing_provider: "antigravity".into(),
+        upstream_provider: None,
+        provider_id: None,
+        billing: Default::default(),
         t3_thread_id: None,
         turn_id: None,
         id: Some(req_id),

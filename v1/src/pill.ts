@@ -2,7 +2,7 @@ import { applyAppearance } from './appearance';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { compact, dollars, esc } from './format';
-import { alerting, hourly, planNames, usedPercent, windowNote } from './limits';
+import { alerting, hourly, planLabel, usedPercent, windowNote } from './limits';
 import { atLeast, header, hitRate, labels, pageBody, selectedRow, View } from './pages';
 import { DisplayRow, PillState, RowPart } from './types';
 
@@ -45,10 +45,11 @@ function pressure(s: PillState): Signal | null {
   const found = alerting(plans, s.activePlan ?? (s.provider === 't3code' ? null : s.provider), s.rows[0]?.latest?.model);
   if (found) {
     const { plan, window: w } = found;
-    const label = w.label === 'Monthly budget' ? 'Budget' : plans.length > 1 ? planNames[plan.provider] : w.label;
+    const name = planLabel(plan);
+    const label = w.label === 'Monthly budget' ? 'Budget' : plans.length > 1 ? name : w.label;
     return {
       icon: icons.gauge, label, value: usedPercent(w), tone: w.level === 'critical' ? 'critical' : 'caution',
-      text: `${planNames[plan.provider]} ${w.label}, ${usedPercent(w)} used. ${windowNote(w, plan.credits)}`,
+      text: `${name} ${w.label}, ${usedPercent(w)} used. ${windowNote(w, plan.credits)}`,
     };
   }
   return s.burn?.hot ? {
@@ -148,7 +149,7 @@ function twin(row: DisplayRow, s: PillState) {
     const mini = s.minimized;
     const gauge = fraction === null && !mini ? '' : `<i style="--fill:${fill}%"></i>`;
     const layers = svg('m2 5 6-3 6 3-6 3zM2 8l6 3 6-3M2 11l6 3 6-3');
-    const show = (x: Signal) => x.icon + `<span>${mini ? '' : x.label + ' '}${x.value}</span>`;
+    const show = (x: Signal) => x.icon + `<span>${mini ? '' : esc(x.label) + ' '}${esc(x.value)}</span>`;
     // The last slot always opens the cache page, so a plan alert is not a button.
     const last = extra && !cache
       ? `<span class="strip-cache ${extra.tone}" role="img" aria-label="${esc(extra.text)}">${show(extra)}</span>`
@@ -168,7 +169,7 @@ function twin(row: DisplayRow, s: PillState) {
       <span><button data-part="${active ? 'price' : 'today'}"><b>${active ? amount : 'New chat'}</b></button>
         ${active ? `<button data-part="tokens" class="token-target" aria-label="Context ${metric(used)} of ${metric(limit)} tokens"><small>${percent ? percent + ' context' : metric(used) + ' tokens'}</small></button>` : ''}</span>
       <button data-part="today"><small>${recent} in 24h</small></button></span>
-    ${alert ? `<button class="alert ${alert.tone}" data-part="${cache ? 'cache' : 'today'}" aria-label="${esc(alert.text)}">${alert.icon}${alert.value}</button>` : ''}</div>`;
+    ${alert ? `<button class="alert ${alert.tone}" data-part="${cache ? 'cache' : 'today'}" aria-label="${esc(alert.text)}">${alert.icon}${esc(alert.value)}</button>` : ''}</div>`;
 }
 
 // ---- Panel

@@ -1,5 +1,5 @@
 import { clock, compact, dollars, duration, esc, share, sum } from './format';
-import { hourly, planNames, readingAge, usedPercent, windowNote } from './limits';
+import { hourly, planLabel, readingAge, usedPercent, windowNote } from './limits';
 import { DisplayRow, Parts, PillState, Point, Timeline } from './types';
 
 export type Part = keyof Parts;
@@ -220,10 +220,10 @@ export function limitRows(s: PillState, ask = false) {
   // Every window, but only for providers this chat has used.
   const rows = plans.flatMap((plan) => plan.windows.map((w) => ({
     plan, w, name: plans.length === 1 ? w.label
-      : `${plan.provider === 'claude' ? 'Claude' : planNames[plan.provider]} ${w.label[0].toLowerCase() + w.label.slice(1)}`,
+      : `${!plan.displayName && plan.provider === 'claude' ? 'Claude' : planLabel(plan)} ${w.label[0].toLowerCase() + w.label.slice(1)}`,
   })));
-  const title = plans.length === 1 ? planNames[plans[0].provider] + ' limits' : 'Limits';
-  return `<section class="limits">${plans.length ? `<h3>${title}<small>${plans.length === 1 ? readingAge(plans[0]) : ''}</small></h3>
+  const title = plans.length === 1 ? planLabel(plans[0]) + ' limits' : 'Limits';
+  return `<section class="limits">${plans.length ? `<h3>${esc(title)}<small>${plans.length === 1 ? esc(readingAge(plans[0])) : ''}</small></h3>
     <div class="windows">${rows.map(({ plan, w, name }) => `<div class="limit ${w.level}">
       <div><span>${esc(name)}</span><b>${usedPercent(w)}</b></div>
       <span class="track"><i style="width:${Math.min(100, w.used)}%"></i></span>

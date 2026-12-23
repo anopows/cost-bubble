@@ -14,9 +14,10 @@ use crate::antigravity_context;
 use crate::codex_sessions;
 use crate::paths::AppPaths;
 use crate::pricing::{self, PricingCatalog};
+use crate::providers::{BillingMode, ProviderRegistry};
 use crate::reviewer_records;
 
-pub const CACHE_VERSION: u32 = 4;
+pub const CACHE_VERSION: u32 = 5;
 
 const REVIEWER_ROLES: &[&str] = &[
     "guardian",
@@ -49,7 +50,7 @@ impl LatestPrompt {
         let input = c.input + c.cr + c.cw;
         // Reprice the same prefix, preserving the tier and the recorded speed.
         // Keep all fresh input, output and unrelated writes constant.
-        let rewrite_extra = if c.cr > 0 {
+        let rewrite_extra = if c.cr > 0 && c.billing == BillingMode::EstimatedUsd {
             let price = |input, read, write, hour| {
                 pricing::cost(Some(&c.model), input, 0, read, write, hour, &c.speed, catalog)
             };
@@ -75,6 +76,14 @@ pub struct CallRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
     pub billing_provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_provider: Option<String>,
+    // Who bills this call and how. Assigned after reading the cache, since both
+    // depend on local configs and settings.
+    #[serde(skip)]
+    pub provider_id: Option<std::sync::Arc<str>>,
+    #[serde(skip)]
+    pub billing: BillingMode,
     // Assigned after reading the cache, since projections can change independently.
     #[serde(skip)]
     pub t3_thread_id: Option<String>,
@@ -98,6 +107,36 @@ pub struct CallRecord {
     pub window: Option<i64>,
     #[serde(default)]
     pub estimated: bool,
+}
+
+impl CallRecord {
+    /// Dollars as (total, uncached, cached, output). Zero when the call is not
+    /// billed in dollars, `None` when its model has no known price. Every view
+    /// must price calls through here so that their totals agree.
+    pub fn cost_split(&self, catalog: &PricingCatalog) -> Option<(f64, f64, f64, f64)> {
+        self.cost_split_as(self.input, self.cr, self.cw, self.cw1h, catalog)
+    }
+
+    pub fn cost(&self, catalog: &PricingCatalog) -> Option<f64> {
+        self.cost_split(catalog).map(|s| s.0)
+    }
+
+    /// The same request with its prompt divided differently.
+    pub(crate) fn cost_split_as(
+        &self,
+        input: i64,
+        cr: i64,
+        cw: i64,
+        cw1h: i64,
+        catalog: &PricingCatalog,
+    ) -> Option<(f64, f64, f64, f64)> {
+        if self.billing != BillingMode::EstimatedUsd {
+            return Some((0.0, 0.0, 0.0, 0.0));
+        }
+        pricing::cost_split(
+            Some(&self.model), input, self.output, cr, cw, cw1h, &self.speed, catalog,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -456,6 +495,7 @@ pub fn scan_codex_file(
     fallback_model: Option<&str>,
 ) -> std::io::Result<(Option<String>, Vec<CallRecord>)> {
     let mut session_id = fallback_session.map(str::to_lowercase);
+    let mut session_model_provider: Option<String> = None;
     let mut turn_id = None;
     let mut current_model = fallback_model.map(str::to_string);
     let mut current_speed = "standard".to_string();
@@ -494,6 +534,14 @@ pub fn scan_codex_file(
         };
 
         if kind == "session_meta" {
+            if let Some(mp) = payload
+                .get("model_provider")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                session_model_provider = Some(mp.to_string());
+            }
             account_guardian = payload.get("model_provider").and_then(Value::as_str) == Some("openai")
                 && payload.get("account_scoped").and_then(Value::as_bool) == Some(true)
                 && payload.get("creator_account_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
@@ -571,6 +619,9 @@ pub fn scan_codex_file(
             }
             calls.push(CallRecord {
                 billing_provider: "codex".into(),
+                upstream_provider: session_model_provider.clone(),
+                provider_id: None,
+                billing: BillingMode::default(),
                 t3_thread_id: None,
                 turn_id: native_turn.or_else(|| turn_id.clone()),
                 id: None,
@@ -639,6 +690,9 @@ pub fn scan_codex_file(
             }
             calls.push(CallRecord {
                 billing_provider: "codex".into(),
+                upstream_provider: session_model_provider.clone(),
+                provider_id: None,
+                billing: BillingMode::default(),
                 t3_thread_id: None,
                 turn_id: native_turn.or_else(|| turn_id.clone()),
                 id: None,
@@ -781,6 +835,9 @@ pub fn scan_claude_file(
 
         let mut record = CallRecord {
             billing_provider: "claude".into(),
+            upstream_provider: None,
+            provider_id: None,
+            billing: BillingMode::default(),
             t3_thread_id: None,
             turn_id: None,
             id: request_id,
@@ -1005,8 +1062,9 @@ pub fn provider_calls(
     provider: &str,
     paths: &AppPaths,
     cache_path: Option<&Path>,
+    registry: &ProviderRegistry,
 ) -> HashMap<String, Vec<CallRecord>> {
-    crate::t3_usage::Ledger::read(paths, cache_path, Some(provider)).calls(provider)
+    crate::t3_usage::Ledger::read(paths, cache_path, Some(provider), registry).calls(provider)
 }
 
 fn collect_agent_jsonl_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -1328,16 +1386,7 @@ pub(crate) fn summarize_calls(
             if let Some(ts) = call.ts {
                 latest_ts = Some(latest_ts.map_or(ts, |prev| prev.max(ts)));
             }
-            if let Some(split) = pricing::cost_split(
-                Some(&call.model),
-                call.input,
-                call.output,
-                call.cr,
-                call.cw,
-                call.cw1h,
-                &call.speed,
-                catalog,
-            ) {
+            if let Some(split) = call.cost_split(catalog) {
                 total_cost += split.0;
                 if let (Some(ts), Some(start)) = (call.ts, since) {
                     active += split.0 * 0.5f64.powf((start + RECENT_SECONDS - ts).max(0.0) / 600.0);
@@ -1352,15 +1401,17 @@ pub(crate) fn summarize_calls(
                 if let (Some(buckets), Some(ts), Some(start)) = (hours.as_deref_mut(), call.ts, since) {
                     buckets[(((ts - start) / 3600.0) as usize).min(23)] += split.0;
                 }
-                cache_miss_overhead += pricing::cache_miss_overhead(
-                    Some(&call.model),
-                    call.input,
-                    call.cr,
-                    call.cw,
-                    call.cw1h,
-                    &call.speed,
-                    catalog,
-                );
+                if call.billing == BillingMode::EstimatedUsd {
+                    cache_miss_overhead += pricing::cache_miss_overhead(
+                        Some(&call.model),
+                        call.input,
+                        call.cr,
+                        call.cw,
+                        call.cw1h,
+                        &call.speed,
+                        catalog,
+                    );
+                }
                 if is_sub {
                     subagent_cost += split.0;
                 } else {
@@ -1442,7 +1493,8 @@ pub(crate) fn session_report_with_hours(
     hours: Option<&mut [f64; 24]>,
 ) -> HashMap<String, Usage> {
     let start = (period == "24h").then(|| recent_start(now));
-    crate::t3_usage::Ledger::read(paths, cache_path, Some(provider))
+    let registry = ProviderRegistry::discover(paths, &BTreeMap::new());
+    crate::t3_usage::Ledger::read(paths, cache_path, Some(provider), &registry)
         .report(provider, start, catalog, hours)
 }
 
@@ -1461,8 +1513,9 @@ pub fn claude_spend(
     now: Option<f64>,
     catalog: &PricingCatalog,
     cache_path: Option<&Path>,
+    registry: &ProviderRegistry,
 ) -> SpendDetail {
-    let Some(canonical) = crate::t3_usage::Ledger::read(paths, cache_path, Some("claude"))
+    let Some(canonical) = crate::t3_usage::Ledger::read(paths, cache_path, Some("claude"), registry)
         .into_sessions("claude")
         .remove(session)
     else {
@@ -1486,16 +1539,7 @@ pub fn claude_spend(
     let mut turn_unpriced: HashSet<i64> = HashSet::new();
 
     for call in &canonical.main {
-        let split = pricing::cost_split(
-            Some(&call.model),
-            call.input,
-            call.output,
-            call.cr,
-            call.cw,
-            call.cw1h,
-            &call.speed,
-            catalog,
-        );
+        let split = call.cost_split(catalog);
         let turn = call.turn.unwrap_or(0);
         match split {
             None => {
@@ -1559,16 +1603,7 @@ pub fn claude_spend(
                         .to_string(),
                 );
             }
-            let amt = pricing::cost(
-                Some(&call.model),
-                call.input,
-                call.output,
-                call.cr,
-                call.cw,
-                call.cw1h,
-                &call.speed,
-                catalog,
-            );
+            let amt = call.cost(catalog);
             if let Some(a) = amt {
                 sub_cost += a;
                 priced += 1;

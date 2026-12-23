@@ -14,6 +14,7 @@ use crate::limits::{self, PlanLimits};
 use crate::local_usage::{self, round_n, DailySummary, SpendDetail, TokenDetail, Usage};
 use crate::paths::AppPaths;
 use crate::pricing::{self, PricingCatalog};
+use crate::providers::{self, ProviderInfo, ProviderOverride, ProviderRegistry, ProviderSpend};
 use crate::timeline::{self, AgentCalls, Lifetimes, Timeline};
 use crate::{t3_sessions, t3_usage, usage_activity};
 
@@ -449,19 +450,20 @@ pub fn session_spend(
     now: Option<f64>,
     catalog: &PricingCatalog,
     cache_path: Option<&Path>,
+    registry: &ProviderRegistry,
 ) -> SpendDetail {
     if provider == "t3code" && t3_sessions::valid_thread_id(session) {
-        return usage_activity::overview(provider, paths, now, false, catalog, cache_path)
+        return usage_activity::overview(provider, paths, now, false, catalog, cache_path, registry)
             .remove(session).unwrap_or_default();
     }
     if !valid_id(session) {
         return SpendDetail::default();
     }
     if provider == "claude" {
-        return local_usage::claude_spend(session, paths, now, catalog, cache_path);
+        return local_usage::claude_spend(session, paths, now, catalog, cache_path, registry);
     }
     if provider == "antigravity" {
-        let calls = local_usage::provider_calls("antigravity", paths, cache_path)
+        let calls = local_usage::provider_calls("antigravity", paths, cache_path, registry)
             .remove(session)
             .unwrap_or_default();
         let mut events: Vec<(f64, f64)> = Vec::new();
@@ -470,16 +472,7 @@ pub fn session_spend(
                 continue;
             }
             let Some(ts) = call.ts else { continue };
-            if let Some(amt) = pricing::cost(
-                Some(&call.model),
-                call.input,
-                call.output,
-                call.cr,
-                call.cw,
-                call.cw1h,
-                &call.speed,
-                catalog,
-            ) {
+            if let Some(amt) = call.cost(catalog) {
                 events.push((ts, amt));
             }
         }
@@ -646,6 +639,11 @@ pub struct SessionEngine {
     /// Monthly dollars by app, set by the user.
     pub budgets: BTreeMap<String, f64>,
     month_spend: HashMap<String, f64>,
+    provider_month_spend: HashMap<String, f64>,
+    /// Optional per-provider overrides (display name, billing mode, link).
+    pub provider_overrides: BTreeMap<String, ProviderOverride>,
+    /// Model prefixes seen behind custom providers, for Settings to offer.
+    pub model_prefixes: Vec<String>,
 }
 
 impl SessionEngine {
@@ -670,6 +668,9 @@ impl SessionEngine {
             lifetimes_at: 0.0,
             budgets: BTreeMap::new(),
             month_spend: HashMap::new(),
+            provider_month_spend: HashMap::new(),
+            provider_overrides: BTreeMap::new(),
+            model_prefixes: Vec::new(),
         }
     }
 
@@ -738,8 +739,48 @@ impl SessionEngine {
             if let Some(plan) = plans.iter_mut().find(|p| p.provider == app) {
                 plan.windows.push(window);
             } else {
-                plans.push(PlanLimits { provider: app, observed_at: now, windows: vec![window], credits: false });
+                plans.push(PlanLimits {
+                    provider: app.to_string(),
+                    display_name: None,
+                    observed_at: now,
+                    windows: vec![window],
+                    credits: false,
+                });
             }
+        }
+        let discovered = self.discovered_providers();
+        for plan in &mut plans {
+            if let Some(name) = self
+                .provider_overrides
+                .get(&plan.provider)
+                .and_then(|o| o.display_name.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                // A name set for an endpoint that is gone has no row to undo it.
+                if discovered.iter().any(|p| p.id == plan.provider) {
+                    plan.display_name = Some(name.to_string());
+                }
+            }
+        }
+        for info in discovered {
+            if t3_usage::APPS.contains(&info.id.as_str())
+                || info.same_as.is_some()
+                || info.billing_mode != crate::providers::BillingMode::EstimatedUsd
+            {
+                continue;
+            }
+            let Some(limit) = self.budgets.get(&info.id).filter(|b| **b > 0.0) else {
+                continue;
+            };
+            let spent = self.provider_month_spend.get(&info.id).copied().unwrap_or(0.0);
+            plans.push(PlanLimits {
+                provider: info.id,
+                display_name: Some(info.display_name),
+                observed_at: now,
+                windows: vec![limits::budget(spent, *limit, now)],
+                credits: false,
+            });
         }
         plans
     }
@@ -776,7 +817,8 @@ impl SessionEngine {
 
     pub fn report(&mut self, provider: &str, period: &str) -> HashMap<String, Usage> {
         let _ = self.catalog();
-        let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider));
+        let registry = self.registry();
+        let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider), &registry);
         let start = (period == "24h").then(|| local_usage::recent_start(None));
         self.refresh_if_unpriced(&ledger, Some(start.unwrap_or_else(|| local_usage::recent_start(None))));
         let mut report = ledger.report(provider, start, &self.catalog, None);
@@ -794,7 +836,8 @@ impl SessionEngine {
     /// Everything the panel shows about one chat, with its agents.
     pub fn timeline(&mut self, provider: &str, session: &str, now: f64) -> Timeline {
         let cat = self.catalog().clone();
-        let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider));
+        let registry = self.registry();
+        let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider), &registry);
         let groups = match provider {
             "codex" => usage_activity::codex_helpers(&self.paths),
             "antigravity" => usage_activity::agy_helpers(&self.paths.antigravity_summaries_db()),
@@ -827,18 +870,20 @@ impl SessionEngine {
     }
 
     pub fn overview(&mut self, provider: &str, metadata_only: bool) -> HashMap<String, SpendDetail> {
+        let registry = self.registry();
         if !metadata_only && provider != "claude" {
             let _ = self.catalog();
-            let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider));
+            let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider), &registry);
             self.refresh_if_unpriced(&ledger, Some(local_usage::recent_start(None)));
         }
         let cat = self.catalog().clone();
-        usage_activity::overview(provider, &self.paths, None, metadata_only, &cat, None)
+        usage_activity::overview(provider, &self.paths, None, metadata_only, &cat, None, &registry)
     }
 
     pub fn recent_with_hours(&mut self, provider: &str, now: f64, hours: &mut [f64; 24]) -> HashMap<String, Usage> {
         let _ = self.catalog();
-        let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider));
+        let registry = self.registry();
+        let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider), &registry);
         let start = local_usage::recent_start(Some(now));
         self.refresh_if_unpriced(&ledger, Some(start));
         let mut report = ledger.report(provider, Some(start), &self.catalog, Some(hours));
@@ -848,7 +893,8 @@ impl SessionEngine {
 
     pub fn daily_activity(&mut self, now: f64) -> t3_usage::DailyActivity {
         let _ = self.catalog();
-        let ledger = t3_usage::Ledger::read(&self.paths, None, None);
+        let registry = self.registry();
+        let ledger = t3_usage::Ledger::read(&self.paths, None, None, &registry);
         self.refresh_if_unpriced(&ledger, Some(local_usage::recent_start(Some(now))));
         // Learn from the full history, but not again on every refresh.
         if now - self.lifetimes_at >= 3600.0 {
@@ -861,22 +907,34 @@ impl SessionEngine {
         self.month_spend = self.budgets.keys()
             .map(|app| (app.clone(), ledger.costs(app, month, &self.catalog).iter().map(|c| c.1).sum()))
             .collect();
+        self.model_prefixes = registry.model_prefixes(ledger.all_calls().map(|(_, c)| c));
+        self.provider_month_spend = providers::aggregate_provider_spend(
+            &registry,
+            ledger.all_calls(),
+            Some(month),
+            &self.catalog,
+        )
+        .into_iter()
+        .filter_map(|ps| ps.cost.map(|c| (ps.provider.id, c)))
+        .collect();
         daily
     }
 
     pub fn daily_summary(&mut self) -> DailySummary {
         let _ = self.catalog();
-        let ledger = t3_usage::Ledger::read(&self.paths, None, None);
+        let registry = self.registry();
+        let ledger = t3_usage::Ledger::read(&self.paths, None, None, &registry);
         self.refresh_if_unpriced(&ledger, Some(local_usage::recent_start(None)));
         t3_usage::daily_activity_from_ledger(&ledger, None, &self.catalog).summary
     }
 
     pub fn spend(&mut self, provider: &str, session: &str) -> SpendDetail {
         let _ = self.catalog();
-        let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider));
+        let registry = self.registry();
+        let ledger = t3_usage::Ledger::read(&self.paths, None, Some(provider), &registry);
         self.refresh_if_unpriced(&ledger, Some(local_usage::recent_start(None)));
         let cat = self.catalog.clone();
-        session_spend(&self.paths, provider, session, None, &cat, None)
+        session_spend(&self.paths, provider, session, None, &cat, None, &registry)
     }
 
     pub fn details(&mut self, provider: &str, ids: &[String]) -> HashMap<String, TokenDetail> {
@@ -886,5 +944,278 @@ impl SessionEngine {
 
     pub fn picker_title(&self, session: &str) -> Option<String> {
         picker_title(&self.paths, session)
+    }
+
+    pub fn discovered_providers(&self) -> Vec<ProviderInfo> {
+        self.registry().providers()
+    }
+
+    pub fn registry(&self) -> ProviderRegistry {
+        ProviderRegistry::discover(&self.paths, &self.provider_overrides)
+    }
+
+    pub fn provider_spend(&mut self, period: &str) -> Vec<ProviderSpend> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        let since = match period {
+            "today" => Some(local_day_start(now)),
+            "month" => Some(limits::month_start(now)),
+            "24h" => Some(local_usage::recent_start(Some(now))),
+            "lifetime" => None,
+            _ => Some(local_day_start(now)),
+        };
+        let _ = self.catalog();
+        let registry = self.registry();
+        let ledger = t3_usage::Ledger::read(&self.paths, None, None, &registry);
+        self.refresh_if_unpriced(&ledger, since);
+        providers::aggregate_provider_spend(&registry, ledger.all_calls(), since, &self.catalog)
+    }
+}
+
+fn local_day_start(now: f64) -> f64 {
+    use chrono::{Datelike, Local, TimeZone};
+    let day = Local
+        .timestamp_opt(now as i64, 0)
+        .single()
+        .unwrap_or_else(Local::now);
+    Local
+        .with_ymd_and_hms(day.year(), day.month(), day.day(), 0, 0, 0)
+        .earliest()
+        .map_or(now - 86_400.0, |d| d.timestamp() as f64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn write_file(path: &Path, contents: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn discovered_provider_budget_emits_plan_limits_excluding_seats_quota() {
+        let tmp = TempDir::new().unwrap();
+        let paths = AppPaths::for_test_home(tmp.path());
+        write_file(
+            &paths.codex_home.join("config.toml"),
+            r#"
+model_provider = "gateway"
+
+[model_providers.gateway]
+name = "Acme Gateway"
+base_url = "https://gateway.example.internal/v1"
+"#,
+        );
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+        let ts_iso = chrono::DateTime::from_timestamp(now as i64 - 60, 0)
+            .unwrap()
+            .to_rfc3339();
+        let session_file = paths.codex_home.join(
+            "sessions/2026/12/23/rollout-2026-12-23T12-00-00-019d0000-0000-7000-8000-000000000099.jsonl",
+        );
+        let lines = [
+            serde_json::json!({
+                "timestamp": ts_iso,
+                "type": "session_meta",
+                "payload": {
+                    "id": "019d0000-0000-7000-8000-000000000099",
+                    "model_provider": "gateway"
+                }
+            }),
+            serde_json::json!({
+                "timestamp": ts_iso,
+                "type": "token_usage_record",
+                "payload": {
+                    "response_id": "resp-gateway-1",
+                    "model": "gpt-5.4",
+                    "usage": {
+                        "input_tokens": 50_000,
+                        "cached_input_tokens": 10_000,
+                        "output_tokens": 5_000
+                    }
+                }
+            }),
+            serde_json::json!({
+                "timestamp": ts_iso,
+                "type": "token_usage_record",
+                "payload": {
+                    "response_id": "resp-seats-1",
+                    "model": "seats/claude-opus-5.6",
+                    "usage": {
+                        "input_tokens": 200_000,
+                        "cached_input_tokens": 0,
+                        "output_tokens": 20_000
+                    }
+                }
+            }),
+        ]
+        .iter()
+        .map(serde_json::Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+        write_file(&session_file, &lines);
+
+        let mut engine = SessionEngine::new(paths, false);
+        engine.provider_overrides.insert("seats/".into(), ProviderOverride {
+            billing_mode: Some(providers::BillingMode::Quota), ..Default::default()
+        });
+        engine.budgets.insert("gateway".into(), 2000.0);
+        engine.provider_overrides.insert(
+            "gateway".into(),
+            ProviderOverride {
+                display_name: Some("Work AI".into()),
+                ..Default::default()
+            },
+        );
+
+        let _ = engine.daily_activity(now);
+        let expected_gateway_cost = engine
+            .provider_spend("month")
+            .into_iter()
+            .find(|s| s.provider.id == "gateway")
+            .and_then(|s| s.cost)
+            .unwrap();
+        assert!(expected_gateway_cost > 0.0);
+
+        let plans = engine.limits(now);
+        let gateway = plans.iter().find(|p| p.provider == "gateway").expect("gateway plan");
+        assert_eq!(gateway.display_name.as_deref(), Some("Work AI"));
+        assert_eq!(gateway.windows.len(), 1);
+        let budget = gateway.windows[0].budget.expect("budget window");
+        assert!((budget[0] - expected_gateway_cost).abs() < 1e-9);
+        assert_eq!(budget[1], 2000.0);
+        assert!(!gateway.credits);
+        // Seats calls must not be folded into gateway's estimated USD spend.
+        assert!(budget[0] < 1.0);
+    }
+
+    #[test]
+    fn non_usd_calls_are_excluded_from_daily_activity_month_spend_and_burn() {
+        let tmp = TempDir::new().unwrap();
+        let paths = AppPaths::for_test_home(tmp.path());
+        write_file(
+            &paths.codex_home.join("config.toml"),
+            r#"
+model_provider = "gateway"
+
+[model_providers.gateway]
+name = "Acme Gateway"
+base_url = "https://gateway.example.internal/v1"
+
+[model_providers.local]
+name = "Local models"
+base_url = "http://127.0.0.1:8080/v1"
+"#,
+        );
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+        let ts_iso = chrono::DateTime::from_timestamp(now as i64 - 60, 0)
+            .unwrap()
+            .to_rfc3339();
+        let session_file = paths.codex_home.join(
+            "sessions/2026/12/23/rollout-2026-12-23T12-00-00-019d0000-0000-7000-8000-000000000101.jsonl",
+        );
+        let lines = [
+            serde_json::json!({
+                "timestamp": ts_iso,
+                "type": "session_meta",
+                "payload": {
+                    "id": "019d0000-0000-7000-8000-000000000101",
+                    "model_provider": "gateway"
+                }
+            }),
+            serde_json::json!({
+                "timestamp": ts_iso,
+                "type": "token_usage_record",
+                "payload": {
+                    "response_id": "resp-usd-1",
+                    "model": "gpt-5.4",
+                    "usage": {
+                        "input_tokens": 50_000,
+                        "cached_input_tokens": 0,
+                        "output_tokens": 5_000
+                    }
+                }
+            }),
+            serde_json::json!({
+                "timestamp": ts_iso,
+                "type": "token_usage_record",
+                "payload": {
+                    "response_id": "resp-seats-1",
+                    "model": "seats/gpt-5.4",
+                    "usage": {
+                        "input_tokens": 500_000,
+                        "cached_input_tokens": 0,
+                        "output_tokens": 50_000
+                    }
+                }
+            }),
+            serde_json::json!({
+                "timestamp": ts_iso,
+                "type": "token_usage_record",
+                "payload": {
+                    "response_id": "resp-free-1",
+                    "model": "local/unpriced-local-model",
+                    "usage": {
+                        "input_tokens": 100_000,
+                        "cached_input_tokens": 0,
+                        "output_tokens": 10_000
+                    }
+                }
+            }),
+        ]
+        .iter()
+        .map(serde_json::Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+        write_file(&session_file, &lines);
+
+        let mut engine = SessionEngine::new(paths, false);
+        engine.provider_overrides.insert("seats/".into(), ProviderOverride {
+            billing_mode: Some(providers::BillingMode::Quota), ..Default::default()
+        });
+        engine.budgets.insert("codex".into(), 1000.0);
+        engine.budgets.insert("local/".into(), 500.0);
+        engine.provider_overrides.insert(
+            "local/".into(),
+            ProviderOverride {
+                billing_mode: Some(crate::providers::BillingMode::Free),
+                ..Default::default()
+            },
+        );
+
+        let expected_usd = engine
+            .provider_spend("today")
+            .into_iter()
+            .find(|s| s.provider.id == "gateway")
+            .and_then(|s| s.cost)
+            .unwrap();
+        assert!(expected_usd > 0.0);
+
+        let daily = engine.daily_activity(now);
+        assert!((daily.summary.total.cost.unwrap() - expected_usd).abs() < 1e-9);
+        assert!(!daily.summary.total.partial);
+        assert!((daily.hours.iter().sum::<f64>() - expected_usd).abs() < 1e-9);
+        assert!((daily.total_burn.recent - expected_usd).abs() < 1e-9);
+
+        let plans = engine.limits(now);
+        let codex = plans.iter().find(|p| p.provider == "codex").expect("codex budget");
+        let codex_budget = codex.windows[0].budget.expect("codex budget window");
+        assert!((codex_budget[0] - expected_usd).abs() < 1e-9);
+        // Non-USD provider (Free) must not emit a USD budget window.
+        assert!(!plans.iter().any(|p| p.provider == "local/"));
     }
 }

@@ -35,7 +35,7 @@ fn local_t3_smoke() {
     // conversation fixture below exercises that independent scope.
     let mut ids = std::collections::HashSet::new();
     for app in t3_usage::APPS {
-        for call in local_usage::provider_calls(app, &paths, None)
+        for call in local_usage::provider_calls(app, &paths, None, &Default::default())
             .into_values()
             .flatten()
         {
@@ -284,6 +284,7 @@ fn exclusive_native_ownership_multi_driver_switch_and_cross_provider_folding() {
         false,
         &cat,
         None,
+        &Default::default(),
     );
     let parent = &overview["parent"];
     let agents = parent.helpers.as_ref().unwrap();
@@ -304,7 +305,7 @@ fn exclusive_native_ownership_multi_driver_switch_and_cross_provider_folding() {
     assert_eq!(folded.agents.len(), 1);
     assert_eq!(folded.models.len(), 2);
     close(folded.cost.unwrap(), neon + astra);
-    let calls = local_usage::provider_calls("t3code", &paths, None);
+    let calls = local_usage::provider_calls("t3code", &paths, None, &Default::default());
     assert_eq!(calls[child][0].billing_provider, "codex");
     assert_eq!(calls[child][0].turn_id.as_deref(), Some("child-turn"));
     assert_eq!(calls[child][0].t3_thread_id.as_deref(), Some(child));
@@ -532,7 +533,7 @@ fn idless_legacy_and_modern_codex_samples_match_rollout_occurrences_only() {
     assert_eq!(day.sessions["t3code"]["import:codex:old"].calls, Some(3));
     close(day.summary.total.cost.unwrap(), 4. * one);
     close(day.hours.iter().sum(), 4. * one);
-    let calls = local_usage::provider_calls("t3code", &paths, None);
+    let calls = local_usage::provider_calls("t3code", &paths, None, &Default::default());
     assert_eq!(
         calls["import:codex:old"]
             .iter()
@@ -566,7 +567,7 @@ fn claude_details_use_exclusive_deduplicated_main_and_helper_requests() {
     let day = t3_usage::daily_activity(&paths, Some(now()), &cat, None);
     let one = pricing::cost(Some(CLAUDE), 8000, 100, 2000, 0, 0, "standard", &cat).unwrap();
     close(day.summary.claude.unwrap().cost.unwrap(), 2. * one);
-    let spend = |id| local_usage::claude_spend(id, &paths, Some(now()), &cat, None);
+    let spend = |id| local_usage::claude_spend(id, &paths, Some(now()), &cat, None, &Default::default());
     let detail = cost_bubble_core::session_cost::session_spend(
         &paths,
         "claude",
@@ -574,6 +575,7 @@ fn claude_details_use_exclusive_deduplicated_main_and_helper_requests() {
         Some(now()),
         &cat,
         None,
+        &Default::default(),
     );
     close(detail.last.unwrap(), one);
     close(detail.agent_cost.unwrap(), one);
@@ -620,6 +622,7 @@ fn t3_claude_helpers_remain_agent_work_in_drivers_and_buckets() {
         false,
         &cat,
         None,
+        &Default::default(),
     );
     let detail = &ov["switched"];
     let agents = detail.helpers.as_ref().unwrap();

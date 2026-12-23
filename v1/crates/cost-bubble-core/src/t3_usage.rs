@@ -2,6 +2,7 @@
 use crate::limits::{burn, Burn};
 use crate::local_usage::{self, CallRecord, UsageReader};
 use crate::pricing::PricingCatalog;
+use crate::providers::{BillingMode, ProviderRegistry};
 use crate::t3_sessions::{self, Index, PROVIDER};
 use crate::{antigravity_context, AppPaths, DailySummary, DailyTotal, SessionHelper, Usage};
 use std::collections::{HashMap, HashSet};
@@ -220,7 +221,12 @@ impl Ledger {
             .or_default()
     }
 
-    pub fn read(paths: &AppPaths, cache: Option<&Path>, filter: Option<&str>) -> Self {
+    pub fn read(
+        paths: &AppPaths,
+        cache: Option<&Path>,
+        filter: Option<&str>,
+        registry: &ProviderRegistry,
+    ) -> Self {
         let index = t3_sessions::index(paths);
         let owners = Ownership::new(&index);
         let mut ledger = Self::default();
@@ -239,7 +245,28 @@ impl Ledger {
         if needs(PROVIDER) {
             ledger.check_turns(&index);
         }
+        ledger.assign(registry);
         ledger
+    }
+
+    /// Decide once who bills each call, so that every total and chart agrees.
+    fn assign(&mut self, registry: &ProviderRegistry) {
+        // Neighbouring calls nearly always share a provider and model.
+        let mut last: Option<(String, Option<String>, String)> = None;
+        let mut owner: (std::sync::Arc<str>, BillingMode) = ("".into(), BillingMode::default());
+        let calls = self.apps.values_mut().flat_map(|m| m.values_mut())
+            .flat_map(|s| s.main.iter_mut().chain(s.helpers.iter_mut().flat_map(|(_, calls)| calls)));
+        for c in calls {
+            if !last.as_ref().is_some_and(|(app, upstream, model)| {
+                *app == c.billing_provider && *upstream == c.upstream_provider && *model == c.model
+            }) {
+                let info = registry.resolve_call(&c.billing_provider, c.upstream_provider.as_deref(), &c.model);
+                owner = (info.id.into(), info.billing_mode);
+                last = Some((c.billing_provider.clone(), c.upstream_provider.clone(), c.model.clone()));
+            }
+            c.provider_id = Some(owner.0.clone());
+            c.billing = owner.1;
+        }
     }
 
     fn codex(&mut self, paths: &AppPaths, reader: &mut UsageReader, owners: &Ownership) {
@@ -467,6 +494,7 @@ impl Ledger {
                 .chain(session.helpers.iter().flat_map(|(_, calls)| calls.iter()))
                 .any(|call| {
                     if call.estimated
+                        || call.billing != BillingMode::EstimatedUsd
                         || call.model.is_empty()
                         || matches!(
                             call.model.as_str(),
@@ -486,16 +514,18 @@ impl Ledger {
     }
 
     /// Priced calls since `start` as (time, cost), including native helpers.
-    pub(crate) fn costs(&self, app: &str, start: f64, catalog: &PricingCatalog) -> Vec<(f64, f64)> {
+    pub(crate) fn costs(
+        &self,
+        app: &str,
+        start: f64,
+        catalog: &PricingCatalog,
+    ) -> Vec<(f64, f64)> {
         self.apps.get(app).into_iter().flat_map(|m| m.values())
             .flat_map(|s| s.main.iter().chain(s.helpers.iter().flat_map(|(_, calls)| calls)))
-            .filter(|c| !c.estimated)
+            .filter(|c| !c.estimated && c.billing == BillingMode::EstimatedUsd)
             .filter_map(|c| {
                 let ts = c.ts.filter(|t| *t >= start)?;
-                let cost = crate::pricing::cost(
-                    Some(&c.model), c.input, c.output, c.cr, c.cw, c.cw1h, &c.speed, catalog,
-                )?;
-                Some((ts, cost))
+                Some((ts, c.cost(catalog)?))
             })
             .collect()
     }
@@ -503,6 +533,18 @@ impl Ledger {
     /// Main request sequences only. Helpers have prompts and caches of their own.
     pub(crate) fn chats(&self) -> impl Iterator<Item = &[CallRecord]> {
         self.apps.values().flat_map(|m| m.values()).map(|s| s.main.as_slice())
+    }
+
+    /// All calls across every app (main and native helpers), paired with their app name.
+    pub(crate) fn all_calls(&self) -> impl Iterator<Item = (&'static str, &CallRecord)> {
+        self.apps.iter().flat_map(|(&app, sessions)| {
+            sessions.values().flat_map(move |s| {
+                s.main
+                    .iter()
+                    .chain(s.helpers.iter().flat_map(|(_, calls)| calls.iter()))
+                    .map(move |c| (app, c))
+            })
+        })
     }
 
     pub(crate) fn get(&self, app: &str, id: &str) -> Option<&Session> {
@@ -603,7 +645,8 @@ pub fn daily_activity(
     catalog: &PricingCatalog,
     cache: Option<&Path>,
 ) -> DailyActivity {
-    let ledger = Ledger::read(paths, cache, None);
+    let registry = ProviderRegistry::discover(paths, &Default::default());
+    let ledger = Ledger::read(paths, cache, None, &registry);
     daily_activity_from_ledger(&ledger, now, catalog)
 }
 
@@ -614,6 +657,9 @@ mod tests {
     fn call(model: &str, ts: f64) -> CallRecord {
         CallRecord {
             billing_provider: "claude".into(),
+            upstream_provider: None,
+            provider_id: None,
+            billing: BillingMode::default(),
             t3_thread_id: None,
             turn_id: None,
             id: None,
@@ -647,5 +693,9 @@ mod tests {
 
         ledger.session("claude", "s1", None).main.push(call("claude-unreleased-9-9", 2500.0));
         assert!(ledger.has_unpriced_model(&cat, Some(1000.0)));
+
+        // A price would not change anything for quota and free models.
+        ledger.session("claude", "s1", None).main.last_mut().unwrap().billing = BillingMode::Free;
+        assert!(!ledger.has_unpriced_model(&cat, Some(1000.0)));
     }
 }

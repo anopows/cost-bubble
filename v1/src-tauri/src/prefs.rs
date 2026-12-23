@@ -80,6 +80,9 @@ pub struct Prefs {
     /// Monthly dollars by app, for gateways and API keys without a plan.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub budgets: BTreeMap<String, f64>,
+    /// User overrides for discovered or custom model providers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_overrides: BTreeMap<String, cost_bubble_core::ProviderOverride>,
 }
 
 impl Default for Prefs {
@@ -105,6 +108,7 @@ impl Default for Prefs {
             drag_offsets: HashMap::new(),
             antigravity_limits: false,
             budgets: BTreeMap::new(),
+            provider_overrides: BTreeMap::new(),
         }
     }
 }

@@ -40,7 +40,9 @@ pub struct LimitWindow {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanLimits {
-    pub provider: &'static str,
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     pub observed_at: f64,
     pub windows: Vec<LimitWindow>,
     /// Paid credits keep the provider working after a window is used up.
@@ -93,7 +95,7 @@ impl PlanLimits {
 
     /// Tightest window relevant to `model` (or plan-wide if `model` is `None`).
     pub fn tightest_for_model(&self, model: Option<&str>) -> Option<&LimitWindow> {
-        if let Some(target) = model.and_then(|m| model_group(self.provider, m)) {
+        if let Some(target) = model.and_then(|m| model_group(&self.provider, m)) {
             let matching = self
                 .windows
                 .iter()
@@ -204,9 +206,10 @@ impl RawWindow {
 }
 
 impl Reading {
-    pub fn at(&self, provider: &'static str, now: f64) -> PlanLimits {
+    pub fn at(&self, provider: &str, now: f64) -> PlanLimits {
         PlanLimits {
-            provider,
+            provider: provider.to_string(),
+            display_name: None,
             observed_at: self.observed_at,
             windows: self.windows.iter().map(|w| w.at(self.observed_at, now)).collect(),
             credits: self.credits,

@@ -40,6 +40,16 @@ fn main() {
             json!(engine.list(&args[1], &args[2], &extra))
         }
         Some("--picker-title") if args.len() == 2 => json!(engine.picker_title(&args[1])),
+        Some("--providers") => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+            let _ = engine.daily_activity(now); // Finds the model prefixes.
+            json!(engine.registry().choices(&engine.model_prefixes))
+        },
+        Some("--provider-spend") => {
+            let period = args.get(1).map(String::as_str).unwrap_or("today");
+            json!(engine.provider_spend(period))
+        }
         Some(provider) if args.len() >= 2 => json!(engine.identity(provider, &args[1])),
         _ => json!({}),
     };

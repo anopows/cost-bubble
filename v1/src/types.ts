@@ -116,6 +116,7 @@ export interface Timeline {
   agents: AgentRun[];
   points: Point[];
   providers: string[];
+  gateways?: string[];
   calls: number;
 }
 

@@ -193,18 +193,45 @@ pub struct Preferences {
     remember_position: bool,
     antigravity_limits: bool,
     budgets: std::collections::BTreeMap<String, f64>,
+    providers: Vec<cost_bubble_core::ProviderInfo>,
+    provider_overrides: std::collections::BTreeMap<String, cost_bubble_core::ProviderOverride>,
     version: &'static str,
 }
 
 #[tauri::command]
 pub fn tray_preferences(state: tauri::State<'_, SharedController>) -> Result<Preferences, String> {
-    let ctrl = state.0.lock().map_err(|_| "Controller unavailable")?;
+    let (
+        theme,
+        fit_titles,
+        remember_position,
+        antigravity_limits,
+        budgets,
+        provider_overrides,
+        paths,
+        prefixes,
+    ) = {
+        let ctrl = state.0.lock().map_err(|_| "Controller unavailable")?;
+        (
+            ctrl.prefs.theme,
+            ctrl.prefs.fit_titles,
+            ctrl.remembers_position(),
+            ctrl.prefs.antigravity_limits,
+            ctrl.prefs.budgets.clone(),
+            ctrl.prefs.provider_overrides.clone(),
+            ctrl.paths.clone(),
+            ctrl.model_prefixes().to_vec(),
+        )
+    };
+    let providers =
+        cost_bubble_core::ProviderRegistry::discover(&paths, &provider_overrides).choices(&prefixes);
     Ok(Preferences {
-        theme: ctrl.prefs.theme,
-        fit_titles: ctrl.prefs.fit_titles,
-        remember_position: ctrl.remembers_position(),
-        antigravity_limits: ctrl.prefs.antigravity_limits,
-        budgets: ctrl.prefs.budgets.clone(),
+        theme,
+        fit_titles,
+        remember_position,
+        antigravity_limits,
+        budgets,
+        providers,
+        provider_overrides,
         version: env!("CARGO_PKG_VERSION"),
     })
 }
@@ -212,6 +239,18 @@ pub fn tray_preferences(state: tauri::State<'_, SharedController>) -> Result<Pre
 #[tauri::command]
 pub fn set_budget(app: AppHandle, provider: String, amount: f64) {
     crate::dispatch_action(&app, crate::HudAction::SetBudget(provider, amount));
+}
+
+#[tauri::command]
+pub fn set_provider_override(
+    app: AppHandle,
+    provider: String,
+    override_cfg: cost_bubble_core::ProviderOverride,
+) {
+    crate::dispatch_action(
+        &app,
+        crate::HudAction::SetProviderOverride(provider, override_cfg),
+    );
 }
 
 #[tauri::command]
