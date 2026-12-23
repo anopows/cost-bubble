@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "cost-bubble"
-version = "4.3.1"
+version = "4.3.2"
 dependencies = [
  "block2",
  "chrono",
@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "cost-bubble-core"
-version = "4.3.1"
+version = "4.3.2"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
