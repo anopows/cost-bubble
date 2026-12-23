@@ -749,6 +749,7 @@ impl SessionEngine {
         match provider {
             "codex" => Some("codex"),
             "claude" => Some("claude"),
+            "antigravity" => Some("antigravity"),
             "t3code" => t3_sessions::index(&self.paths).active(session?).map(|pt| pt.driver),
             _ => None,
         }

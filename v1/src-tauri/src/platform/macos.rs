@@ -10,10 +10,10 @@ use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, ClassType};
 use objc2_app_kit::{
     NSEvent, NSEventMask,
-    NSFloatingWindowLevel, NSPanel, NSScreen, NSWindow, NSWindowAnimationBehavior,
-    NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+    NSFloatingWindowLevel, NSPanel, NSRunningApplication, NSScreen, NSWindow,
+    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_core_foundation::{CGPoint, CGSize};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 use tauri::WebviewWindow;
 use uuid::Uuid;
@@ -43,6 +43,10 @@ const K_AX_ERROR_SUCCESS: AXError = 0;
 const K_AX_VALUE_CGPOINT_TYPE: i32 = 1;
 const K_AX_VALUE_CGSIZE_TYPE: i32 = 2;
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+const K_CF_NUMBER_SINT32_TYPE: isize = 3;
+const K_CF_NUMBER_FLOAT64_TYPE: isize = 6;
+const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1 << 0;
+const K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
 
 // Carbon HotKey types
 type EventTargetRef = *mut c_void;
@@ -89,6 +93,10 @@ extern "C" {
     fn CFStringGetTypeID() -> CFTypeID;
     fn CFURLGetTypeID() -> CFTypeID;
     fn CFArrayGetTypeID() -> CFTypeID;
+    fn CFDictionaryGetTypeID() -> CFTypeID;
+    fn CFNumberGetTypeID() -> CFTypeID;
+    fn CFDictionaryGetValue(the_dict: CFDictionaryRef, key: CFTypeRef) -> CFTypeRef;
+    fn CFNumberGetValue(number: CFTypeRef, the_type: isize, value_ptr: *mut c_void) -> bool;
     fn CFStringCreateWithCString(
         alloc: CFTypeRef,
         c_str: *const c_char,
@@ -156,6 +164,8 @@ extern "C" {
     ) -> CFTypeRef;
     fn CGEventSetFlags(event: CFTypeRef, flags: u64);
     fn CGEventPostToPid(pid: c_int, event: CFTypeRef);
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> CFArrayRef;
+    fn CGRectMakeWithDictionaryRepresentation(dict: CFDictionaryRef, rect: *mut CGRect) -> bool;
 }
 
 #[link(name = "Carbon", kind = "framework")]
@@ -287,6 +297,80 @@ fn ax_string(element: &CfOwned, key: &str) -> Option<String> {
             None
         }
     }
+}
+
+fn cf_dict_i32(dict: CFDictionaryRef, key: &CfOwned) -> Option<i32> {
+    let raw = unsafe { CFDictionaryGetValue(dict, key.as_ptr()) };
+    if raw.is_null() || unsafe { CFGetTypeID(raw) != CFNumberGetTypeID() } {
+        return None;
+    }
+    let mut val: i32 = 0;
+    let ok = unsafe { CFNumberGetValue(raw, K_CF_NUMBER_SINT32_TYPE, &mut val as *mut _ as *mut c_void) };
+    ok.then_some(val)
+}
+
+fn cf_dict_f64(dict: CFDictionaryRef, key: &CfOwned) -> Option<f64> {
+    let raw = unsafe { CFDictionaryGetValue(dict, key.as_ptr()) };
+    if raw.is_null() || unsafe { CFGetTypeID(raw) != CFNumberGetTypeID() } {
+        return None;
+    }
+    let mut val: f64 = 0.0;
+    let ok = unsafe { CFNumberGetValue(raw, K_CF_NUMBER_FLOAT64_TYPE, &mut val as *mut _ as *mut c_void) };
+    ok.then_some(val)
+}
+
+fn cf_dict_rect(dict: CFDictionaryRef, key: &CfOwned) -> Option<Rect> {
+    let raw = unsafe { CFDictionaryGetValue(dict, key.as_ptr()) };
+    if raw.is_null() || unsafe { CFGetTypeID(raw) != CFDictionaryGetTypeID() } {
+        return None;
+    }
+    let mut cg = CGRect::default();
+    let ok = unsafe { CGRectMakeWithDictionaryRepresentation(raw, &mut cg) };
+    ok.then_some(Rect {
+        x: cg.origin.x,
+        y: cg.origin.y,
+        width: cg.size.width,
+        height: cg.size.height,
+    })
+}
+
+fn bundle_id_for_pid(pid: i32) -> Option<String> {
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+    Some(app.bundleIdentifier()?.to_string())
+}
+
+fn rect_close(a: Rect, b: Rect) -> bool {
+    (a.x - b.x).abs() <= 4.0
+        && (a.y - b.y).abs() <= 4.0
+        && (a.width - b.width).abs() <= 4.0
+        && (a.height - b.height).abs() <= 4.0
+}
+
+fn ax_window_matching(ax: &CfOwned, target: Rect) -> Option<CfOwned> {
+    if let Some(arr) = ax_attr(ax, "AXWindows") {
+        if unsafe { CFGetTypeID(arr.as_ptr()) == CFArrayGetTypeID() } {
+            let count = unsafe { CFArrayGetCount(arr.as_ptr()) };
+            let ax_tid = unsafe { AXUIElementGetTypeID() };
+            for i in 0..count {
+                let item = unsafe { CFArrayGetValueAtIndex(arr.as_ptr(), i) };
+                if !item.is_null() && unsafe { CFGetTypeID(item) == ax_tid } {
+                    if let Some(owned) = unsafe { CfOwned::retain(item) } {
+                        if ax_bounds(&owned).is_some_and(|r| rect_close(r, target)) {
+                            return Some(owned);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for attr in ["AXMainWindow", "AXFocusedWindow"] {
+        if let Some(win) = ax_attr(ax, attr) {
+            if ax_bounds(&win).is_some_and(|r| rect_close(r, target)) {
+                return Some(win);
+            }
+        }
+    }
+    None
 }
 
 fn ax_url(element: &CfOwned, key: &str) -> Option<String> {
@@ -922,6 +1006,7 @@ pub struct MacPlatform {
     last_frame: Rect,
     last_scan: Instant,
     last_pid: Option<i32>,
+    last_frontmost: bool,
     last_picker_shortcut: Instant,
     outside_monitor: Option<MonitorToken>,
     hotkey_handler_installed: bool,
@@ -953,6 +1038,7 @@ impl MacPlatform {
             },
             last_scan: Instant::now() - Duration::from_secs(60),
             last_pid: None,
+            last_frontmost: false,
             last_picker_shortcut: Instant::now() - Duration::from_secs(60),
             outside_monitor: None,
             hotkey_handler_installed: false,
@@ -967,6 +1053,78 @@ impl MacPlatform {
         let bundle = app.bundleIdentifier()?.to_string();
         let pid = app.processIdentifier();
         Some((bundle, pid))
+    }
+
+    fn provider_for_bundle(bundle_id: &str) -> Option<Provider> {
+        match bundle_id {
+            BUNDLE_T3 => Some(Provider::T3Code),
+            BUNDLE_CODEX => Some(Provider::Codex),
+            BUNDLE_AGY => Some(Provider::Antigravity),
+            BUNDLE_CLAUDE => Some(Provider::Claude),
+            _ => None,
+        }
+    }
+
+    /// Find the topmost visible supported AI window on the active Space when
+    /// another app (such as a browser) is frontmost, along with every on-screen
+    /// window above it in z-order so the controller can hide if the chip area is covered.
+    fn visible_background_target(&self) -> Option<(String, Provider, i32, Rect, Vec<Rect>)> {
+        let own_pid = std::process::id() as i32;
+        let k_layer = cf_str("kCGWindowLayer")?;
+        let k_pid = cf_str("kCGWindowOwnerPID")?;
+        let k_alpha = cf_str("kCGWindowAlpha")?;
+        let k_bounds = cf_str("kCGWindowBounds")?;
+        let raw_list = unsafe {
+            CGWindowListCopyWindowInfo(
+                K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
+                0,
+            )
+        };
+        if raw_list.is_null() {
+            return None;
+        }
+        let list = CfOwned(raw_list);
+        let count = unsafe { CFArrayGetCount(list.as_ptr()) };
+        let mut occluders = Vec::new();
+        for i in 0..count {
+            let entry = unsafe { CFArrayGetValueAtIndex(list.as_ptr(), i) };
+            if entry.is_null() || unsafe { CFGetTypeID(entry) != CFDictionaryGetTypeID() } {
+                continue;
+            }
+            let pid = cf_dict_i32(entry, &k_pid).unwrap_or(0);
+            if pid <= 0 || pid == own_pid {
+                continue;
+            }
+            let layer = cf_dict_i32(entry, &k_layer).unwrap_or(-1);
+            // Ignore desktop wallpaper (< 0) and system menu bar (24). Keep normal
+            // windows (0), floating panels/sheets (3..23), and pop-up menus (101).
+            if layer < 0 || layer == 24 || layer > 101 {
+                continue;
+            }
+            let alpha = cf_dict_f64(entry, &k_alpha).unwrap_or(1.0);
+            if alpha <= 0.01 {
+                continue;
+            }
+            let Some(rect) = cf_dict_rect(entry, &k_bounds) else {
+                continue;
+            };
+            if rect.width <= 1.0 || rect.height <= 1.0 {
+                continue;
+            }
+            if layer == 0 && rect.width > 300.0 {
+                if let Some(bundle_id) = bundle_id_for_pid(pid) {
+                    if let Some(provider) = Self::provider_for_bundle(&bundle_id) {
+                        // Skip a completely covered AI window so a visible AI window
+                        // on another monitor or side pane can still be found.
+                        if !occluders.iter().any(|o: &Rect| o.contains_rect(rect)) {
+                            return Some((bundle_id, provider, pid, rect, occluders));
+                        }
+                    }
+                }
+            }
+            occluders.push(rect);
+        }
+        None
     }
 
     fn ensure_hotkey_handler(&mut self) {
@@ -1065,7 +1223,7 @@ impl DesktopPlatform for MacPlatform {
     }
 
     fn composer_menu_open(&self) -> bool {
-        self.toolbar.menu_open()
+        self.last_frontmost && self.toolbar.menu_open()
     }
 
     fn composer_bounds(&self) -> Option<Rect> {
@@ -1088,24 +1246,34 @@ impl DesktopPlatform for MacPlatform {
     }
 
     fn frontmost_surface(&mut self) -> Option<Surface> {
-        let (bundle_id, pid) = self.frontmost_app()?;
-        let provider = match bundle_id.as_str() {
-            BUNDLE_T3 => Provider::T3Code,
-            BUNDLE_CODEX => Provider::Codex,
-            BUNDLE_AGY => Provider::Antigravity,
-            BUNDLE_CLAUDE => Provider::Claude,
-            _ => return None,
-        };
         if !self.is_accessibility_trusted() {
             return None;
         }
+        let (bundle_id, provider, pid, frontmost, target_cg_rect, occluders) =
+            if let Some((bundle_id, pid)) = self.frontmost_app() {
+                if let Some(provider) = Self::provider_for_bundle(&bundle_id) {
+                    (bundle_id, provider, pid, true, None, Vec::new())
+                } else {
+                    let (b, p, bg_pid, cg_rect, occ) = self.visible_background_target()?;
+                    (b, p, bg_pid, false, Some(cg_rect), occ)
+                }
+            } else {
+                let (b, p, bg_pid, cg_rect, occ) = self.visible_background_target()?;
+                (b, p, bg_pid, false, Some(cg_rect), occ)
+            };
+        self.last_frontmost = frontmost;
+
         let ax = ax_app(pid)?;
         if let Some(manual_key) = cf_str("AXManualAccessibility") {
             unsafe {
                 AXUIElementSetAttributeValue(ax.as_ptr(), manual_key.as_ptr(), kCFBooleanTrue);
             }
         }
-        let win = ax_attr(&ax, "AXFocusedWindow")?;
+        let win = if let Some(cg_rect) = target_cg_rect {
+            ax_window_matching(&ax, cg_rect)?
+        } else {
+            ax_attr(&ax, "AXFocusedWindow")?
+        };
         unsafe {
             if CFGetTypeID(win.as_ptr()) != AXUIElementGetTypeID() {
                 return None;
@@ -1377,6 +1545,8 @@ impl DesktopPlatform for MacPlatform {
             codex_controls,
             toolbar_slot,
             composer: card,
+            frontmost,
+            occluders,
             provider,
             app_id: bundle_id,
             frame,

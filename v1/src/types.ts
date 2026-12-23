@@ -66,6 +66,7 @@ export interface PillState {
   hoveredRowId: string | null;
   breakdown: ChatDetail | null;
   limits?: PlanLimits[];
+  activePlan?: string | null;
   antigravityLimits?: boolean;
   burn?: Burn | null;
 }

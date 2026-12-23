@@ -89,6 +89,39 @@ impl Rect {
             height: (self.height - 2.0 * dy).max(0.0),
         }
     }
+
+    pub fn outset_by(&self, dx: f64, dy: f64) -> Rect {
+        Rect {
+            x: self.x - dx,
+            y: self.y - dy,
+            width: self.width + 2.0 * dx,
+            height: self.height + 2.0 * dy,
+        }
+    }
+
+    pub fn intersects(&self, other: Rect) -> bool {
+        !self.is_empty()
+            && !other.is_empty()
+            && self.x < other.max_x()
+            && self.max_x() > other.x
+            && self.y < other.max_y()
+            && self.max_y() > other.y
+    }
+
+    pub fn contains_rect(&self, inner: Rect) -> bool {
+        !self.is_empty()
+            && !inner.is_empty()
+            && self.x <= inner.x
+            && self.y <= inner.y
+            && self.max_x() >= inner.max_x()
+            && self.max_y() >= inner.max_y()
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn is_occluded(target: Rect, occluders: &[Rect]) -> bool {
+    let padded = target.outset_by(2.0, 2.0);
+    occluders.iter().any(|o| o.intersects(padded))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -105,6 +138,10 @@ pub struct Surface {
     pub toolbar_slot: Option<Rect>,
     #[cfg(target_os = "macos")]
     pub composer: Option<Rect>,
+    #[cfg(target_os = "macos")]
+    pub frontmost: bool,
+    #[cfg(target_os = "macos")]
+    pub occluders: Vec<Rect>,
     pub route: Option<String>,
     pub screen_visible: Rect,
 }

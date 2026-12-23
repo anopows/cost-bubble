@@ -42,7 +42,7 @@ interface Signal { icon: string; label: string; value: string; tone: 'caution' |
 // One subscription or spend signal. Running out matters more than a fast hour.
 function pressure(s: PillState): Signal | null {
   const plans = s.limits ?? [];
-  const found = alerting(plans);
+  const found = alerting(plans, s.activePlan ?? (s.provider === 't3code' ? null : s.provider), s.rows[0]?.latest?.model);
   if (found) {
     const { plan, window: w } = found;
     const label = w.label === 'Monthly budget' ? 'Budget' : plans.length > 1 ? planNames[plan.provider] : w.label;

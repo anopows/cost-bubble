@@ -8,6 +8,7 @@ export interface LimitWindow {
   runsOutAt: number | null;
   level: Level;
   budget?: [number, number] | null;
+  group?: string | null;
 }
 
 export interface PlanLimits {
@@ -29,18 +30,55 @@ const rank: Record<Level, number> = { ok: 0, warning: 1, critical: 2 };
 // Never round up to 100% before the limit is reached.
 export const usedPercent = (w: LimitWindow) => (w.used > 99 && w.used < 100 ? 99 : Math.round(w.used)) + '%';
 
+const moreUrgent = (a: LimitWindow, b: LimitWindow) =>
+  rank[a.level] !== rank[b.level] ? rank[a.level] - rank[b.level] : a.used - b.used;
+
+export function modelGroup(provider: PlanLimits['provider'], model?: string | null): string | null {
+  const m = (model ?? '').trim().toLowerCase();
+  if (!m) return null;
+  if (provider === 'antigravity') {
+    if (m.includes('claude') || m.includes('gpt') || /^o[134]/.test(m)) return '3p';
+    if (m.includes('gemini') || m.includes('orchestrator')) return 'gemini';
+  }
+  if (provider === 'claude') {
+    if (m.includes('opus')) return 'opus';
+    if (m.includes('sonnet')) return 'sonnet';
+    if (m.includes('haiku')) return 'haiku';
+  }
+  return null;
+}
+
 /** The window most worth showing when there is room for one. */
-export const tightest = (plan: PlanLimits | null | undefined) =>
-  plan?.windows.reduce<LimitWindow | null>((best, w) =>
-    !best || rank[w.level] > rank[best.level] || (w.level === best.level && w.used > best.used) ? w : best, null) ?? null;
+export function tightest(plan: PlanLimits | null | undefined, model?: string | null): LimitWindow | null {
+  if (!plan?.windows.length) return null;
+  const maxOf = (ws: LimitWindow[]) =>
+    ws.reduce<LimitWindow | null>((best, w) => (!best || moreUrgent(w, best) > 0 ? w : best), null);
+  const target = modelGroup(plan.provider, model);
+  if (target) {
+    const matching = maxOf(plan.windows.filter((w) => !w.group || w.group === target));
+    if (matching) return matching;
+  }
+  const ungrouped = maxOf(plan.windows.filter((w) => !w.group));
+  const groups = new Map<string, LimitWindow>();
+  for (const w of plan.windows) {
+    if (!w.group) continue;
+    const cur = groups.get(w.group);
+    if (!cur || moreUrgent(w, cur) > 0) groups.set(w.group, w);
+  }
+  const vals = [...groups.values()];
+  const pooled = vals.length <= 1 ? (vals[0] ?? null)
+    : vals.reduce((least, w) => (moreUrgent(w, least) < 0 ? w : least));
+  if (ungrouped && pooled) return moreUrgent(ungrouped, pooled) >= 0 ? ungrouped : pooled;
+  return ungrouped ?? pooled;
+}
 
 /** The most urgent window across the plans behind a chat. */
-export function alerting(plans: PlanLimits[]) {
+export function alerting(plans: PlanLimits[], activePlan?: string | null, model?: string | null) {
   let found: { plan: PlanLimits; window: LimitWindow } | null = null;
   for (const plan of plans) {
-    const w = tightest(plan);
-    if (w && w.level !== 'ok' && (!found || rank[w.level] > rank[found.window.level] ||
-        (w.level === found.window.level && w.used > found.window.used))) found = { plan, window: w };
+    const planModel = !activePlan || plan.provider === activePlan ? model : null;
+    const w = tightest(plan, planModel);
+    if (w && w.level !== 'ok' && (!found || moreUrgent(w, found.window) > 0)) found = { plan, window: w };
   }
   return found;
 }

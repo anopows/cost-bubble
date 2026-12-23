@@ -295,6 +295,25 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     assert.equal(await p.locator('.limit').count(), 5);
     assert.match(await text('.limits'), /Claude 5-hour\s*78%[^]*Claude weekly\s*41%[^]*Codex 5-hour\s*3%[^]*Codex weekly\s*12%[^]*\$1,240 of \$2,000/);
     assert.match(await text('.usage-chip'), /Claude Code\s*78%/);
+    // Exhausted 3p pool inside Antigravity must not warn while on a Gemini model,
+    // and must warn when on an Antigravity Claude/GPT model.
+    s.limits = [plan('antigravity', [
+      limit('5-hour (Gemini)', 13, 'ok', { group: 'gemini' }),
+      limit('Weekly (Gemini)', 31, 'ok', { group: 'gemini' }),
+      limit('5-hour (Claude and GPT)', 100, 'critical', { group: '3p' }),
+    ])];
+    s.activePlan = 'antigravity';
+    row.latest.model = 'gemini-4-neon';
+    await emit();
+    assert.doesNotMatch(await text('.usage-chip'), /Antigravity\s*100%/);
+    row.latest.model = 'claude-opus-5-5-high';
+    await emit();
+    assert.match(await text('.usage-chip'), /Antigravity\s*100%/);
+    s.activePlan = null;
+    row.latest.model = 'gpt-6.3-astra';
+    s.limits = [plan('claude', [limit('5-hour', 78, 'warning'), limit('Weekly', 41)]), plan('codex', [limit('5-hour', 3), limit('Weekly', 12)]),
+      plan('t3code', [limit('Monthly budget', 62, 'warning', { budget: [1240, 2000] })])];
+    await emit();
     s.breakdown.timeline.providers = ['claude', 'codex', 'antigravity'];
     await emit();
     assert.match(await text('.limits'), /Antigravity limits are off/);

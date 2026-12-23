@@ -87,6 +87,8 @@ pub struct PillState {
     pub breakdown: Option<ChatDetail>,
     /// Plans and budgets behind the chat, largest spend first.
     pub limits: Vec<PlanLimits>,
+    #[serde(rename = "activePlan")]
+    pub active_plan: Option<String>,
     #[serde(rename = "antigravityLimits")]
     pub antigravity_limits: bool,
     pub burn: Option<Burn>,
@@ -525,6 +527,8 @@ pub struct HudController {
     last_poll: Instant,
     #[cfg(target_os = "macos")]
     last_valid_surface: Instant,
+    #[cfg(target_os = "macos")]
+    last_surface_frontmost: bool,
     scope: Option<String>,
     /// Provider whose subscription pays for the selected chat.
     plan: Option<&'static str>,
@@ -627,6 +631,8 @@ impl HudController {
             last_poll: past,
             #[cfg(target_os = "macos")]
             last_valid_surface: past,
+            #[cfg(target_os = "macos")]
+            last_surface_frontmost: true,
             scope: None,
             plan: None,
             first_usage: FirstUsage::new(),
@@ -1387,6 +1393,14 @@ impl HudController {
 
         #[cfg(target_os = "macos")]
         {
+            if self.last_surface_frontmost && !surface.frontmost {
+                self.locked_detail = None;
+                self.hover_active = false;
+                self.collapse_deadline = None;
+                self.sync_outside_monitor(app, false);
+                self.sync_hotkeys(app, false);
+            }
+            self.last_surface_frontmost = surface.frontmost;
             self.last_valid_surface = Instant::now();
             if !self.dragging && !self.resizing_left {
                 self.placement.update(&surface);
@@ -1563,7 +1577,12 @@ impl HudController {
             && !self.dragging
             && self.panel_visible;
 
-        self.sync_hotkeys(app, self.panel_visible && inside);
+        #[cfg(target_os = "macos")]
+        let allow_hotkeys = self.last_surface.as_ref().is_none_or(|s| s.frontmost)
+            || self.locked_detail.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let allow_hotkeys = true;
+        self.sync_hotkeys(app, self.panel_visible && inside && allow_hotkeys);
 
         if expanded {
             self.refresh_list(provider);
@@ -1776,9 +1795,14 @@ impl HudController {
                 .find(|l| l.provider == provider.as_str() && l.windows.iter().all(|w| w.budget.is_some())).cloned());
         }
         let burn = self.signals.burn.get(provider.as_str()).cloned();
+        let active_plan = self.plan.or_else(|| (provider != Provider::T3Code).then_some(provider.as_str()));
+        let active_model = rows[0].latest.as_ref().map(|l| l.model.as_str());
         let warning = rows[0].cache_idle || rows[0].cache_warn_percent.is_some()
             || burn.as_ref().is_some_and(|b| b.hot)
-            || limits.iter().filter_map(PlanLimits::tightest).any(|w| w.level > Level::Ok);
+            || limits.iter().filter_map(|p| {
+                let model = if active_plan.is_none() || active_plan == Some(p.provider) { active_model } else { None };
+                p.tightest_for_model(model)
+            }).any(|w| w.level > Level::Ok);
         let total = self.raw_daily_total.get(&provider);
         let draft = composer && self.idle_surface;
         let (strip_width, minimized) = self.last_surface.as_ref()
@@ -1821,6 +1845,23 @@ impl HudController {
                     self.sync_outside_monitor(app, false);
                     return;
                 }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(surface) = self.last_surface.as_ref().filter(|s| !s.frontmost) {
+            let chip_rect = Rect {
+                x: self.pill_frame.x,
+                y: self.pill_frame.y,
+                width: compact_width,
+                height: self.pill_frame.height,
+            };
+            if crate::platform::is_occluded(chip_rect, &surface.occluders) {
+                self.locked_detail = None;
+                self.hover_active = false;
+                self.hide_panel(app);
+                self.sync_hotkeys(app, false);
+                self.sync_outside_monitor(app, false);
+                return;
             }
         }
         let opens_up = composer && self.pill_frame.y > visible.mid_y();
@@ -1949,6 +1990,7 @@ impl HudController {
             hovered_row_id: None,
             breakdown: inline_breakdown,
             limits,
+            active_plan: active_plan.map(str::to_string),
             antigravity_limits: self.prefs.antigravity_limits,
             burn,
         };
@@ -2465,7 +2507,7 @@ mod session_tests {
         let now = 1_800_000_000.0;
         let plan = |provider, observed_at, used, level| PlanLimits {
             provider, observed_at, credits: false,
-            windows: vec![LimitWindow { label: "Weekly".into(), used, resets_at: None, runs_out_at: None, level, budget: None }],
+            windows: vec![LimitWindow { label: "Weekly".into(), used, resets_at: None, runs_out_at: None, level, budget: None, group: None }],
         };
         let mut s = Signals {
             limits: vec![plan("claude", now, 20.0, Level::Ok)],
@@ -2473,11 +2515,33 @@ mod session_tests {
             ..Default::default()
         };
         assert_eq!(s.alert(now).as_deref(), Some("$18/h"));
+        // Exhausted 3p pool inside Antigravity must not override healthy Gemini pool in the menu bar.
+        s.limits.push(PlanLimits {
+            provider: "antigravity", observed_at: now, credits: false,
+            windows: vec![
+                LimitWindow { label: "5-hour (Gemini)".into(), used: 13.0, resets_at: None, runs_out_at: None, level: Level::Ok, budget: None, group: Some("gemini".into()) },
+                LimitWindow { label: "5-hour (Claude and GPT)".into(), used: 100.0, resets_at: None, runs_out_at: None, level: Level::Critical, budget: None, group: Some("3p".into()) },
+            ],
+        });
+        assert_eq!(s.alert(now).as_deref(), Some("$18/h"));
         s.limits.push(plan("codex", now, 91.6, Level::Critical));
         assert_eq!(s.alert(now).as_deref(), Some("92% used"));
         assert_eq!(s.alert(now + 6.0 * 3600.0).as_deref(), Some("$18/h"));
         s.total_burn.hot = false;
         assert_eq!(s.alert(now + 6.0 * 3600.0), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn background_occlusion_allows_side_by_side_and_second_monitor_but_hides_on_overlap() {
+        let chip = Rect { x: 200.0, y: 890.0, width: 250.0, height: 28.0 };
+        let chrome_right_pane = Rect { x: 735.0, y: 33.0, width: 735.0, height: 923.0 };
+        let chrome_second_monitor = Rect { x: 1470.0, y: 0.0, width: 1920.0, height: 1080.0 };
+        let chrome_overlapping = Rect { x: 400.0, y: 33.0, width: 900.0, height: 923.0 };
+        let chrome_covering_all = Rect { x: 0.0, y: 33.0, width: 1470.0, height: 923.0 };
+        assert!(!crate::platform::is_occluded(chip, &[chrome_right_pane, chrome_second_monitor]));
+        assert!(crate::platform::is_occluded(chip, &[chrome_overlapping]));
+        assert!(crate::platform::is_occluded(chip, &[chrome_covering_all]));
     }
 
     #[test]
@@ -2547,6 +2611,8 @@ mod placement_tests {
             app_id: "com.openai.codex".into(),
             route: None,
             composer: None,
+            frontmost: true,
+            occluders: Vec::new(),
             toolbar_slot: None,
             codex_controls: false,
             codex_header_gap: Some(Rect {

@@ -32,6 +32,9 @@ pub struct LimitWindow {
     pub level: Level,
     /// Dollars spent and allowed, for a budget the user set.
     pub budget: Option<[f64; 2]>,
+    /// Separate quota pool inside a provider (e.g., Antigravity "gemini" vs "3p").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -44,12 +47,94 @@ pub struct PlanLimits {
     pub credits: bool,
 }
 
+/// Maps a provider's model ID to its separate quota pool, when a provider splits limits by family.
+pub fn model_group(provider: &str, model: &str) -> Option<&'static str> {
+    let m = model.trim().to_lowercase();
+    if m.is_empty() {
+        return None;
+    }
+    match provider {
+        "antigravity" => {
+            if m.contains("claude") || m.contains("gpt") || m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4") {
+                Some("3p")
+            } else if m.contains("gemini") || m.contains("orchestrator") {
+                Some("gemini")
+            } else {
+                None
+            }
+        }
+        "claude" => {
+            if m.contains("opus") {
+                Some("opus")
+            } else if m.contains("sonnet") {
+                Some("sonnet")
+            } else if m.contains("haiku") {
+                Some("haiku")
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn tighter<'a>(a: &'a LimitWindow, b: &'a LimitWindow) -> std::cmp::Ordering {
+    a.level.cmp(&b.level).then(a.used.total_cmp(&b.used))
+}
+
 impl PlanLimits {
     /// The window most worth showing when there is room for one.
+    /// For a provider with independent model pools (such as Antigravity Gemini vs
+    /// Claude/GPT) and no active model specified, avoid flagging the whole plan as
+    /// exhausted while another pool still has headroom.
     pub fn tightest(&self) -> Option<&LimitWindow> {
-        self.windows.iter().max_by(|a, b| {
-            a.level.cmp(&b.level).then(a.used.total_cmp(&b.used))
-        })
+        self.tightest_for_model(None)
+    }
+
+    /// Tightest window relevant to `model` (or plan-wide if `model` is `None`).
+    pub fn tightest_for_model(&self, model: Option<&str>) -> Option<&LimitWindow> {
+        if let Some(target) = model.and_then(|m| model_group(self.provider, m)) {
+            let matching = self
+                .windows
+                .iter()
+                .filter(|w| w.group.is_none() || w.group.as_deref() == Some(target))
+                .max_by(|a, b| tighter(a, b));
+            if matching.is_some() {
+                return matching;
+            }
+        }
+        // Account-wide or unknown model: ungrouped windows always apply, while
+        // independent named pools only alert when every pool is under pressure.
+        let ungrouped = self
+            .windows
+            .iter()
+            .filter(|w| w.group.is_none())
+            .max_by(|a, b| tighter(a, b));
+        let mut by_group: std::collections::BTreeMap<&str, &LimitWindow> = std::collections::BTreeMap::new();
+        for w in self.windows.iter().filter(|w| w.group.is_some()) {
+            let key = w.group.as_deref().unwrap_or_default();
+            by_group
+                .entry(key)
+                .and_modify(|cur| {
+                    if tighter(w, cur).is_gt() {
+                        *cur = w;
+                    }
+                })
+                .or_insert(w);
+        }
+        let pooled = if by_group.len() <= 1 {
+            by_group.into_values().next()
+        } else {
+            // Multiple independent pools: use the healthiest pool so an exhausted
+            // third-party pool does not override an available primary pool.
+            by_group.into_values().min_by(|a, b| tighter(a, b))
+        };
+        match (ungrouped, pooled) {
+            (Some(u), Some(p)) => Some(if tighter(u, p).is_ge() { u } else { p }),
+            (Some(u), None) => Some(u),
+            (None, Some(p)) => Some(p),
+            (None, None) => None,
+        }
     }
 }
 
@@ -69,6 +154,7 @@ struct RawWindow {
     used: f64,
     resets_at: Option<f64>,
     seconds: Option<f64>,
+    group: Option<String>,
 }
 
 fn window_label(minutes: i64) -> String {
@@ -92,6 +178,7 @@ impl RawWindow {
                 runs_out_at: None,
                 level: Level::Ok,
                 budget: None,
+                group: self.group.clone(),
             };
         }
         let used = self.used.clamp(0.0, 100.0);
@@ -112,7 +199,7 @@ impl RawWindow {
         } else {
             Level::Ok
         };
-        LimitWindow { label: self.label.clone(), used, resets_at: self.resets_at, runs_out_at, level, budget: self.dollars }
+        LimitWindow { label: self.label.clone(), used, resets_at: self.resets_at, runs_out_at, level, budget: self.dollars, group: self.group.clone() }
     }
 }
 
@@ -178,30 +265,31 @@ pub fn claude(paths: &AppPaths) -> Result<Option<Reading>, ()> {
             continue;
         };
         let group = limit["group"].as_str().unwrap_or_default();
-        let label = match (limit["kind"].as_str(), group) {
-            (_, "session") => "5-hour".to_string(),
-            (Some("weekly_all"), _) => "Weekly".to_string(),
+        let (label, pool) = match (limit["kind"].as_str(), group) {
+            (_, "session") => ("5-hour".to_string(), None),
+            (Some("weekly_all"), _) => ("Weekly".to_string(), None),
             (_, "weekly") => {
                 let scope = &limit["scope"];
                 let name = scope["model"]["display_name"].as_str()
                     .or_else(|| scope["display_name"].as_str())
                     .or_else(|| scope.as_str());
-                name.map_or_else(|| "Weekly, other".to_string(), |n| format!("Weekly {n}"))
+                let pool = name.and_then(|n| model_group("claude", n)).map(str::to_string);
+                (name.map_or_else(|| "Weekly, other".to_string(), |n| format!("Weekly {n}")), pool)
             }
             _ => continue,
         };
-        windows.push(RawWindow { label, dollars: None, used, resets_at: reset(limit), seconds: seconds(group) });
+        windows.push(RawWindow { label, dollars: None, used, resets_at: reset(limit), seconds: seconds(group), group: pool });
     }
     if windows.is_empty() {
-        for (key, label, group) in [
-            ("five_hour", "5-hour", "session"),
-            ("seven_day", "Weekly", "weekly"),
-            ("seven_day_opus", "Weekly Opus", "weekly"),
-            ("seven_day_sonnet", "Weekly Sonnet", "weekly"),
+        for (key, label, group, pool) in [
+            ("five_hour", "5-hour", "session", None),
+            ("seven_day", "Weekly", "weekly", None),
+            ("seven_day_opus", "Weekly Opus", "weekly", Some("opus")),
+            ("seven_day_sonnet", "Weekly Sonnet", "weekly", Some("sonnet")),
         ] {
             let w = &u[key];
             if let Some(used) = w["utilization_precise"].as_f64().or_else(|| w["utilization"].as_f64()) {
-                windows.push(RawWindow { label: label.into(), dollars: None, used, resets_at: reset(w), seconds: seconds(group) });
+                windows.push(RawWindow { label: label.into(), dollars: None, used, resets_at: reset(w), seconds: seconds(group), group: pool.map(str::to_string) });
             }
         }
     }
@@ -213,7 +301,7 @@ pub fn claude(paths: &AppPaths) -> Result<Option<Reading>, ()> {
         if let (Some(spent), Some(limit)) = (spent.filter(|v| *v > 0.0), limit.filter(|v| *v > 0.0)) {
             windows.push(RawWindow {
                 label: "Extra usage".into(), dollars: Some([spent / scale, limit / scale]),
-                used: 100.0 * spent / limit, resets_at: None, seconds: None,
+                used: 100.0 * spent / limit, resets_at: None, seconds: None, group: None,
             });
         }
     }
@@ -244,6 +332,7 @@ fn codex_reading(line: &str) -> Option<Reading> {
             used: w["used_percent"].as_f64()?,
             resets_at: w["resets_at"].as_f64(),
             seconds: Some(minutes as f64 * 60.0),
+            group: None,
         })
     }).collect();
     let credits = &limits["credits"];
@@ -326,11 +415,20 @@ fn antigravity_reading(body: &Value, now: f64) -> Option<Reading> {
     for group in body["response"]["groups"].as_array().into_iter().flatten() {
         let name = group["displayName"].as_str().unwrap_or("Other");
         let name = name.strip_suffix(" Models").or_else(|| name.strip_suffix(" models")).unwrap_or(name);
+        let lower_name = name.to_lowercase();
         let mut windows: Vec<_> = group["buckets"].as_array().into_iter().flatten().filter_map(|b| {
             let (label, seconds) = match b["window"].as_str()? {
                 "5h" => ("5-hour", 5.0 * 3600.0),
                 "weekly" => ("Weekly", 7.0 * 86_400.0),
                 _ => return None,
+            };
+            let bucket_id = b["bucketId"].as_str().unwrap_or_default().to_lowercase();
+            let pool = if bucket_id.starts_with("gemini-") || lower_name.contains("gemini") {
+                "gemini".to_string()
+            } else if bucket_id.starts_with("3p-") || lower_name.contains("claude") || lower_name.contains("gpt") {
+                "3p".to_string()
+            } else {
+                lower_name.clone()
             };
             Some(RawWindow {
                 label: label.into(), dollars: None,
@@ -338,6 +436,7 @@ fn antigravity_reading(body: &Value, now: f64) -> Option<Reading> {
                 used: 100.0 * (1.0 - b["remainingFraction"].as_f64().unwrap_or(0.0)),
                 resets_at: b["resetTime"].as_str().and_then(parse_timestamp_str),
                 seconds: Some(seconds),
+                group: Some(pool),
             })
         }).collect();
         windows.sort_by(|a, b| a.seconds.partial_cmp(&b.seconds).unwrap_or(std::cmp::Ordering::Equal));
@@ -368,7 +467,7 @@ pub fn budget(spent: f64, limit: f64, now: f64) -> LimitWindow {
         .map_or(start + 30.0 * 86_400.0, |d| d.timestamp() as f64);
     let raw = RawWindow {
         label: "Monthly budget".into(), dollars: None, used: 100.0 * spent / limit,
-        resets_at: Some(reset), seconds: Some(reset - start),
+        resets_at: Some(reset), seconds: Some(reset - start), group: None,
     };
     let window = raw.at(now, now);
     let level = if window.used >= 90.0 { Level::Critical } else if window.used >= 75.0 { Level::Warning } else { Level::Ok };
@@ -420,7 +519,7 @@ mod tests {
 
     fn window(used: f64, elapsed_hours: f64, now_offset: f64) -> LimitWindow {
         let (start, now) = (1_800_000_000.0, 1_800_000_000.0 + elapsed_hours * HOUR);
-        RawWindow { label: "5-hour".into(), dollars: None, used, resets_at: Some(start + 5.0 * HOUR), seconds: Some(5.0 * HOUR) }
+        RawWindow { label: "5-hour".into(), dollars: None, used, resets_at: Some(start + 5.0 * HOUR), seconds: Some(5.0 * HOUR), group: None }
             .at(now, now + now_offset)
     }
 
@@ -553,6 +652,37 @@ mod tests {
         assert_eq!(read(1.0, 0.7), ["Weekly"]);
         assert_eq!(read(0.9, 0.7), ["Weekly (Gemini)", "Weekly (Claude and GPT)"]);
         assert_eq!(antigravity_reading(&json!({"response":{}}), 0.0), None);
+    }
+
+    #[test]
+    fn antigravity_alerts_only_for_active_model_family_or_when_all_pools_are_exhausted() {
+        let now = 1_797_000_000.0;
+        let bucket = |id: &str, window: &str, left: f64| json!({
+            "bucketId": id, "window": window, "remainingFraction": left, "resetTime": "2026-12-28T19:07:29Z"
+        });
+        let plan = antigravity_reading(&json!({"response":{"groups":[
+            {"displayName":"Gemini Models","buckets":[bucket("gemini-5h", "5h", 0.87), bucket("gemini-weekly", "weekly", 0.69)]},
+            {"displayName":"Claude and GPT models","buckets":[bucket("3p-5h", "5h", 0.0), bucket("3p-weekly", "weekly", 0.5)]}
+        ]}}), now).unwrap().at("antigravity", now);
+        // Active Gemini model should not warn because 3p (Claude/GPT) is at 100%.
+        let gemini = plan.tightest_for_model(Some("gemini-4-neon")).unwrap();
+        assert_eq!(gemini.group.as_deref(), Some("gemini"));
+        assert_eq!(gemini.level, Level::Ok);
+        // Active Opus 5.5 inside Antigravity should hit the 3p 100% critical warning.
+        let opus = plan.tightest_for_model(Some("claude-opus-5-5-high")).unwrap();
+        assert_eq!(opus.group.as_deref(), Some("3p"));
+        assert_eq!(opus.level, Level::Critical);
+        assert_eq!(opus.used.round(), 100.0);
+        // Plan-wide (menu bar / unknown model) should not alert while Gemini still has headroom.
+        let overall = plan.tightest().unwrap();
+        assert_eq!(overall.group.as_deref(), Some("gemini"));
+        assert_eq!(overall.level, Level::Ok);
+        // Once BOTH pools are under pressure, plan-wide does alert.
+        let both_low = antigravity_reading(&json!({"response":{"groups":[
+            {"displayName":"Gemini Models","buckets":[bucket("gemini-5h", "5h", 0.1)]},
+            {"displayName":"Claude and GPT models","buckets":[bucket("3p-5h", "5h", 0.0)]}
+        ]}}), now).unwrap().at("antigravity", now);
+        assert_eq!(both_low.tightest().unwrap().level, Level::Critical);
     }
 
     #[test]

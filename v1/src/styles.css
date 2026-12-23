@@ -517,6 +517,7 @@ body {
 .pocket h3 { display: flex; justify-content: space-between; font-size: .92em; font-weight: 450; color: var(--quiet); padding-bottom: .4em; }
 .windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(11em, 1fr)); gap: .6em 1.3em; }
 .limit > div { display: flex; justify-content: space-between; gap: .5em; margin-bottom: .3em; }
+.limit > div b { flex: none; white-space: nowrap; }
 .track { display: block; height: .4em; border-radius: .2em; background: var(--track); overflow: hidden; }
 .track i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 .limit.warning .track i { background: var(--warn); }
