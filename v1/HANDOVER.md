@@ -1,5 +1,15 @@
 # Cost Bubble handover
 
+## Published 4.3.2 and upgraded this Mac, 23 December 2026
+
+Continue on `main` in `~/work/cost-bubble`. [GitHub v4.3.2](https://github.com/anopows/cost-bubble/releases/tag/v4.3.2) and `release/4.3.2` point to metadata commit `9ad8f14` (built from `81cf9d9`). All five [native CI jobs](https://github.com/anopows/cost-bubble/actions/runs/51305123596) passed on attempt 1 in under 5 minutes. Apple accepted notarization submission `56a1e653-4438-41ec-ae16-86c2f241c0c2`. All eight uploaded assets matched `SHA256SUMS.txt` (`Cost-Bubble-macOS.zip` SHA-256 `3628dd7212e0b556d1bd7460f3c9df053a76c6b0462bb55869c01b97fa0b236b`).
+
+- **Fixes in 4.3.2** ([release notes](../docs/release-4.3.2.md)):
+  - Added `effort_suffix_re()` in `pricing.rs` to strip trailing `-minimal`/`-low`/`-medium`/`-high`/`-xhigh`/`-max` suffixes (such as `claude-opus-5-5-high` from Antigravity) during price lookup.
+  - Skipped requiring a native billing record for T3 Code turns marked `turnTokenUsage.localCommand: true` (such as `/compact`) in `t3_sessions.rs`, marking their `run_attempt` covered.
+- **Verification & npm**: All 107 offline Rust workspace tests and root npm tests (`6 pass, 1 PowerShell skip`) passed. Live CLI check on `f9494073-185c-49af-b21d-98625f48c0fb` reconciled `calls: 255`, `$39.95`, `partial: None`, `unresolved: None` across all four models, and `--daily-summary` reported `$89.73` with `partial: false`. [release-install.yml run 51306747378](https://github.com/anopows/cost-bubble/actions/runs/51306747378) passed `pack` and all four Windows/Linux install jobs on attempt 1, then passed `install (macos-15)` (runner queue timeout) and trusted npm publication on partial rerun (attempt 2). [npm 4.3.2](https://www.npmjs.com/package/cost-bubble/v/4.3.2) is `latest` (`integrity: sha512-sZKCuNET9nD415+kxzDvjUbdb1mBGWI+wWTkCufyQRUL6DYkwKC/ck+gAu4AfkJfnALJcV4ksM7W1ZtRvxIrxQ==`) with SLSA provenance.
+- **Local Mac upgrade**: Updated global npm (`cost-bubble` → `4.3.2`) and installed via `cost-bubble install --follow-npm`. Verified `4.3.2`, `x86_64 arm64`, `verify-release-app.sh` (`4YJ6CF8CRP`), stapled ticket, Gatekeeper, `--check-bundle`, single running process (PID `22799`), and byte-identical `prefs.json` and LaunchAgent plist.
+
 ## Published 4.3.0 and 4.3.1 and upgraded this Mac, 22–23 December 2026
 
 Continue on `main` in `~/work/cost-bubble`.
