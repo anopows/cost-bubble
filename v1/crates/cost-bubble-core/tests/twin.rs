@@ -156,6 +156,12 @@ fn agy_neon_cli_sqlite_to_pocket() {
             .unwrap()
             .input
     );
+    // Antigravity names Claude with its reasoning level.
+    assert_eq!(
+        pricing::lookup(Some("claude-opus-5-5-high"), &prices),
+        pricing::lookup(Some("claude-opus-5-5"), &prices)
+    );
+    assert!(pricing::lookup(Some("claude-opus-5-5"), &prices).is_some());
     let report =
         local_usage::session_report("antigravity", &paths, "lifetime", None, &prices, None);
     let usage = &report["example"];

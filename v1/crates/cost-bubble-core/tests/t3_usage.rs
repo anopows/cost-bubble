@@ -464,6 +464,36 @@ fn earlier_native_calls_cannot_cover_a_missing_turn_or_retry() {
 }
 
 #[test]
+fn local_commands_such_as_compact_need_no_billing_record() {
+    let (_tmp, paths, db) = setup();
+    clear_executions(&db);
+    db.execute_batch(
+        r#"
+        ALTER TABLE orchestration_v2_projection_provider_turns ADD started_at TEXT;
+        ALTER TABLE orchestration_v2_projection_provider_turns ADD completed_at TEXT;
+        ALTER TABLE orchestration_v2_projection_provider_turns ADD status TEXT;
+        INSERT INTO orchestration_v2_projection_run_attempts VALUES
+        ('compact','cc','{"nativeThreadId":"00000000-0000-4000-8000-000000000002","status":"completed",
+          "startedAt":"2026-12-11T12:00:20Z","completedAt":"2026-12-11T12:00:50Z"}');
+        INSERT INTO orchestration_v2_projection_provider_turns VALUES
+        ('cc',NULL,'{"turnTokenUsage":{}}','2026-12-11T11:59:00Z','2026-12-11T12:00:10Z','completed'),
+        ('cc','compact','{"turnTokenUsage":{"localCommand":true,"usageStatus":"complete",
+          "otherUsage":{"inputTokens":18000000,"outputTokens":24000}}}',
+          '2026-12-11T12:00:20Z','2026-12-11T12:00:50Z','completed');
+    "#,
+    )
+    .unwrap();
+    let dir = paths.claude_projects_dir().join("project");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{CLAUDE_SESSION}.jsonl")), claude("today")).unwrap();
+    let cat = pricing::load_bundled_snapshot();
+    let day = t3_usage::daily_activity(&paths, Some(now()), &cat, None);
+    let u = &day.sessions["t3code"]["switched"];
+    assert!(u.cost.unwrap() > 0. && !u.unresolved && u.partial_cost != Some(true));
+    assert!(!day.summary.total.partial);
+}
+
+#[test]
 fn idless_legacy_and_modern_codex_samples_match_rollout_occurrences_only() {
     let (_tmp, paths, db) = setup();
     clear_executions(&db);

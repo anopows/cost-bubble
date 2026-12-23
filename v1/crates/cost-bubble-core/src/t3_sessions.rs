@@ -305,7 +305,10 @@ impl Index {
             let time = timestamp(r, "completed_at", &p["completedAt"]).or_else(|| {
                 string(&p["tokenUsage"]["updatedAt"]).and_then(|s| parse_timestamp_str(&s))
             });
-            let executed = requires_evidence(
+            // Local commands such as /compact run inside the client. Claude Code
+            // writes no billing record for them, so there is nothing to wait for.
+            let local = p["turnTokenUsage"]["localCommand"].as_bool() == Some(true);
+            let executed = !local && requires_evidence(
                 r,
                 &p,
                 !p["turnTokenUsage"].is_null()
@@ -324,7 +327,7 @@ impl Index {
                 .zip(text(r, "run_attempt_id"))
                 .and_then(|key| {
                     let attempt = attempts.get(&key)?;
-                    if executed {
+                    if executed || local {
                         covered.insert(key);
                     }
                     Some(attempt)

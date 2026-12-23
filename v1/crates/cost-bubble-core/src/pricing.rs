@@ -88,6 +88,12 @@ fn tier_suffix_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"-tiered-(?:minimal|low|medium|high)$").unwrap())
 }
 
+// Antigravity appends the selected reasoning level, as in claude-opus-5-5-high.
+fn effort_suffix_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"-(?:minimal|low|medium|high|xhigh|max)$").unwrap())
+}
+
 fn claude_dot_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(\d+)\.(\d+)").unwrap())
@@ -393,6 +399,10 @@ fn candidates(raw_model: &str) -> Vec<String> {
         let untiered = tier_suffix_re().replace(&item, "").to_string();
         if untiered != item && !seen.contains(&untiered) {
             queue.push_back(untiered);
+        }
+        let effortless = effort_suffix_re().replace(&item, "").to_string();
+        if effortless != item && !seen.contains(&effortless) {
+            queue.push_back(effortless);
         }
         // Antigravity also records Flash without an explicit reasoning level.
         // Prefer an exact model price if the catalog has one.
