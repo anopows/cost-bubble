@@ -1,5 +1,13 @@
 # Cost Bubble handover
 
+## Published 4.4.0, 23 December 2026
+
+Continue on `main`. [GitHub v4.4.0](https://github.com/anopows/cost-bubble/releases/tag/v4.4.0) and `release/4.4.0` point to metadata commit `1e5ed1b`, built from `18279e3`. [Release notes](../docs/release-4.4.0.md). The feature is described in the next section.
+
+- **CI and signing**. All five [native jobs](https://github.com/anopows/cost-bubble/actions/runs/51386271944) passed on attempt 6. Earlier attempts found no free macOS runner, and one Linux job hung while installing packages. Apple accepted submission `324a6afc-37fa-4b81-8209-b3a333a2fac4`. All eight uploads and the public downloads matched `SHA256SUMS.txt`.
+- **npm**. [release-install.yml run 51405591879](https://github.com/anopows/cost-bubble/actions/runs/51405591879) passed all installer jobs and trusted publication (attempt 1). [npm 4.4.0](https://www.npmjs.com/package/cost-bubble/v/4.4.0) is `latest` (`integrity: sha512-e0Y4YglOaeHbFHBNtYogGpChilgirop5eRHCHSbw55l3FamwoMM6p7P2a0VqPHoTLMCVs7iJ5yMhmPlDumQXkQ==`) with SLSA provenance.
+- **Not done**. This Mac still runs 4.3.3. The app was not opened and not tried with a real gateway. The owner is testing it.
+
 ## Provider discovery, added in 4.4.0, 23 December 2026
 
 - **What it does** (`providers.rs`). Finds custom providers in `<codex_home>/config.toml` and Claude's `settings.json` (`ANTHROPIC_BASE_URL`). Each provider is billed as estimated USD, quota or free. Only the first counts in dollar totals, burn rate and budgets. `cost_bubble_cli --providers` and `--provider-spend [today|month|24h|lifetime]` print the result, without the overrides from `prefs.json`.
