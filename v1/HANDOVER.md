@@ -1,8 +1,18 @@
 # Cost Bubble handover
 
+## Published 4.6.0 and upgraded this Mac, 24 December 2026
+
+Continue on `main`. [GitHub v4.6.0](https://github.com/anopows/cost-bubble/releases/tag/v4.6.0) and `release/4.6.0` point to metadata commit `fedb25d`, built from `fdf8604`. [Release notes](../docs/release-4.6.0.md). The change is described in the next section.
+
+- **CI and signing**. All five [native jobs](https://github.com/anopows/cost-bubble/actions/runs/51618736292) passed. The macOS job needed three attempts because no runner was free. Apple accepted submission `c6a7925d-7454-49a9-ace1-643a2a8c582d`. All uploads and the public downloads matched `SHA256SUMS.txt`.
+- **npm**. [release-install.yml run 51641765654](https://github.com/anopows/cost-bubble/actions/runs/51641765654) passed all installer jobs and trusted publication on attempt 1. [npm 4.6.0](https://www.npmjs.com/package/cost-bubble/v/4.6.0) is `latest` with SLSA provenance.
+- **This Mac** runs the public 4.6.0 and updated itself through `--follow-npm`. Signature, ticket and Gatekeeper pass.
+- **Checked live**. The signed app's popover on real data, before publication. The breakdown panel was only checked in Chrome.
+- **Next**. After the Codex reset on 26 December, check that its row moves from a percentage to dollars. Watch whether estimates stay steady when the model mix changes.
+
 ## Left to spend, 24 December 2026
 
-Released in 4.6.0. [Release notes](../docs/release-4.6.0.md).
+Released in 4.6.0.
 
 - **What it does**. The popover's Limits section is now **Left to spend**. Bars, percentages, the chip, the breakdown and the menu bar all show what is left, not what is used.
 - **Dollar estimates** (`allowance.rs`). For Codex, Claude Code and Antigravity, spend at API prices since a window began, divided by the percentage it took. Needs 5 points of a window. Uses the newest periods until they cover 100 points. Kept in `limit-history-v1.json` in the cache folder, by provider, plan, window length and model pool.
