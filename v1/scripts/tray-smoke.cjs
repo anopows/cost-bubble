@@ -11,10 +11,10 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
       window.__TAURI_INTERNALS__ = { transformCallback: (cb) => cb, invoke: async (cmd, o) => {
         if (cmd === 'plugin:event|listen') window.handlers[o.event] = o.handler;
         if (cmd === 'update_status') return { checked: true };
-        if (cmd === 'tray_height') window.trayHeight = o.height;
+        if (cmd === 'tray_height') return void (window.trayHeight = o.height);
         if (cmd === 'access_status') return [!window.denied, false, !!window.focusChip];
-        if (cmd === 'tray_preferences') return { theme: 'light', fitTitles: true, rememberPosition: false, antigravityLimits: false, budgets: { claude: 2000 }, providers: window.foundProviders, providerOverrides: {}, version: '9.9.9' };
-        if (cmd === 'tray_snapshot') { window.reads++; if (window.fail) throw new Error('reader'); return structuredClone(window.snap); }
+        if (cmd === 'tray_preferences') return { theme: 'light', fitTitles: true, rememberPosition: false, antigravityLimits: false, copilotLimits: false, installedApps: window.installed ?? ['codex', 'claude', 'antigravity', 't3code'], budgets: { claude: 2000 }, providers: window.foundProviders, providerOverrides: {}, version: '9.9.9' };
+        if (cmd === 'tray_snapshot') { window.reads++; window.period = o.period; if (window.fail) throw new Error('reader'); return structuredClone(window.snap); }
         window.commands.push([cmd, o]);
       } };`);
     const text = (selector) => p.innerText(selector);
@@ -31,7 +31,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
 
     await p.waitForSelector('#count:text("8 chats")');
     const height = await settle();
-    assert(height < 520, 'height ' + height);
+    assert(height < 550, 'height ' + height);
     assert.equal(await text('.amount'), '$53.55');
     assert.equal(await p.locator('#chart span').count(), 24);
     assert.match(await p.locator('#chart span').nth(20).getAttribute('title'), /\d\d:\d\d to \d\d:\d\d, \$7\.30/);
@@ -39,7 +39,40 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     const bottom = () => p.locator('#quit').evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight);
     assert(await bottom());
 
-    // Antigravity is only read after an explicit yes.
+    // Pointing at a bar shows its cost at once, and leaving restores the axis.
+    await p.locator('#chart span').nth(20).hover();
+    assert.match(await text('#axis'), /\d\d:\d\d to \d\d:\d\d\s*\$7\.30/);
+    await p.hover('.hero');
+    assert.match(await text('#axis'), /^03:00\s*Now$/);
+
+    // Periods are read on demand and label their own bars.
+    assert.equal(await p.evaluate(() => window.period), 'today');
+    await p.evaluate(() => { window.day = structuredClone(window.snap); Object.assign(window.snap, { period: 'week', caption: 'This week', amount: '$210.00', hours: [40, 90, 80, 0, 0, 0, 0],
+      axis: ['Mon', 'Thu', 'Sun'], barLabels: ['Mon, Dec 21', 'Tue, Dec 22', 'Wed, Dec 23', 'Thu, Dec 24', 'Fri, Dec 25', 'Sat, Dec 26', 'Sun, Dec 27'] }); });
+    await p.click('#period [data-period=week]');
+    await p.waitForSelector('.amount:text("$210.00")');
+    assert.equal(await p.evaluate(() => window.period), 'week');
+    assert.equal(await p.getAttribute('#period [data-period=week]', 'aria-pressed'), 'true');
+    assert.match(await text('.hero'), /This week/);
+    await p.locator('#chart span').nth(1).hover();
+    assert.match(await text('#axis'), /Tue, Dec 22\s*\$90\.00/);
+    if (process.env.TRAY_SHOT) await p.screenshot({ path: process.env.TRAY_SHOT.replace('.png', '-week.png') });
+    await p.evaluate(() => { window.snap = window.day; });
+    await p.click('#period [data-period=today]');
+    await p.waitForSelector('.amount:text("$53.55")');
+
+    // An exhausted plan nobody is using stays quiet.
+    await change(() => { window.snap.inactiveLimits = ['claude']; });
+    await p.waitForSelector('.plan.inactive:has-text("Claude")');
+    assert.equal(await p.locator('.plan.inactive').count(), 1);
+    await change(() => { delete window.snap.inactiveLimits; });
+    await p.waitForFunction(() => !document.querySelector('.plan.inactive'));
+
+    // Antigravity is only read after an explicit yes, and only offered when installed.
+    await change(() => { window.snap.installedApps = ['codex', 'claude']; });
+    await p.waitForFunction(() => !document.querySelector('button.plan'));
+    await change(() => { window.snap.installedApps.push('antigravity'); });
+    await p.waitForSelector('button.plan');
     const commands = () => p.evaluate(() => window.commands.filter(([, o]) => o?.cmd === 'toggle_antigravity_limits').length);
     await emit('tray-open');
     await p.waitForSelector('button.plan');
@@ -112,7 +145,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     await change(() => { window.snap.groups.forEach((g) => { g.amount = '$0.00'; g.rows = []; }); window.snap.hours.fill(0); window.snap.limits = []; window.snap.antigravityLimits = false; });
     await p.waitForFunction(() => document.querySelector('#apps').hidden && document.querySelector('#chart').hidden && document.querySelector('#limits').hidden);
     await p.click('.hero');
-    assert.match(await text('#sessions'), /No usage in the last 24 hours/);
+    assert.match(await text('#sessions'), /No usage \(today/);
     await p.keyboard.press('Escape');
 
     // The tallest case still fits: every app, both plans, a budget, burn rate, update and focus.
@@ -140,9 +173,13 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
 
     // Settings, including from the chip's own menu
     await emit('tray-show-settings');
-    await p.waitForSelector('#budgets input');
+    await p.waitForSelector('#billing input');
     assert((await settle()) <= 780);
-    assert.equal(await p.locator('#budgets input').count(), 4);
+    // Apps with a budget come first. The others wait behind one row.
+    assert(await p.isHidden('[aria-label^="Codex"]'));
+    await p.click('.apps-disclosure summary');
+    assert.equal(await p.locator('#billing input').count(), 4);
+    assert(await p.isHidden('#copilot-setting'));
     assert.equal(await p.inputValue('[aria-label^="Claude Code"]'), '2000');
     assert.equal(await p.getAttribute('[data-theme=light]', 'aria-pressed'), 'true');
     assert.equal(await p.getAttribute('#fit', 'aria-checked'), 'true');
@@ -168,30 +205,38 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     assert(await p.isVisible('#overview'));
 
     // Providers found in local configs
-    assert(await p.isHidden('#providers-section'));
-    await p.evaluate(() => { window.foundProviders = [
+    assert.equal(await p.locator('.provider-card').count(), 0);
+    await p.evaluate(() => { window.installed = ['codex', 'claude', 'copilot']; window.foundProviders = [
       { id: 'claude', displayName: 'Claude Code', discoveredName: 'Claude Code', source: 'claude_settings', billingMode: 'estimatedUsd' },
       { id: 'gateway', displayName: 'Acme', discoveredName: 'Acme', source: 'codex_config', billingMode: 'estimatedUsd' },
-      { id: 'team/', displayName: 'team/', source: 'model_prefix', billingMode: 'estimatedUsd' },
+      { id: 'team/', displayName: 'team/', source: 'model_prefix', billingMode: 'estimatedUsd', parentProvider: 'gateway' },
       { id: 'local', displayName: 'Local', discoveredName: 'Local', source: 'codex_config', billingMode: 'free' },
     ]; });
     await emit('tray-show-settings');
-    await p.waitForSelector('#providers select');
+    await p.waitForSelector('#billing select');
+    assert(await p.isHidden('#antigravity-setting'));
+    assert(await p.isVisible('#copilot-setting'));
+    assert.equal(await p.locator('[aria-label^="T3 Code"]').count(), 0);
     const saved = () => p.evaluate(() => window.commands.findLast(([cmd]) => cmd === 'set_provider_override')[1]);
-    const budgets = () => p.locator('#budgets label').evaluateAll((all) => all.slice(4).map((e) => e.firstChild.textContent));
-    assert.deepEqual(await budgets(), ['Acme']);
+    const budgets = () => p.locator('.budget-subrow input').evaluateAll((all) => all.map((e) => e.getAttribute('aria-label').replace(' monthly budget in dollars', '')));
+    assert.deepEqual(await budgets(), ['Claude Code', 'Acme']);
     await p.selectOption('[aria-label="local billing"]', 'estimatedUsd');
-    assert.deepEqual(await budgets(), ['Acme', 'Local']);
+    assert.deepEqual(await budgets(), ['Claude Code', 'Acme', 'Local']);
     await p.selectOption('[aria-label="claude billing"]', 'same:gateway');
     assert.deepEqual(await saved(), { provider: 'claude', overrideCfg: { sameAs: 'gateway' } });
     assert.equal(await p.inputValue('[aria-label="claude billing"]'), 'same:gateway');
     // No chains: a link target cannot be linked, and a linked provider is not a target.
     assert.equal(await p.locator('[aria-label="gateway billing"] optgroup').count(), 0);
     assert.deepEqual(await p.locator('[aria-label="local billing"] optgroup option').allTextContents(), ['Acme']);
-    // A model prefix changes nothing until it is billed apart.
+    assert.deepEqual(await budgets(), ['Acme', 'Local']);
+    // A model prefix sits under its gateway and changes nothing until it is billed apart.
+    assert(await p.isHidden('[aria-label="team/ billing"]'));
+    await p.click('.prefix-group summary');
+    assert.equal(await p.locator('[aria-label="team/ billing"] option:checked').textContent(), 'Included in Acme');
     assert.equal(await p.inputValue('[aria-label="team/ billing"]'), '');
     await p.selectOption('[aria-label="team/ billing"]', 'estimatedUsd');
     assert.deepEqual(await budgets(), ['Acme', 'team/', 'Local']);
+    assert.match(await text('.prefix-group summary'), /1 model prefix · 1 split out/);
     await p.selectOption('[aria-label="team/ billing"]', 'quota');
     assert.deepEqual(await saved(), { provider: 'team/', overrideCfg: { sameAs: null, billingMode: 'quota' } });
     await p.selectOption('[aria-label="team/ billing"]', '');
@@ -201,10 +246,16 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     await p.keyboard.press('Enter');
     assert.deepEqual(await budgets(), ['<b>Work</b>', 'Local']);
     assert.equal(await p.locator('[aria-label="claude billing"] option:checked').textContent(), '<b>Work</b>');
+    assert.equal(await p.locator('[aria-label="team/ billing"] option:checked').textContent(), 'Included in <b>Work</b>');
+    // Copilot gets a budget row once its limits are on.
+    assert.equal(await p.locator('[aria-label^="GitHub Copilot"]').count(), 0);
+    await p.click('#copilot-limits');
+    assert.equal((await last())[1].cmd, 'toggle_copilot_limits');
+    assert.equal(await p.locator('[aria-label^="GitHub Copilot"]').count(), 1);
     await p.selectOption('[aria-label="claude billing"]', 'estimatedUsd');
     assert.deepEqual((await saved()).overrideCfg, { sameAs: null, billingMode: 'estimatedUsd' });
-    assert((await settle()) > 780);
-    if (process.env.TRAY_SHOT) await p.locator('#providers-section').screenshot({ path: process.env.TRAY_SHOT });
+    await settle();
+    if (process.env.TRAY_SHOT) await p.locator('#settings').screenshot({ path: process.env.TRAY_SHOT });
     await p.keyboard.press('Escape');
     assert(await p.isVisible('#overview'));
     await p.keyboard.press('Escape');

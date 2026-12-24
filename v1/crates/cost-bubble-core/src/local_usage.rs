@@ -154,6 +154,8 @@ pub struct Usage {
     // Per-model and per-agent views are two ways to group the same calls.
     #[serde(skip)]
     pub models: BTreeMap<String, ModelCost>,
+    #[serde(skip)]
+    pub has_unpriced: bool,
     // Keep the helper rows from the same snapshot as the aggregate.
     #[serde(skip)]
     pub agents: Vec<SessionHelper>,
@@ -203,6 +205,8 @@ pub struct DailySummary {
     #[serde(default)]
     pub t3code: Option<DailyTotal>,
     pub total: DailyTotal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub today_total: Option<DailyTotal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1279,6 +1283,37 @@ pub fn recent_start(now: Option<f64>) -> f64 {
     }) - RECENT_SECONDS
 }
 
+/// Local hour at which a new day starts, so work past midnight stays together.
+pub const DAY_START_HOUR: u32 = 3;
+
+/// Start of the current local day, rolling over at `reset_hour`:00 local time (e.g., 3 = 03:00 AM).
+pub fn day_start_at_hour(now: Option<f64>, reset_hour: u32) -> f64 {
+    use chrono::{Duration, Local, TimeZone, Timelike};
+    let ts = now.unwrap_or_else(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0)
+    });
+    let Some(local_now) = Local.timestamp_opt(ts.floor() as i64, 0).single() else {
+        return ts - RECENT_SECONDS;
+    };
+    let day = if local_now.hour() < reset_hour {
+        local_now.date_naive() - Duration::days(1)
+    } else {
+        local_now.date_naive()
+    };
+    let Some(naive) = day.and_hms_opt(reset_hour, 0, 0) else {
+        return ts - RECENT_SECONDS;
+    };
+    Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .or_else(|| Local.from_local_datetime(&naive).latest())
+        .map(|dt| dt.timestamp() as f64)
+        .unwrap_or(ts - RECENT_SECONDS)
+}
+
 pub fn select_top_drivers(
     candidates: &[CostDriver],
     now: f64,
@@ -1352,6 +1387,7 @@ pub(crate) fn summarize_calls(
     let mut models = BTreeMap::<String, ModelCost>::new();
     let mut priced_calls: i64 = 0;
     let mut total_calls: i64 = 0;
+    let mut unpriced_calls: i64 = 0;
     let mut in_sum: i64 = 0;
     let mut out_sum: i64 = 0;
     let mut cr_sum: i64 = 0;
@@ -1420,6 +1456,11 @@ pub(crate) fn summarize_calls(
                     output_cost += split.3;
                 }
                 priced_calls += 1;
+            } else if call.billing == BillingMode::EstimatedUsd
+                && !call.model.is_empty()
+                && !matches!(call.model.as_str(), "<synthetic>" | "codex-auto-review")
+            {
+                unpriced_calls += 1;
             }
         }
     };
@@ -1432,9 +1473,10 @@ pub(crate) fn summarize_calls(
     if total_calls == 0 {
         return None;
     }
-    let partial = priced_calls > 0 && priced_calls < total_calls;
+    let partial = priced_calls > 0 && unpriced_calls > 0;
     Some(Usage {
         unresolved: false,
+        has_unpriced: unpriced_calls > 0,
         models,
         agents: Vec::new(),
         latest: latest.map(|call| {

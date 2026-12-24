@@ -20,6 +20,18 @@ pub struct DailyActivity {
     pub total_burn: Burn,
 }
 
+pub struct PeriodActivity {
+    pub period: String,
+    pub caption: String,
+    pub summary: DailySummary,
+    /// Direct session usage. Fold descendants only for displaying parent rows.
+    pub sessions: HashMap<&'static str, HashMap<String, Usage>>,
+    pub bars: Vec<f64>,
+    pub bar_labels: Vec<String>,
+    pub axis: [String; 3],
+    pub total_burn: Burn,
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     pub main: Vec<CallRecord>,
@@ -520,11 +532,20 @@ impl Ledger {
         start: f64,
         catalog: &PricingCatalog,
     ) -> Vec<(f64, f64)> {
+        self.costs_since(app, Some(start), catalog)
+    }
+
+    pub(crate) fn costs_since(
+        &self,
+        app: &str,
+        start: Option<f64>,
+        catalog: &PricingCatalog,
+    ) -> Vec<(f64, f64)> {
         self.apps.get(app).into_iter().flat_map(|m| m.values())
             .flat_map(|s| s.main.iter().chain(s.helpers.iter().flat_map(|(_, calls)| calls)))
             .filter(|c| !c.estimated && c.billing == BillingMode::EstimatedUsd)
             .filter_map(|c| {
-                let ts = c.ts.filter(|t| *t >= start)?;
+                let ts = c.ts.filter(|t| start.is_none_or(|s| *t >= s))?;
                 Some((ts, c.cost(catalog)?))
             })
             .collect()
@@ -578,14 +599,14 @@ fn total(items: impl Iterator<Item = (Option<f64>, bool)>) -> DailyTotal {
         if let Some(c) = cost {
             amount += c;
             partial |= p;
-        } else {
+        } else if p {
             missing = true;
         }
     }
     if missing && amount == 0. {
         DailyTotal {
             cost: None,
-            partial: false,
+            partial: true,
         }
     } else {
         DailyTotal {
@@ -610,13 +631,23 @@ pub(crate) fn daily_activity_from_ledger(
         let subtotal = total(
             report
                 .values()
-                .map(|u| (u.cost, u.partial_cost == Some(true))),
+                .map(|u| (u.cost, u.partial_cost == Some(true) || u.unresolved || u.has_unpriced)),
         );
         sessions.insert(app, report);
         subtotal
     });
     let combined = total(totals.iter().map(|t| (t.cost, t.partial)));
     let [codex, claude, antigravity, t3code] = totals.map(Some);
+    let today_since = local_usage::day_start_at_hour(Some(now), local_usage::DAY_START_HOUR);
+    let today_totals = APPS.map(|app| {
+        let report = ledger.report(app, Some(today_since), catalog, None);
+        total(
+            report
+                .values()
+                .map(|u| (u.cost, u.partial_cost == Some(true) || u.unresolved || u.has_unpriced)),
+        )
+    });
+    let today_combined = total(today_totals.iter().map(|t| (t.cost, t.partial)));
     let mut all = Vec::new();
     let burn_by_app = APPS.map(|app| {
         let costs = ledger.costs(app, since, catalog);
@@ -631,6 +662,7 @@ pub(crate) fn daily_activity_from_ledger(
             antigravity,
             t3code,
             total: combined,
+            today_total: Some(today_combined),
         },
         sessions,
         hours,
@@ -648,6 +680,254 @@ pub fn daily_activity(
     let registry = ProviderRegistry::discover(paths, &Default::default());
     let ledger = Ledger::read(paths, cache, None, &registry);
     daily_activity_from_ledger(&ledger, now, catalog)
+}
+
+/// When a local day starts. Every period uses the same start as Today.
+fn day_start(date: chrono::NaiveDate, fallback: f64) -> f64 {
+    use chrono::{Local, TimeZone};
+    date.and_hms_opt(local_usage::DAY_START_HOUR, 0, 0)
+        .and_then(|dt| Local.from_local_datetime(&dt).earliest())
+        .map_or(fallback, |d| d.timestamp() as f64)
+}
+
+/// The day a call belongs to. 01:00 still belongs to the day before.
+fn local_day(ts: f64) -> chrono::NaiveDate {
+    use chrono::{Local, TimeZone};
+    let start = local_usage::day_start_at_hour(Some(ts), local_usage::DAY_START_HOUR);
+    Local
+        .timestamp_opt(start as i64, 0)
+        .single()
+        .unwrap_or_else(Local::now)
+        .date_naive()
+}
+
+pub(crate) fn period_start(period: &str, now: f64) -> Option<f64> {
+    use chrono::Datelike;
+    match period {
+        "today" => Some(local_usage::day_start_at_hour(Some(now), local_usage::DAY_START_HOUR)),
+        "7d" => Some(day_start(local_day(now) - chrono::Duration::days(6), now)),
+        "week" => {
+            let today = local_day(now);
+            let monday = today - chrono::Duration::days(i64::from(today.weekday().num_days_from_monday()));
+            Some(day_start(monday, now))
+        }
+        "month" => {
+            let today = local_day(now);
+            Some(day_start(today.with_day(1).unwrap_or(today), now))
+        }
+        "all" => None,
+        _ => Some(local_usage::recent_start(Some(now))),
+    }
+}
+
+pub(crate) fn period_activity_from_ledger(
+    ledger: &Ledger,
+    period: &str,
+    now: f64,
+    catalog: &PricingCatalog,
+) -> PeriodActivity {
+    use chrono::Datelike;
+
+    if !matches!(period, "today" | "7d" | "week" | "month" | "all") {
+        let daily = daily_activity_from_ledger(ledger, Some(now), catalog);
+        return PeriodActivity {
+            period: "24h".into(),
+            caption: "Last 24 hours".into(),
+            summary: daily.summary,
+            sessions: daily.sessions,
+            bars: daily.hours.to_vec(),
+            bar_labels: Vec::new(),
+            axis: ["24 h ago".into(), "12 h".into(), "Now".into()],
+            total_burn: daily.total_burn,
+        };
+    }
+
+    let since = period_start(period, now);
+    let mut sessions = HashMap::new();
+    let totals = APPS.map(|app| {
+        let report = ledger.report(app, since, catalog, None);
+        let subtotal = total(
+            report
+                .values()
+                .map(|u| (u.cost, u.partial_cost == Some(true) || u.unresolved || u.has_unpriced)),
+        );
+        sessions.insert(app, report);
+        subtotal
+    });
+    let combined = total(totals.iter().map(|t| (t.cost, t.partial)));
+    let [codex, claude, antigravity, t3code] = totals.map(Some);
+
+    let mut all_costs = Vec::new();
+    let mut recent_costs = Vec::new();
+    let recent = local_usage::recent_start(Some(now));
+    for app in APPS {
+        let costs = ledger.costs_since(app, since, catalog);
+        for &(ts, cost) in &costs {
+            if ts >= recent {
+                recent_costs.push((ts, cost));
+            }
+        }
+        all_costs.extend(costs);
+    }
+    let total_burn = burn(&recent_costs, now);
+
+    let today = local_day(now);
+    let (caption, bars, bar_labels, axis) = match period {
+        "today" => {
+            use chrono::{Local, TimeZone};
+            let start = since.unwrap_or_else(|| local_usage::day_start_at_hour(Some(now), local_usage::DAY_START_HOUR));
+            let count = (((now - start) / 3600.0).floor().max(0.0) as usize + 1).min(24);
+            let mut bars = vec![0.0; count];
+            for &(ts, cost) in &all_costs {
+                if ts >= start {
+                    let idx = ((ts - start) / 3600.0).floor().clamp(0.0, (count - 1) as f64) as usize;
+                    bars[idx] += cost;
+                }
+            }
+            let bar_labels = (0..count)
+                .map(|i| {
+                    let b0 = start + i as f64 * 3600.0;
+                    let b1 = b0 + 3600.0;
+                    let fmt = |t: f64| {
+                        Local
+                            .timestamp_opt(t as i64, 0)
+                            .single()
+                            .map(|dt| dt.format("%H:%M").to_string())
+                            .unwrap_or_default()
+                    };
+                    format!("{} to {}", fmt(b0), fmt(b1))
+                })
+                .collect();
+            (
+                "Today (since 03:00)",
+                bars,
+                bar_labels,
+                ["03:00".into(), "".into(), "Now".into()],
+            )
+        }
+        "7d" => {
+            let first = today - chrono::Duration::days(6);
+            let mut bars = vec![0.0; 7];
+            for &(ts, cost) in &all_costs {
+                let idx = (local_day(ts) - first).num_days().clamp(0, 6) as usize;
+                bars[idx] += cost;
+            }
+            let bar_labels = (0..7)
+                .map(|i| {
+                    let d = first + chrono::Duration::days(i);
+                    d.format("%a, %b %-d").to_string()
+                })
+                .collect();
+            (
+                "Last 7 days",
+                bars,
+                bar_labels,
+                [first.format("%a").to_string(), "".into(), "Today".into()],
+            )
+        }
+        "week" => {
+            let monday = today - chrono::Duration::days(i64::from(today.weekday().num_days_from_monday()));
+            let mut bars = vec![0.0; 7];
+            for &(ts, cost) in &all_costs {
+                let idx = (local_day(ts) - monday).num_days().clamp(0, 6) as usize;
+                bars[idx] += cost;
+            }
+            let bar_labels = (0..7)
+                .map(|i| (monday + chrono::Duration::days(i)).format("%a, %b %-d").to_string())
+                .collect();
+            (
+                "This week",
+                bars,
+                bar_labels,
+                ["Mon".into(), "Thu".into(), "Sun".into()],
+            )
+        }
+        "month" => {
+            let days = today.day() as usize;
+            let first = today.with_day(1).unwrap_or(today);
+            let mut bars = vec![0.0; days];
+            for &(ts, cost) in &all_costs {
+                let idx = (local_day(ts) - first).num_days().clamp(0, (days - 1) as i64) as usize;
+                bars[idx] += cost;
+            }
+            let bar_labels = (0..days)
+                .map(|i| (first + chrono::Duration::days(i as i64)).format("%b %-d").to_string())
+                .collect();
+            (
+                "This month",
+                bars,
+                bar_labels,
+                ["1st".into(), "".into(), "Today".into()],
+            )
+        }
+        "all" => {
+            if all_costs.is_empty() {
+                ("All time", Vec::new(), Vec::new(), ["".into(), "".into(), "Now".into()])
+            } else {
+                let min_ts = all_costs.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+                let first = local_day(min_ts).min(today);
+                let span_days = (today - first).num_days() + 1;
+                if span_days <= 31 {
+                    let n = span_days as usize;
+                    let mut bars = vec![0.0; n];
+                    for &(ts, cost) in &all_costs {
+                        let idx = (local_day(ts) - first).num_days().clamp(0, (n - 1) as i64) as usize;
+                        bars[idx] += cost;
+                    }
+                    let bar_labels: Vec<String> = (0..n)
+                        .map(|i| (first + chrono::Duration::days(i as i64)).format("%b %-d").to_string())
+                        .collect();
+                    let first_label = bar_labels.first().cloned().unwrap_or_default();
+                    ("All time", bars, bar_labels, [first_label, "".into(), "Now".into()])
+                } else {
+                    let end_ym = today.year() * 12 + (today.month0() as i32);
+                    let start_ym = first.year() * 12 + (first.month0() as i32);
+                    let total_months = (end_ym - start_ym + 1).clamp(1, 12) as usize;
+                    let first_ym = end_ym - (total_months as i32 - 1);
+                    let mut bars = vec![0.0; total_months];
+                    for &(ts, cost) in &all_costs {
+                        let d = local_day(ts);
+                        let ym = d.year() * 12 + (d.month0() as i32);
+                        let idx = (ym - first_ym).clamp(0, total_months as i32 - 1) as usize;
+                        bars[idx] += cost;
+                    }
+                    let mut bar_labels: Vec<String> = (0..total_months)
+                        .map(|i| {
+                            let ym = first_ym + i as i32;
+                            let y = ym.div_euclid(12);
+                            let m = ym.rem_euclid(12) as u32 + 1;
+                            chrono::NaiveDate::from_ymd_opt(y, m, 1)
+                                .map_or_else(|| format!("{y}-{m:02}"), |d| d.format("%b %Y").to_string())
+                        })
+                        .collect();
+                    if first_ym > start_ym {
+                        bar_labels[0].push_str(" and earlier");
+                    }
+                    let first_label = first.format("%b %Y").to_string();
+                    ("All time", bars, bar_labels, [first_label, "".into(), "Now".into()])
+                }
+            }
+        }
+        _ => unreachable!(),
+    };
+
+    PeriodActivity {
+        period: period.into(),
+        caption: caption.into(),
+        summary: DailySummary {
+            codex,
+            claude,
+            antigravity,
+            t3code,
+            total: combined,
+            today_total: None,
+        },
+        sessions,
+        bars,
+        bar_labels,
+        axis,
+        total_burn,
+    }
 }
 
 #[cfg(test)]
@@ -697,5 +977,123 @@ mod tests {
         // A price would not change anything for quota and free models.
         ledger.session("claude", "s1", None).main.last_mut().unwrap().billing = BillingMode::Free;
         assert!(!ledger.has_unpriced_model(&cat, Some(1000.0)));
+    }
+
+    #[test]
+    fn period_activity_aggregates_7d_week_month_and_all() {
+        use chrono::{Datelike, Local, TimeZone};
+
+        let cat = crate::pricing::load_bundled_snapshot();
+        // Fixed local Wednesday mid-month so 24h, week, 7d, month, and all are distinct.
+        let now_dt = Local
+            .with_ymd_and_hms(2026, 6, 17, 15, 0, 0)
+            .earliest()
+            .unwrap();
+        let now = now_dt.timestamp() as f64;
+        let unit_cost = call("claude-opus-5-6", now).cost(&cat).unwrap();
+        assert!(unit_cost > 0.0);
+
+        let mut ledger = Ledger::default();
+        let s1 = ledger.session("claude", "s-recent", None);
+        // 1) Today (within 24h, week, 7d, month, all)
+        s1.main.push(call("claude-opus-5-6", now - 3600.0));
+        // 2) Monday of this week (2 days ago: within week, 7d, month, all; outside 24h)
+        s1.main.push(call("claude-opus-5-6", now - 2.0 * 86_400.0));
+        // 3) 5 days ago (Fri of prior week: within 7d, month, all; outside week)
+        s1.main.push(call("claude-opus-5-6", now - 5.0 * 86_400.0));
+        // 4) June 2 (15 days ago: within month, all; outside 7d)
+        s1.main.push(call("claude-opus-5-6", now - 15.0 * 86_400.0));
+        // 5) 90 days ago (within all; outside month)
+        s1.main.push(call("claude-opus-5-6", now - 90.0 * 86_400.0));
+        // 6) Quota call today should be excluded from USD totals and bars
+        let mut quota_call = call("claude-opus-5-6", now - 1800.0);
+        quota_call.billing = BillingMode::Quota;
+        s1.main.push(quota_call);
+
+        let p24 = period_activity_from_ledger(&ledger, "24h", now, &cat);
+        assert_eq!(p24.period, "24h");
+        assert_eq!(p24.caption, "Last 24 hours");
+        assert_eq!(p24.bars.len(), 24);
+        assert!((p24.summary.total.cost.unwrap() - unit_cost).abs() < 1e-9);
+
+        let p7d = period_activity_from_ledger(&ledger, "7d", now, &cat);
+        assert_eq!(p7d.period, "7d");
+        assert_eq!(p7d.caption, "Last 7 days");
+        assert_eq!(p7d.bars.len(), 7);
+        assert_eq!(p7d.bar_labels.len(), 7);
+        assert_eq!(p7d.axis, ["Thu", "", "Today"]);
+        assert!((p7d.summary.total.cost.unwrap() - 3.0 * unit_cost).abs() < 1e-9);
+        assert!((p7d.bars.iter().sum::<f64>() - 3.0 * unit_cost).abs() < 1e-9);
+
+        let pweek = period_activity_from_ledger(&ledger, "week", now, &cat);
+        assert_eq!(pweek.period, "week");
+        assert_eq!(pweek.caption, "This week");
+        assert_eq!(pweek.bars.len(), 7);
+        assert_eq!(pweek.bar_labels.len(), 7);
+        assert_eq!(pweek.axis, ["Mon", "Thu", "Sun"]);
+        assert!((pweek.summary.total.cost.unwrap() - 2.0 * unit_cost).abs() < 1e-9);
+        assert!((pweek.bars.iter().sum::<f64>() - 2.0 * unit_cost).abs() < 1e-9);
+
+        let pmonth = period_activity_from_ledger(&ledger, "month", now, &cat);
+        assert_eq!(pmonth.period, "month");
+        assert_eq!(pmonth.caption, "This month");
+        assert_eq!(pmonth.bars.len(), now_dt.day() as usize);
+        assert_eq!(pmonth.bar_labels.len(), now_dt.day() as usize);
+        assert_eq!(pmonth.axis, ["1st", "", "Today"]);
+        assert!((pmonth.summary.total.cost.unwrap() - 4.0 * unit_cost).abs() < 1e-9);
+        assert!((pmonth.bars.iter().sum::<f64>() - 4.0 * unit_cost).abs() < 1e-9);
+
+        let pall = period_activity_from_ledger(&ledger, "all", now, &cat);
+        assert_eq!(pall.period, "all");
+        assert_eq!(pall.caption, "All time");
+        assert!(pall.bars.len() >= 3 && pall.bars.len() <= 12);
+        assert_eq!(pall.bar_labels.len(), pall.bars.len());
+        assert_eq!(pall.axis[2], "Now");
+        assert!((pall.summary.total.cost.unwrap() - 5.0 * unit_cost).abs() < 1e-9);
+        assert!((pall.bars.iter().sum::<f64>() - 5.0 * unit_cost).abs() < 1e-9);
+    }
+
+    #[test]
+    fn night_work_counts_to_the_day_before_in_every_period() {
+        use chrono::{Local, TimeZone};
+        let cat = crate::pricing::load_bundled_snapshot();
+        let at = |d, h| Local.with_ymd_and_hms(2026, 6, d, h, 0, 0).earliest().unwrap().timestamp() as f64;
+        let unit = call("claude-opus-5-6", 0.0).cost(&cat).unwrap();
+        let calls = |times: &[f64]| {
+            let mut ledger = Ledger::default();
+            ledger.session("claude", "s", None).main.extend(times.iter().map(|t| call("claude-opus-5-6", *t)));
+            ledger
+        };
+        // Monday 01:00 belongs to Sunday, so Today never exceeds the week.
+        let ledger = calls(&[at(14, 20), at(15, 1)]);
+        for period in ["today", "7d", "week", "month"] {
+            let p = period_activity_from_ledger(&ledger, period, at(15, 2), &cat);
+            assert!((p.summary.total.cost.unwrap() - 2.0 * unit).abs() < 1e-9, "{period}");
+        }
+        // At 09:00, yesterday 16:00 is in yesterday's bar, not today's.
+        let p = period_activity_from_ledger(&calls(&[at(16, 16)]), "7d", at(17, 9), &cat);
+        assert_eq!(p.bar_labels[5], "Tue, Jun 16");
+        assert!(p.bars[5] > 0.0 && p.bars[6] == 0.0);
+        // Older months share the first bar and it says so.
+        let p = period_activity_from_ledger(&calls(&[at(1, 12) - 700.0 * 86_400.0, at(16, 16)]), "all", at(17, 9), &cat);
+        assert_eq!(p.bars.len(), 12);
+        assert_eq!(p.bar_labels[0], "Jul 2025 and earlier");
+        assert_eq!(p.axis[0], "Jul 2024");
+    }
+
+    #[test]
+    fn period_activity_all_uses_daily_bars_when_span_within_31_days() {
+        let cat = crate::pricing::load_bundled_snapshot();
+        let now = 1_800_000_000.0;
+        let unit_cost = call("claude-opus-5-6", now).cost(&cat).unwrap();
+        let mut ledger = Ledger::default();
+        let s1 = ledger.session("claude", "s1", None);
+        s1.main.push(call("claude-opus-5-6", now - 10.0 * 86_400.0));
+        s1.main.push(call("claude-opus-5-6", now - 3600.0));
+
+        let pall = period_activity_from_ledger(&ledger, "all", now, &cat);
+        assert!(pall.bars.len() >= 10 && pall.bars.len() <= 12);
+        assert_eq!(pall.bar_labels.len(), pall.bars.len());
+        assert!((pall.bars.iter().sum::<f64>() - 2.0 * unit_cost).abs() < 1e-9);
     }
 }

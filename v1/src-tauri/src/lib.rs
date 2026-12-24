@@ -32,6 +32,7 @@ pub enum HudAction {
     SetBudget(String, f64),
     SetProviderOverride(String, cost_bubble_core::ProviderOverride),
     ToggleAntigravityLimits,
+    ToggleCopilotLimits,
     OpenChat(platform::Provider, String, Option<String>),
     ToggleHistory,
     TogglePin,
@@ -79,6 +80,7 @@ pub fn dispatch_action(app: &AppHandle, action: HudAction) {
             HudAction::ToggleOrder => ctrl.toggle_order(&handle),
             HudAction::SetOrder(order) => ctrl.set_order(&handle, order),
             HudAction::ToggleAntigravityLimits => ctrl.toggle_antigravity_limits(&handle),
+            HudAction::ToggleCopilotLimits => ctrl.toggle_copilot_limits(&handle),
             HudAction::SetBudget(app, amount) => ctrl.set_budget(&handle, &app, amount),
             HudAction::SetProviderOverride(provider, override_cfg) => {
                 ctrl.set_provider_override(&handle, provider, override_cfg)
@@ -157,6 +159,7 @@ fn hud_command(app: AppHandle, cmd: String, value: Option<f64>) {
         "toggle_pin" => HudAction::TogglePin,
         "toggle_fit" => HudAction::ToggleFit,
         "toggle_antigravity_limits" => HudAction::ToggleAntigravityLimits,
+        "toggle_copilot_limits" => HudAction::ToggleCopilotLimits,
         "theme_auto" => HudAction::SetTheme(prefs::Theme::Auto),
         "theme_light" => HudAction::SetTheme(prefs::Theme::Light),
         "theme_dark" => HudAction::SetTheme(prefs::Theme::Dark),
@@ -277,6 +280,16 @@ pub fn run() {
             tray::dropdown::set_provider_override,
             #[cfg(target_os = "macos")]
             tray::dropdown::open_chat,
+            #[cfg(target_os = "macos")]
+            platform::macos::access_helper::app_bundle_info,
+            #[cfg(target_os = "macos")]
+            platform::macos::access_helper::reveal_app_in_finder,
+            #[cfg(target_os = "macos")]
+            platform::macos::access_helper::open_accessibility_settings,
+            #[cfg(target_os = "macos")]
+            platform::macos::access_helper::set_drag_card_rect,
+            #[cfg(target_os = "macos")]
+            platform::macos::access_helper::close_access_helper,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Cost Bubble");

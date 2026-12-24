@@ -16,7 +16,7 @@ export interface View {
 }
 
 export const labels = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity', t3code: 'T3 Code' };
-export const atLeast = (amount: string, partial: boolean) => (partial ? '≥ ' : '') + esc(amount);
+export const atLeast = (amount: string, partial: boolean) => (partial && amount !== '—' ? '≥ ' : '') + esc(amount);
 export const selectedRow = (s: PillState) => s.rows.find((r) => r.id === s.activeDetailRowId) ?? s.rows[0];
 
 const icon = (path: string) => `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${path}"/></svg>`;

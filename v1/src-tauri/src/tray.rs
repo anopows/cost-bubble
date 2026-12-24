@@ -170,8 +170,10 @@ pub fn update_tray(
         return;
     };
     let update = crate::updates::status(app);
-    let mut tooltip = summary.map_or_else(|| "Cost Bubble".to_string(),
-        |s| format!("Cost Bubble · Last 24 hours: {}", s.total.display()));
+    let mut tooltip = summary.map_or_else(|| "Cost Bubble".to_string(), |s| {
+        let today = s.today_total.as_ref().unwrap_or(&s.total);
+        format!("Cost Bubble · Today (since 03:00): {} · Last 24h: {}", today.display(), s.total.display())
+    });
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let alert = signals.alert(now);
@@ -185,7 +187,10 @@ pub fn update_tray(
     #[cfg(target_os = "macos")]
     {
         use tauri::Emitter;
-        let mut title = summary.map_or_else(String::new, |s| format!(" {}", status_price(s.total.cost, s.total.partial)));
+        let mut title = summary.map_or_else(String::new, |s| {
+            let today = s.today_total.as_ref().unwrap_or(&s.total);
+            format!(" {}", status_price(today.cost, today.partial))
+        });
         if let Some(text) = &alert {
             title.push_str(&format!(" · {text}"));
         }
@@ -211,6 +216,8 @@ pub struct OptionsMenu {
     pub theme: Theme,
     #[cfg(not(target_os = "macos"))]
     pub antigravity_limits: bool,
+    #[cfg(not(target_os = "macos"))]
+    pub copilot_limits: bool,
 }
 
 pub fn popup_options_menu(app: &AppHandle, options: OptionsMenu) {
@@ -251,6 +258,7 @@ pub fn popup_options_menu(app: &AppHandle, options: OptionsMenu) {
             }
             menu.append(&appearance)?;
             menu.append(&check("opt_antigravity_limits", "Read limits from the Antigravity app", options.antigravity_limits, None)?)?;
+            menu.append(&check("opt_copilot_limits", "Read limits from GitHub Copilot", options.copilot_limits, None)?)?;
             menu.append(&item("opt_reset_pos", "Reset position and width")?)?;
         }
         menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -277,6 +285,7 @@ pub fn handle_tray_menu_event(app: &AppHandle, id: &str) {
         "open_accessibility" => crate::dispatch_action(app, crate::HudAction::OpenAccessibility),
         "opt_history" => crate::dispatch_action(app, crate::HudAction::ToggleHistory),
         "opt_antigravity_limits" => crate::dispatch_action(app, crate::HudAction::ToggleAntigravityLimits),
+        "opt_copilot_limits" => crate::dispatch_action(app, crate::HudAction::ToggleCopilotLimits),
         "opt_pin" => crate::dispatch_action(app, crate::HudAction::TogglePin),
         "opt_fit" => crate::dispatch_action(app, crate::HudAction::ToggleFit),
         #[cfg(target_os = "macos")]

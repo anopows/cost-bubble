@@ -77,6 +77,8 @@ pub struct Prefs {
     pub drag_offsets: HashMap<String, DragOffset>,
     /// The user allowed asking Antigravity's local server for its limits.
     pub antigravity_limits: bool,
+    /// The user allowed asking GitHub for Copilot limits using their local token.
+    pub copilot_limits: bool,
     /// Monthly dollars by app, for gateways and API keys without a plan.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub budgets: BTreeMap<String, f64>,
@@ -107,6 +109,7 @@ impl Default for Prefs {
             remember_t3code_position: false,
             drag_offsets: HashMap::new(),
             antigravity_limits: false,
+            copilot_limits: false,
             budgets: BTreeMap::new(),
             provider_overrides: BTreeMap::new(),
         }

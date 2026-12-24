@@ -234,6 +234,23 @@ impl AppPaths {
             .map(|app| base.join(app).join("conversations"))
             .collect()
     }
+
+    /// Built-in apps to offer in Settings. `has_app` tells whether a desktop app
+    /// is installed. Its data folder can stay behind after it is removed.
+    pub fn installed_apps(&self, has_app: impl Fn(&str) -> bool) -> Vec<String> {
+        let codex_cli = || ["config.toml", "sessions"].iter().any(|f| self.codex_home.join(f).exists());
+        let claude_cli = || ["settings.json", "projects"].iter().any(|f| self.claude_config_dir.join(f).exists());
+        [
+            ("codex", has_app("codex") || codex_cli()),
+            ("claude", has_app("claude") || claude_cli()),
+            ("antigravity", has_app("antigravity")),
+            ("t3code", has_app("t3code")),
+            ("copilot", crate::limits::has_copilot_credentials(self)),
+        ]
+        .into_iter()
+        .filter_map(|(id, found)| found.then(|| id.to_string()))
+        .collect()
+    }
 }
 
 #[cfg(any(windows, test))]

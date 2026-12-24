@@ -366,6 +366,7 @@ impl Usage {
         Usage {
             unresolved: self.unresolved || children.iter().any(|u| u.unresolved),
             models,
+            has_unpriced: self.has_unpriced || children.iter().any(|u| u.has_unpriced),
             agents: self.agents.clone(),
             latest: self.latest.clone(),
             cost: estimated,

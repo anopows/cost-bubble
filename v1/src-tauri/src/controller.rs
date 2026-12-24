@@ -179,6 +179,8 @@ pub struct Signals {
     pub burn: HashMap<&'static str, Burn>,
     pub total_burn: Burn,
     pub model_prefixes: Vec<String>,
+    pub model_prefix_parents: std::collections::BTreeMap<String, String>,
+    pub provider_last_seen: HashMap<String, f64>,
 }
 
 impl Signals {
@@ -188,6 +190,8 @@ impl Signals {
             burn: daily.burn.clone(),
             total_burn: daily.total_burn.clone(),
             model_prefixes: engine.model_prefixes.clone(),
+            model_prefix_parents: engine.model_prefix_parents.clone(),
+            provider_last_seen: engine.provider_last_seen.clone(),
         }
     }
 
@@ -195,15 +199,55 @@ impl Signals {
     /// a whole session window stays in the menu but no longer needs attention.
     pub fn alert(&self, now: f64) -> Option<String> {
         let tightest = self.limits.iter()
-            .filter(|p| now - p.observed_at < 5.0 * 3600.0)
-            .filter_map(PlanLimits::tightest)
-            .filter(|w| w.level > Level::Ok)
-            .max_by(|a, b| a.level.cmp(&b.level).then(a.used.total_cmp(&b.used)));
-        if let Some(w) = tightest {
+            .filter(|p| now - p.observed_at < 5.0 * 3600.0 && is_provider_recently_active(&self.provider_last_seen, &p.provider, now))
+            .filter_map(|p| p.tightest().map(|w| (p, w)))
+            .filter(|(_, w)| w.level > Level::Ok)
+            .max_by(|(_, a), (_, b)| a.level.cmp(&b.level).then(a.used.total_cmp(&b.used)));
+        if let Some((plan, w)) = tightest {
             // Never round up to 100% before the limit is reached.
-            return Some(format!("{:.0}% used", if w.used < 100.0 { w.used.round().min(99.0) } else { 100.0 }));
+            let pct = if w.used < 100.0 { w.used.round().min(99.0) } else { 100.0 };
+            if self.limits.len() > 1 {
+                return Some(format!("{} {:.0}%", short_plan_name(plan), pct));
+            }
+            return Some(format!("{:.0}% used", pct));
         }
         self.total_burn.hot.then(|| format!("${:.0}/h", self.total_burn.recent * 4.0))
+    }
+}
+
+const COPILOT: &str = "copilot";
+const COPILOT_PREFIX: &str = "copilot/";
+
+pub(crate) fn is_provider_recently_active(provider_last_seen: &HashMap<String, f64>, provider: &str, now: f64) -> bool {
+    if provider_last_seen.is_empty() {
+        return true;
+    }
+    let seen = |id: &str| provider_last_seen.get(id).is_some_and(|ts| now - ts <= 1800.0);
+    // Copilot has no app of its own here. Its calls carry a model prefix.
+    seen(provider) || (provider == COPILOT && seen(COPILOT_PREFIX))
+}
+
+fn short_plan_name(plan: &PlanLimits) -> String {
+    let raw = plan
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| match plan.provider.as_str() {
+            "copilot" => "Copilot",
+            "codex" => "Codex",
+            "claude" => "Claude",
+            "antigravity" => "Antigravity",
+            "t3code" => "T3 Code",
+            other => other,
+        });
+    const MAX_CHARS: usize = 16;
+    if raw.chars().count() <= MAX_CHARS {
+        raw.to_string()
+    } else {
+        let mut s: String = raw.chars().take(MAX_CHARS - 1).collect();
+        s.push('…');
+        s
     }
 }
 
@@ -216,7 +260,9 @@ fn chat_limits(all: &[PlanLimits], used: &[&str], gateways: &[String], app: &str
         limits.extend(find(app).filter(|l| l.windows.iter().all(|w| w.budget.is_some())).cloned());
     }
     // A shared gateway has its own budget across every app that uses it.
-    limits.extend(gateways.iter().filter_map(|id| find(id)).cloned());
+    limits.extend(gateways.iter().filter_map(|id| {
+        find(id).or_else(|| find(COPILOT).filter(|_| id == COPILOT_PREFIX))
+    }).cloned());
     limits
 }
 
@@ -637,6 +683,7 @@ impl HudController {
         engine.budgets = prefs.budgets.clone();
         engine.provider_overrides = prefs.provider_overrides.clone();
         engine.antigravity_allowed = prefs.antigravity_limits;
+        engine.copilot_allowed = prefs.copilot_limits;
         let engine = Arc::new(Mutex::new(engine));
         let past = Instant::now() - Duration::from_secs(3600);
         let zero = Rect {
@@ -2245,6 +2292,8 @@ impl HudController {
             theme: self.prefs.theme,
             #[cfg(not(target_os = "macos"))]
             antigravity_limits: self.prefs.antigravity_limits,
+            #[cfg(not(target_os = "macos"))]
+            copilot_limits: self.prefs.copilot_limits,
         })
     }
 
@@ -2265,6 +2314,12 @@ impl HudController {
 
     pub fn toggle_antigravity_limits(&mut self, app: &AppHandle) {
         self.prefs.antigravity_limits = !self.prefs.antigravity_limits;
+        self.prefs.save();
+        self.sync_engine_prefs(app);
+    }
+
+    pub fn toggle_copilot_limits(&mut self, app: &AppHandle) {
+        self.prefs.copilot_limits = !self.prefs.copilot_limits;
         self.prefs.save();
         self.sync_engine_prefs(app);
     }
@@ -2321,6 +2376,7 @@ impl HudController {
         let budgets = self.prefs.budgets.clone();
         let overrides = self.prefs.provider_overrides.clone();
         let allowed = self.prefs.antigravity_limits;
+        let copilot_allowed = self.prefs.copilot_limits;
         let handle = app.clone();
         thread::spawn(move || {
             let _guard = match sync_lock.lock() {
@@ -2334,6 +2390,7 @@ impl HudController {
                 eng.budgets = budgets;
                 eng.provider_overrides = overrides;
                 eng.antigravity_allowed = allowed;
+                eng.copilot_allowed = copilot_allowed;
             });
             drop(_guard);
             if latest.load(Ordering::SeqCst) == version {
@@ -2345,6 +2402,11 @@ impl HudController {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn model_prefixes(&self) -> &[String] {
         &self.signals.model_prefixes
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn model_prefix_parents(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.signals.model_prefix_parents
     }
 
     pub fn refresh_after_prefs(&mut self, app: &AppHandle) {
@@ -2596,7 +2658,7 @@ mod session_tests {
             provider: id.into(), display_name: None, observed_at: now, credits: false,
             windows: vec![budget(90.0, 100.0, now)],
         };
-        let all = [plan("codex"), plan("claude"), plan("t3code"), plan("gateway")];
+        let all = [plan("codex"), plan("claude"), plan("t3code"), plan("gateway"), plan("copilot")];
         let ids = |used: &[&str], gateways: &[&str], app| {
             let gateways: Vec<_> = gateways.iter().map(|g| g.to_string()).collect();
             chat_limits(&all, used, &gateways, app).into_iter().map(|p| p.provider).collect::<Vec<_>>()
@@ -2604,6 +2666,9 @@ mod session_tests {
         assert_eq!(ids(&["codex"], &["gateway", "no-budget"], "codex"), ["codex", "gateway"]);
         assert_eq!(ids(&["claude"], &["gateway"], "t3code"), ["claude", "t3code", "gateway"]);
         assert_eq!(ids(&["codex"], &[], "codex"), ["codex"]);
+        assert_eq!(ids(&[], &["copilot/"], "codex"), ["codex", "copilot"]);
+        // Other prefixes never stand for the app's own plan.
+        assert_eq!(ids(&[], &["claude/"], "codex"), ["codex"]);
     }
 
     #[test]
@@ -2630,10 +2695,83 @@ mod session_tests {
         });
         assert_eq!(s.alert(now).as_deref(), Some("$18/h"));
         s.limits.push(plan("codex", now, 91.6, Level::Critical));
-        assert_eq!(s.alert(now).as_deref(), Some("92% used"));
+        assert_eq!(s.alert(now).as_deref(), Some("Codex 92%"));
         assert_eq!(s.alert(now + 6.0 * 3600.0).as_deref(), Some("$18/h"));
         s.total_burn.hot = false;
         assert_eq!(s.alert(now + 6.0 * 3600.0), None);
+        // Single plan keeps the generic "XX% used" format without provider prefix.
+        let single = Signals { limits: vec![plan("codex", now, 91.6, Level::Critical)], ..Default::default() };
+        assert_eq!(single.alert(now).as_deref(), Some("92% used"));
+    }
+
+    #[test]
+    fn menu_bar_alert_suppresses_inactive_exhausted_provider() {
+        use cost_bubble_core::limits::LimitWindow;
+        let now = 1_800_000_000.0;
+        let plan = |provider, used, level| PlanLimits {
+            provider: String::from(provider),
+            display_name: None,
+            observed_at: now,
+            credits: false,
+            windows: vec![LimitWindow {
+                label: "Monthly".into(),
+                used,
+                resets_at: None,
+                runs_out_at: None,
+                level,
+                budget: None,
+                group: None,
+            }],
+        };
+        let mut s = Signals {
+            limits: vec![
+                plan("copilot", 100.0, Level::Critical),
+                plan("gateway", 54.0, Level::Ok),
+            ],
+            provider_last_seen: HashMap::from([
+                ("gateway".to_string(), now - 60.0),
+                ("copilot".to_string(), now - 7200.0),
+            ]),
+            ..Default::default()
+        };
+        assert_eq!(s.alert(now), None);
+
+        // Also suppressed when copilot has never been seen in provider_last_seen.
+        s.provider_last_seen.remove("copilot");
+        assert_eq!(s.alert(now), None);
+    }
+
+    #[test]
+    fn menu_bar_alert_names_recently_active_exhausted_provider() {
+        use cost_bubble_core::limits::LimitWindow;
+        let now = 1_800_000_000.0;
+        let plan = |provider, used, level| PlanLimits {
+            provider: String::from(provider),
+            display_name: None,
+            observed_at: now,
+            credits: false,
+            windows: vec![LimitWindow {
+                label: "Monthly".into(),
+                used,
+                resets_at: None,
+                runs_out_at: None,
+                level,
+                budget: None,
+                group: None,
+            }],
+        };
+        let s = Signals {
+            limits: vec![
+                plan("copilot", 100.0, Level::Critical),
+                plan("gateway", 54.0, Level::Ok),
+            ],
+            provider_last_seen: HashMap::from([
+                ("gateway".to_string(), now - 60.0),
+                ("copilot".to_string(), now - 120.0),
+            ]),
+            ..Default::default()
+        };
+        assert_eq!(s.alert(now).as_deref(), Some("Copilot 100%"));
     }
 
     #[cfg(target_os = "macos")]

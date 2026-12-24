@@ -634,6 +634,10 @@ pub struct SessionEngine {
     pub antigravity_allowed: bool,
     antigravity_limits: Option<limits::Reading>,
     antigravity_at: f64,
+    /// Set only after the user allows reading GitHub Copilot limits.
+    pub copilot_allowed: bool,
+    copilot_limits: Option<limits::Reading>,
+    copilot_at: f64,
     lifetimes: Lifetimes,
     lifetimes_at: f64,
     /// Monthly dollars by app, set by the user.
@@ -644,6 +648,10 @@ pub struct SessionEngine {
     pub provider_overrides: BTreeMap<String, ProviderOverride>,
     /// Model prefixes seen behind custom providers, for Settings to offer.
     pub model_prefixes: Vec<String>,
+    /// Model prefixes mapped to the custom provider (gateway) they ran through.
+    pub model_prefix_parents: BTreeMap<String, String>,
+    /// Latest call timestamp observed per provider ID, app ID, and model prefix.
+    pub provider_last_seen: HashMap<String, f64>,
 }
 
 impl SessionEngine {
@@ -664,6 +672,9 @@ impl SessionEngine {
             antigravity_allowed: false,
             antigravity_limits: None,
             antigravity_at: 0.0,
+            copilot_allowed: false,
+            copilot_limits: None,
+            copilot_at: 0.0,
             lifetimes: Lifetimes::default(),
             lifetimes_at: 0.0,
             budgets: BTreeMap::new(),
@@ -671,6 +682,8 @@ impl SessionEngine {
             provider_month_spend: HashMap::new(),
             provider_overrides: BTreeMap::new(),
             model_prefixes: Vec::new(),
+            model_prefix_parents: BTreeMap::new(),
+            provider_last_seen: HashMap::new(),
         }
     }
 
@@ -728,11 +741,39 @@ impl SessionEngine {
                 self.antigravity_limits = reading;
             }
         }
+        if !self.copilot_allowed {
+            self.copilot_limits = None;
+            self.copilot_at = 0.0;
+        } else if now - self.copilot_at >= 300.0 {
+            self.copilot_at = now;
+            if let Ok(reading) = limits::copilot(&self.paths, now) {
+                self.copilot_limits = reading;
+            }
+        }
         let readings = [("codex", codex.as_ref()), ("claude", self.claude_limits.as_ref()),
-            ("antigravity", self.antigravity_limits.as_ref())];
+            ("antigravity", self.antigravity_limits.as_ref()),
+            ("copilot", self.copilot_limits.as_ref())];
         let mut plans: Vec<_> = readings.into_iter()
             .filter_map(|(provider, reading)| Some(reading?.at(provider, now)))
             .collect();
+        if let Some(&custom_limit) = self.budgets.get("copilot").filter(|b| **b > 0.0) {
+            if let Some(plan) = plans.iter_mut().find(|p| p.provider == "copilot") {
+                for w in &mut plan.windows {
+                    if let Some([spent, _]) = w.budget {
+                        let used = (100.0 * spent / custom_limit).clamp(0.0, 100.0);
+                        w.budget = Some([spent, custom_limit]);
+                        w.used = used;
+                        w.level = if used >= 90.0 {
+                            limits::Level::Critical
+                        } else if used >= 75.0 {
+                            limits::Level::Warning
+                        } else {
+                            limits::Level::Ok
+                        };
+                    }
+                }
+            }
+        }
         for app in t3_usage::APPS {
             let Some(limit) = self.budgets.get(app).filter(|b| **b > 0.0) else { continue };
             let window = limits::budget(self.month_spend.get(app).copied().unwrap_or(0.0), *limit, now);
@@ -766,6 +807,7 @@ impl SessionEngine {
         for info in discovered {
             if t3_usage::APPS.contains(&info.id.as_str())
                 || info.same_as.is_some()
+                || plans.iter().any(|p| p.provider == info.id)
                 || info.billing_mode != crate::providers::BillingMode::EstimatedUsd
             {
                 continue;
@@ -907,7 +949,8 @@ impl SessionEngine {
         self.month_spend = self.budgets.keys()
             .map(|app| (app.clone(), ledger.costs(app, month, &self.catalog).iter().map(|c| c.1).sum()))
             .collect();
-        self.model_prefixes = registry.model_prefixes(ledger.all_calls().map(|(_, c)| c));
+        self.model_prefix_parents = registry.model_prefix_parents(ledger.all_calls().map(|(_, c)| c));
+        self.model_prefixes = self.model_prefix_parents.keys().cloned().collect();
         self.provider_month_spend = providers::aggregate_provider_spend(
             &registry,
             ledger.all_calls(),
@@ -917,7 +960,56 @@ impl SessionEngine {
         .into_iter()
         .filter_map(|ps| ps.cost.map(|c| (ps.provider.id, c)))
         .collect();
+        let mut last_seen: HashMap<String, f64> = HashMap::new();
+        for (app, call) in ledger.all_calls() {
+            let Some(ts) = call.ts else { continue };
+            // Ignore failed or rejected requests (e.g., 402/429 quota errors) that produced no output.
+            if call.output <= 0 {
+                continue;
+            }
+            let mut record = |key: &str| {
+                if let Some(prev) = last_seen.get_mut(key) {
+                    *prev = prev.max(ts);
+                } else {
+                    last_seen.insert(key.to_string(), ts);
+                }
+            };
+            let provider_id = call.provider_id.as_deref().map(str::to_owned).unwrap_or_else(|| {
+                let tool = if call.billing_provider.is_empty() { app } else { call.billing_provider.as_str() };
+                registry.resolve_call(tool, call.upstream_provider.as_deref(), &call.model).id
+            });
+            record(&provider_id);
+            record(app);
+            if let Some((prefix, _)) = call.model.split_once('/').filter(|(p, _)| !p.is_empty()) {
+                record(&(prefix.to_ascii_lowercase() + "/"));
+            }
+        }
+        self.provider_last_seen = last_seen;
         daily
+    }
+
+    pub fn period_activity(&mut self, period: &str, now: f64) -> t3_usage::PeriodActivity {
+        if !matches!(period, "today" | "7d" | "week" | "month" | "all") {
+            let daily = self.daily_activity(now);
+            return t3_usage::PeriodActivity {
+                period: "24h".into(),
+                caption: "Last 24 hours".into(),
+                summary: daily.summary,
+                sessions: daily.sessions,
+                bars: daily.hours.to_vec(),
+                bar_labels: Vec::new(),
+                axis: ["24 h ago".into(), "12 h".into(), "Now".into()],
+                total_burn: daily.total_burn,
+            };
+        }
+        let _ = self.catalog();
+        let registry = self.registry();
+        let ledger = t3_usage::Ledger::read(&self.paths, None, None, &registry);
+        let since = t3_usage::period_start(period, now);
+        self.refresh_if_unpriced(&ledger, since);
+        let mut activity = t3_usage::period_activity_from_ledger(&ledger, period, now, &self.catalog);
+        self.expect_idle(activity.sessions.values_mut().flat_map(|m| m.values_mut()));
+        activity
     }
 
     pub fn daily_summary(&mut self) -> DailySummary {
@@ -1217,5 +1309,39 @@ base_url = "http://127.0.0.1:8080/v1"
         assert!((codex_budget[0] - expected_usd).abs() < 1e-9);
         // Non-USD provider (Free) must not emit a USD budget window.
         assert!(!plans.iter().any(|p| p.provider == "local/"));
+    }
+
+    #[test]
+    fn copilot_custom_budget_overrides_live_reading_cap_without_duplicating() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::for_test_home(tmp.path());
+        let mut engine = SessionEngine::new(paths, false);
+        let now = crate::local_usage::parse_timestamp_str("2026-12-24T12:00:00Z").unwrap();
+        engine.copilot_allowed = true;
+        engine.copilot_at = now;
+        engine.copilot_limits = limits::parse_copilot_user(
+            &serde_json::json!({
+                "quota_reset_date_utc": "2027-01-01T00:00:00.000Z",
+                "quota_snapshots": {
+                    "premium_interactions": {
+                        "token_based_billing": true,
+                        "entitlement": 30000,
+                        "credits_used": 21600,
+                        "percent_remaining": 28.0,
+                        "overage_permitted": true
+                    }
+                }
+            }),
+            now,
+        );
+        engine.budgets.insert("copilot".into(), 240.0);
+
+        let plans = engine.limits(now);
+        let copilot_plans: Vec<_> = plans.iter().filter(|p| p.provider == "copilot").collect();
+        assert_eq!(copilot_plans.len(), 1);
+        let w = &copilot_plans[0].windows[0];
+        assert_eq!(w.budget, Some([216.0, 240.0]));
+        assert!((w.used - 90.0).abs() < 1e-6);
+        assert_eq!(w.level, limits::Level::Critical);
     }
 }

@@ -2,10 +2,11 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for Cost Bubble HUD windows",
-  "windows": ["pill", "tray"],
+  "windows": ["pill", "tray", "access"],
   "permissions": [
     "core:default",
     "core:event:default",
-    "core:window:default"
+    "core:window:default",
+    "core:window:allow-start-dragging"
   ]
 }

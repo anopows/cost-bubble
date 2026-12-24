@@ -45,6 +45,8 @@ pub struct ProviderInfo {
     pub billing_mode: BillingMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_as: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_provider: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -161,16 +163,63 @@ impl ProviderRegistry {
         all
     }
 
-    /// Model prefixes used through a custom provider, such as "team/" in "team/model".
-    pub fn model_prefixes<'a>(&self, calls: impl Iterator<Item = &'a CallRecord>) -> Vec<String> {
-        let mut found = std::collections::BTreeSet::new();
-        for call in calls {
-            let custom = || call.provider_id.as_deref().is_some_and(|id| self.providers.contains_key(id));
-            if let Some((prefix, _)) = call.model.split_once('/').filter(|(p, _)| !p.is_empty() && custom()) {
-                found.insert(prefix.to_ascii_lowercase() + "/");
+    /// Everything the user can set, with discovered parent gateways attached to model prefixes.
+    pub fn choices_with_parents(&self, prefixes: &BTreeMap<String, String>) -> Vec<ProviderInfo> {
+        let mut all = self.providers();
+        for info in &mut all {
+            if info.source == MODEL_PREFIX {
+                info.parent_provider = prefixes.get(&info.id).cloned();
             }
         }
-        found.into_iter().collect()
+        for (prefix, parent) in prefixes {
+            if self.lookup(prefix).is_none() {
+                let mut info = ProviderInfo::new(prefix, None, MODEL_PREFIX, None);
+                info.parent_provider = Some(parent.clone());
+                all.push(info);
+            }
+        }
+        all
+    }
+
+    /// Model prefixes used through a custom provider, such as "team/" in "team/model".
+    pub fn model_prefixes<'a>(&self, calls: impl Iterator<Item = &'a CallRecord>) -> Vec<String> {
+        self.model_prefix_parents(calls).into_keys().collect()
+    }
+
+    /// Model prefixes mapped to the custom provider (gateway) they were most frequently observed through.
+    pub fn model_prefix_parents<'a>(
+        &self,
+        calls: impl Iterator<Item = &'a CallRecord>,
+    ) -> BTreeMap<String, String> {
+        let mut counts: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+        for call in calls {
+            let Some((prefix, _)) = call.model.split_once('/').filter(|(p, _)| !p.is_empty()) else {
+                continue;
+            };
+            let parent = call
+                .provider_id
+                .as_deref()
+                .and_then(|id| self.providers.get(id))
+                .filter(|p| p.source != MODEL_PREFIX)
+                .or_else(|| self.route_gateway(&call.billing_provider, call.upstream_provider.as_deref()));
+            if let Some(parent) = parent {
+                *counts
+                    .entry(prefix.to_ascii_lowercase() + "/")
+                    .or_default()
+                    .entry(parent.id.clone())
+                    .or_default() += 1;
+            }
+        }
+        counts
+            .into_iter()
+            .filter_map(|(prefix, by_parent)| {
+                let best = by_parent
+                    .into_iter()
+                    .max_by(|(a_id, a_n), (b_id, b_n)| a_n.cmp(b_n).then_with(|| b_id.cmp(a_id)))
+                    .map(|(id, _)| id)?;
+                Some((prefix, best))
+            })
+            .collect()
     }
 
     pub fn default_codex_provider(&self) -> Option<&str> {
@@ -202,38 +251,39 @@ impl ProviderRegistry {
         if let Some(info) = grouped {
             return info.clone();
         }
-
-        // 2. Recorded upstream_provider (e.g. from Codex session_meta.model_provider).
+        if let Some(info) = self.route_gateway(tool, upstream_provider) {
+            return info.clone();
+        }
         if let Some(upstream) = upstream_provider.map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(info) = self.lookup(upstream) {
-                return info.clone();
-            }
             return inferred_provider(upstream);
         }
-
-        // 3. Tool-level discovered defaults.
         if tool == "codex" {
             if let Some(default_id) = &self.default_codex_provider {
-                if let Some(info) = self.lookup(default_id) {
-                    return info.clone();
-                }
                 return inferred_provider(default_id);
+            }
+        }
+        inferred_provider(tool)
+    }
+
+    /// Resolves the non-prefix provider in this registry for a call, if any.
+    fn route_gateway(&self, tool: &str, upstream_provider: Option<&str>) -> Option<&ProviderInfo> {
+        let non_prefix = |id: &str| self.lookup(id).filter(|p| p.source != MODEL_PREFIX);
+        if let Some(upstream) = upstream_provider.map(str::trim).filter(|s| !s.is_empty()) {
+            return non_prefix(upstream);
+        }
+        if tool == "codex" {
+            if let Some(default_id) = &self.default_codex_provider {
+                return non_prefix(default_id);
             }
         }
         if tool == "claude" {
             if let Some(default_id) = &self.default_claude_provider {
-                if let Some(info) = self.lookup(default_id) {
-                    return info.clone();
-                }
+                return non_prefix(default_id);
             }
         }
-
-        // 4. Fallback: native tool default.
-        if let Some(info) = self.lookup(tool) {
-            return info.clone();
-        }
-        inferred_provider(tool)
+        non_prefix(tool)
     }
+
 
     fn lookup(&self, id: &str) -> Option<&ProviderInfo> {
         self.providers.get(id).or_else(|| {
@@ -347,6 +397,7 @@ impl ProviderInfo {
             source: source.to_string(),
             billing_mode: BillingMode::default(),
             same_as: None,
+            parent_provider: None,
         }
     }
 }

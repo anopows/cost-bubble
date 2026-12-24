@@ -31,6 +31,22 @@ const PROVIDER_PREFIXES: &[&str] = &[
     "openrouter/google/",
 ];
 
+const VENDOR_DOT_PREFIXES: &[&str] = &[
+    "us.anthropic.",
+    "eu.anthropic.",
+    "global.anthropic.",
+    "apac.anthropic.",
+    "anthropic.",
+    "us.meta.",
+    "eu.meta.",
+    "meta.",
+    "us.amazon.",
+    "eu.amazon.",
+    "amazon.",
+    "cohere.",
+    "mistral.",
+];
+
 const TRAILING_TAGS: &[&str] = &["-latest", "-preview", "-exp"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -404,6 +420,13 @@ fn candidates(raw_model: &str) -> Vec<String> {
         if effortless != item && !seen.contains(&effortless) {
             queue.push_back(effortless);
         }
+        for prefix in VENDOR_DOT_PREFIXES {
+            if let Some(rest) = item.strip_prefix(prefix) {
+                if !rest.is_empty() && !seen.contains(rest) {
+                    queue.push_back(rest.to_string());
+                }
+            }
+        }
         // Antigravity also records Flash without an explicit reasoning level.
         // Prefer an exact model price if the catalog has one.
         if item == "gemini-3.8-flash-tiered" {
@@ -626,4 +649,18 @@ pub fn cache_miss_overhead(
         multiplier * (inp * in_rate + cw_5m * cw_rate + cw_1h * cw_rate * ONE_HOUR_CACHE_MULTIPLIER);
     let cached_equiv = multiplier * (fresh_tokens * cr_rate);
     (actual_uncached - cached_equiv).max(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_snapshot_prices_bedrock_claude_sonnet_5_5() {
+        let catalog = load_bundled_snapshot();
+        let entry = lookup(Some("bedrock/anthropic.claude-sonnet-5-5"), &catalog)
+            .expect("expected bedrock/anthropic.claude-sonnet-5-5 to resolve in bundled snapshot");
+        assert!(entry.input > 0.0);
+        assert!(entry.output > 0.0);
+    }
 }

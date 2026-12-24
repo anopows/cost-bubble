@@ -22,8 +22,9 @@ fn main() {
         Some("--limits") => {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-            // `--limits antigravity` is the explicit permission the app asks for.
-            engine.antigravity_allowed = args.get(1).is_some_and(|a| a == "antigravity");
+            // `--limits antigravity` / `--limits copilot` are the explicit permissions the app asks for.
+            engine.antigravity_allowed = args.iter().skip(1).any(|a| a == "antigravity");
+            engine.copilot_allowed = args.iter().skip(1).any(|a| a == "copilot");
             let daily = engine.daily_activity(now);
             json!({ "limits": engine.limits(now), "burn": daily.burn, "totalBurn": daily.total_burn })
         }
@@ -44,7 +45,7 @@ fn main() {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
             let _ = engine.daily_activity(now); // Finds the model prefixes.
-            json!(engine.registry().choices(&engine.model_prefixes))
+            json!(engine.registry().choices_with_parents(&engine.model_prefix_parents))
         },
         Some("--provider-spend") => {
             let period = args.get(1).map(String::as_str).unwrap_or("today");

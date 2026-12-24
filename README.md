@@ -83,13 +83,19 @@ Press **Esc** to go back.
 
 <p><img src="docs/readme/menu.webp" width="324" alt="Menu bar popover showing $53.55 in 24 hours, totals for four apps and their limits."></p>
 
-On macOS, click the total in the menu bar for every app, their limits and Settings. Click a chat to open it in its app.
+On macOS, the menu bar shows what you spent today. A day starts at 03:00, so late work stays together. Click it for every app, their limits and Settings, and switch between **Today**, **7d**, **Week**, **Month** and **All**. Point at a bar to see its cost. Click a chat to open it in its app.
+
+A limit you have not used for 30 minutes turns gray and no longer shows a warning in the menu bar.
 
 ### Budgets
 
 If you use an API key or a gateway such as LiteLLM, open **Settings** in the menu bar and set a monthly budget for that app. It turns amber at 75% and red at 90%, without guessing when it will run out. It counts this Mac’s usage in the calendar month at API prices, so other machines are not included. Limits that Codex or Claude Code report themselves appear without any setup. Budgets are available on macOS.
 
-Cost Bubble also finds custom providers in your Codex and Claude Code settings. Each gateway can have its own budget across every app that uses it. Everything counts at API prices until you say otherwise. Under **Providers** you can rename one, mark it as **Quota** or **Free** to leave it out of dollar totals, or choose **Same as** when two entries share one budget, for example when one app uses a local proxy and another connects directly. If a gateway names models like `team/model`, you can bill each such group apart.
+Cost Bubble also finds custom providers in your Codex and Claude Code settings. Each gateway can have its own budget across every app that uses it. Everything counts at API prices until you say otherwise. Under **Billing & budgets** you can rename one, mark it as **Quota** or **Free** to leave it out of dollar totals, or choose **Same as** when two entries share one budget, for example when one app uses a local proxy and another connects directly. If a gateway names models like `team/model`, you can bill each such group apart.
+
+### GitHub Copilot
+
+If a Copilot editor plugin has signed in on this computer, you can turn on **GitHub Copilot limits** in Settings. It is off by default. Cost Bubble then sends that sign-in to GitHub every five minutes, and to nobody else, to read your monthly allowance.
 
 ## Install
 
@@ -141,7 +147,7 @@ This works with npm install scripts disabled. If you switch npm prefixes, repeat
 
 Cost Bubble reads your local chat logs and estimates costs using public USD API prices from [LiteLLM](https://github.com/BerriAI/litellm) (with a built-in offline copy). Your chats stay on your machine. Subscription plans and actual bills may differ from API estimates.
 
-- **Totals** cover the last 24 hours, so work past midnight stays together and old calls drop out hour by hour. They include usage recorded for the active app, including CLI sessions in the same logs. Calls made through T3 Code count toward T3 Code alone, even when a subagent uses a different provider.
+- **Totals** beside a chat cover the last 24 hours, so work past midnight stays together and old calls drop out hour by hour. They include usage recorded for the active app, including CLI sessions in the same logs. Calls made through T3 Code count toward T3 Code alone, even when a subagent uses a different provider.
 - **Subagents** count once under the parent chat. The free Codex automatic reviewer is excluded. 
 - **≥** marks a partial total when a model price or usage record is missing. A dash means a value is unavailable.
 

@@ -30,14 +30,18 @@ h3 { font-size: 12px; font-weight: 600; margin: 10px 8px 3px; padding-top: 9px; 
 .link { color: var(--accent); font-weight: 550; }
 
 .hero { display: block; width: 100%; padding: 5px 8px 7px; }
+#period { margin: 0 8px 4px; }
+#period button { flex: 1; text-align: center; padding: 2px 0; font-size: 11.5px; }
 .sum { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .amount { font-size: 30px; line-height: 1.15; font-weight: 620; letter-spacing: -.035em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #count { color: var(--quiet); font-size: 12px; white-space: nowrap; }
 #chart { display: flex; align-items: flex-end; gap: 2px; height: 43px; margin: 0 8px; border-bottom: 1px solid var(--line); }
 #chart span { flex: 1; height: 100%; display: flex; align-items: flex-end; border-radius: 2px 2px 0 0; }
 #chart span:hover { background: var(--track); }
+#chart span:hover i { filter: brightness(1.18); }
 #chart i { width: 100%; background: var(--bar); border-radius: 2px 2px 0 0; }
 .axis { display: flex; justify-content: space-between; margin: 3px 8px 0; font-size: 11px; color: var(--quiet); }
+.axis.hovering { color: var(--ink); font-weight: 550; font-variant-numeric: tabular-nums; }
 
 #apps, #limits { border-top: 1px solid var(--line); margin: 9px 8px 0; padding-top: 6px; }
 #apps { padding-bottom: 1px; }
@@ -60,6 +64,8 @@ h3 { font-size: 12px; font-weight: 600; margin: 10px 8px 3px; padding-top: 9px; 
 .window.critical small { color: var(--crit); }
 .window.warning i { background: var(--warn); }
 .window.critical i { background: var(--crit); }
+.plan.inactive .window.warning small, .plan.inactive .window.critical small { color: var(--quiet); }
+.plan.inactive .window.warning i, .plan.inactive .window.critical i { background: var(--quiet); opacity: .55; }
 
 .plan.off > span, .plan.off .window { opacity: .5; }
 button.plan { width: calc(100% + 16px); margin: 3px -8px 0; padding: 4px 8px; align-items: start; }
@@ -109,6 +115,25 @@ footer button { display: flex; align-items: center; gap: 7px; padding: 5px 8px; 
   background: var(--bg); color: var(--ink); font: inherit; font-size: 12px;
 }
 .provider-billing:focus { outline: none; border-color: var(--accent); }
+#billing { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.provider-card { border: 1px solid var(--line); border-radius: 9px; background: var(--raise); padding: 4px 0; }
+.provider-card .line { min-height: 30px; }
+.budget-subrow { font-size: 12px; color: var(--quiet); min-height: 28px; }
+.prefix-group { border-top: 1px solid var(--line); margin-top: 3px; padding-top: 2px; }
+.prefix-group > summary, .apps-disclosure > summary {
+  list-style: none; cursor: pointer; font-size: 12px; color: var(--quiet); padding: 4px 8px;
+  display: flex; align-items: center; gap: 5px; border-radius: 6px;
+}
+.prefix-group > summary::-webkit-details-marker, .apps-disclosure > summary::-webkit-details-marker { display: none; }
+.prefix-group > summary::before, .apps-disclosure > summary::before {
+  content: '▸'; font-size: 10px; transition: transform .12s;
+}
+.prefix-group[open] > summary::before, .apps-disclosure[open] > summary::before { transform: rotate(90deg); }
+.prefix-group > summary:hover, .apps-disclosure > summary:hover { color: var(--ink); }
+.prefix-item { padding-left: 6px; }
+.prefix-item .provider-name { font-size: 12px; height: 22px; }
+.prefix-item .provider-billing { font-size: 11.5px; height: 22px; max-width: 124px; }
+.apps-disclosure { margin-top: 2px; }
 @media (prefers-reduced-motion: reduce) { .toggle, .toggle::before { transition: none; } }
 
 #setup { padding: 10px 10px 6px; }

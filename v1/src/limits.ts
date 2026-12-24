@@ -25,7 +25,13 @@ export interface Burn {
   hot: boolean;
 }
 
-export const planNames = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity', t3code: 'T3 Code' };
+export const planNames = {
+  codex: 'Codex',
+  claude: 'Claude Code',
+  antigravity: 'Antigravity',
+  t3code: 'T3 Code',
+  copilot: 'GitHub Copilot',
+};
 const rank: Record<Level, number> = { ok: 0, warning: 1, critical: 2 };
 
 export function planLabel(plan: PlanLimits): string {
@@ -107,7 +113,7 @@ export function windowNote(w: LimitWindow, credits = false, now = Date.now() / 1
   const reset = w.resetsAt ? 'resets ' + when(w.resetsAt, now) : '';
   if (w.used >= 100) return [spent || (credits ? 'On paid credits' : 'Limit reached'), reset].filter(Boolean).join(' · ');
   if (w.runsOutAt && w.level !== 'ok') return [spent, 'Runs out about ' + when(w.runsOutAt, now), spent ? '' : reset].filter(Boolean).join(' · ');
-  if (spent) return spent;
+  if (spent) return [spent, reset].filter(Boolean).join(' · ');
   return reset ? reset[0].toUpperCase() + reset.slice(1) : 'No active window';
 }
 

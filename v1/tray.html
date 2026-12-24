@@ -14,8 +14,15 @@
         <button id="skip">Use the menu bar only</button>
       </section>
       <section id="overview">
+        <div class="group" id="period" role="group" aria-label="Time period">
+          <button data-period="today" aria-pressed="true">Today</button>
+          <button data-period="7d" aria-pressed="false">7d</button>
+          <button data-period="week" aria-pressed="false">Week</button>
+          <button data-period="month" aria-pressed="false">Month</button>
+          <button data-period="all" aria-pressed="false">All</button>
+        </div>
         <button class="hero" aria-label="All chats">
-          <span class="caption">Last 24 hours</span>
+          <span class="caption">Today (since 03:00)</span>
           <span class="sum"><span class="amount">…</span><span id="count">Loading…</span></span>
         </button>
         <div id="chart" role="img" hidden></div>
@@ -55,17 +62,20 @@
           <div class="group" id="theme"><button data-theme="auto">Auto</button><button data-theme="light">Light</button><button data-theme="dark">Dark</button></div>
         </div>
         <button class="line" id="reset">Reset position and width</button>
-        <h3>Limits</h3>
-        <button class="line" role="switch" aria-checked="false" id="antigravity">Antigravity limits<span class="toggle"></span></button>
-        <p>Uses the session token of Antigravity’s own server on this Mac to read its percentages.</p>
-        <h3>Monthly budgets</h3>
-        <p>For an API key or gateway that reports no limit, such as LiteLLM. Counts usage on this Mac at API prices.</p>
-        <div id="budgets"></div>
-        <div id="providers-section" hidden>
-          <h3>Providers</h3>
-          <p>Found in local configs, with the model prefixes your chats used. Change how each is billed, or choose “Same as” when two share one budget.</p>
-          <div id="providers"></div>
+        <div id="limits-section">
+          <h3>Limits</h3>
+          <div id="antigravity-setting">
+            <button class="line" role="switch" aria-checked="false" id="antigravity">Antigravity limits<span class="toggle"></span></button>
+            <p>Uses the session token of Antigravity’s own server on this Mac to read its percentages.</p>
+          </div>
+          <div id="copilot-setting">
+            <button class="line" role="switch" aria-checked="false" id="copilot-limits">GitHub Copilot limits<span class="toggle"></span></button>
+            <p>Reads your monthly Copilot allowance from GitHub using your local Copilot token.</p>
+          </div>
         </div>
+        <h3>Billing &amp; budgets</h3>
+        <p>Choose how each provider is billed and set an optional monthly dollar cap. Use “Same as” when two share one budget.</p>
+        <div id="billing"></div>
         <h3>App</h3>
         <button class="line" id="update"><span id="update-label" aria-live="polite">Check for updates</span></button>
         <button class="line" id="access">Accessibility settings…</button>

@@ -70,7 +70,8 @@ function traySnapshot() {
   const rows = (items, opens = true) => items.map(([title, cost], i) =>
     ({ title, amount: '$' + cost.toFixed(2), cost, id: title + i, route: null, opens }));
   return {
-    hidden: false, zoom: 1, amount: '$53.55', burn: null,
+    hidden: false, zoom: 1, amount: '$53.55', burn: null, installedApps: ['codex', 'claude', 'antigravity', 't3code'],
+    period: 'today', caption: 'Today (since 03:00)', axis: ['03:00', '', 'Now'],
     hours: [0, 0, .4, 1.8, 3.1, 2.2, 4.6, 3.9, 1.2, 0, 0, 0, 0, 0, 0, .9, 2.4, 5.2, 6.1, 4.4, 7.3, 3.6, 2.9, 3.55],
     limits: [plan('codex', [limit('5-hour', 31), limit('Weekly', 8)]), plan('claude', [limit('5-hour', 78, 'warning'), limit('Weekly', 41)])],
     groups: [

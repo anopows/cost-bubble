@@ -193,6 +193,9 @@ fn model_prefixes_are_offered_and_do_nothing_until_chosen() {
     assert_eq!(engine.model_prefixes, ["team/"]);
     let offered = engine.registry().choices(&engine.model_prefixes);
     assert_eq!(offered.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["gateway", "local", "team/"]);
+    let with_parents = engine.registry().choices_with_parents(&engine.model_prefix_parents);
+    let team = with_parents.iter().find(|p| p.id == "team/").unwrap();
+    assert_eq!(team.parent_provider.as_deref(), Some("gateway"));
 
     let calls = |engine: &mut SessionEngine| engine.provider_spend("24h").into_iter()
         .map(|s| (s.provider.id, s.calls)).collect::<BTreeMap<_, _>>();
@@ -205,6 +208,10 @@ fn model_prefixes_are_offered_and_do_nothing_until_chosen() {
     engine.provider_overrides.insert("team/".into(), bill(BillingMode::Quota));
     assert_eq!(calls(&mut engine), BTreeMap::from([("gateway".to_string(), 1), ("team/".to_string(), 2)]));
     assert_eq!(engine.registry().choices(&engine.model_prefixes).len(), 3);
+    let _ = engine.daily_activity(now());
+    let with_parents = engine.registry().choices_with_parents(&engine.model_prefix_parents);
+    let team = with_parents.iter().find(|p| p.id == "team/").unwrap();
+    assert_eq!(team.parent_provider.as_deref(), Some("gateway"));
     // A link that leads nowhere puts the models back.
     engine.provider_overrides.insert("team/".into(), ProviderOverride { same_as: Some("gone".into()), ..Default::default() });
     assert_eq!(calls(&mut engine), all);

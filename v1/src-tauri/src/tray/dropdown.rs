@@ -192,9 +192,11 @@ pub struct Preferences {
     fit_titles: bool,
     remember_position: bool,
     antigravity_limits: bool,
+    copilot_limits: bool,
     budgets: std::collections::BTreeMap<String, f64>,
     providers: Vec<cost_bubble_core::ProviderInfo>,
     provider_overrides: std::collections::BTreeMap<String, cost_bubble_core::ProviderOverride>,
+    installed_apps: Vec<String>,
     version: &'static str,
 }
 
@@ -205,10 +207,11 @@ pub fn tray_preferences(state: tauri::State<'_, SharedController>) -> Result<Pre
         fit_titles,
         remember_position,
         antigravity_limits,
+        copilot_limits,
         budgets,
         provider_overrides,
         paths,
-        prefixes,
+        prefix_parents,
     ) = {
         let ctrl = state.0.lock().map_err(|_| "Controller unavailable")?;
         (
@@ -216,22 +219,27 @@ pub fn tray_preferences(state: tauri::State<'_, SharedController>) -> Result<Pre
             ctrl.prefs.fit_titles,
             ctrl.remembers_position(),
             ctrl.prefs.antigravity_limits,
+            ctrl.prefs.copilot_limits,
             ctrl.prefs.budgets.clone(),
             ctrl.prefs.provider_overrides.clone(),
             ctrl.paths.clone(),
-            ctrl.model_prefixes().to_vec(),
+            ctrl.model_prefix_parents().clone(),
         )
     };
     let providers =
-        cost_bubble_core::ProviderRegistry::discover(&paths, &provider_overrides).choices(&prefixes);
+        cost_bubble_core::ProviderRegistry::discover(&paths, &provider_overrides)
+            .choices_with_parents(&prefix_parents);
+    let installed_apps = paths.installed_apps(crate::platform::macos::app_installed);
     Ok(Preferences {
         theme,
         fit_titles,
         remember_position,
         antigravity_limits,
+        copilot_limits,
         budgets,
         providers,
         provider_overrides,
+        installed_apps,
         version: env!("CARGO_PKG_VERSION"),
     })
 }
@@ -301,17 +309,33 @@ pub fn tray_action(app: AppHandle, action: String) {
             if !hide && !ctrl.platform.is_accessibility_trusted() {
                 drop(ctrl);
                 dismiss();
-                let request = if action == "retry_setup" {
+                crate::platform::macos::access_helper::show_access_helper(&handle);
+                // The first request makes macOS list the app, so it only needs switching on.
+                crate::dispatch_action(&handle, if action == "retry_setup" {
                     crate::HudAction::OpenAccessibility
                 } else {
                     crate::HudAction::RequestAccessibility
-                };
-                crate::dispatch_action(&handle, request);
+                });
             }
         });
         return;
     }
     if matches!(action.as_str(), "dismiss" | "open_accessibility" | "quit") {
+        if action == "open_accessibility" {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                dismiss();
+                let untrusted = handle
+                    .try_state::<SharedController>()
+                    .and_then(|s| s.0.lock().ok().map(|c| !c.platform.is_accessibility_trusted()))
+                    .unwrap_or(false);
+                if untrusted {
+                    crate::platform::macos::access_helper::show_access_helper(&handle);
+                }
+            });
+            super::handle_tray_menu_event(&app, &action);
+            return;
+        }
         let _ = app.run_on_main_thread(dismiss);
         super::handle_tray_menu_event(&app, &action);
     }
@@ -337,19 +361,28 @@ struct Group {
 
 #[derive(Serialize)]
 pub struct Snapshot {
+    period: String,
+    caption: String,
+    axis: [String; 3],
+    #[serde(rename = "barLabels", skip_serializing_if = "Vec::is_empty")]
+    bar_labels: Vec<String>,
     amount: String,
     groups: Vec<Group>,
     hours: Vec<f64>,
     limits: Vec<PlanLimits>,
+    #[serde(rename = "inactiveLimits", skip_serializing_if = "Vec::is_empty")]
+    inactive_limits: Vec<String>,
     burn: Burn,
     #[serde(rename = "antigravityLimits")]
     antigravity_limits: bool,
+    #[serde(rename = "installedApps")]
+    installed_apps: Vec<String>,
     hidden: bool,
     zoom: f64,
 }
 
 fn amount(total: &DailyTotal) -> String {
-    if total.partial {
+    if total.partial && total.cost.is_some() {
         format!("≥{}", total.display())
     } else {
         total.display()
@@ -379,16 +412,77 @@ fn snapshot(engine: &mut SessionEngine, hidden: bool, zoom: f64) -> Snapshot {
     snapshot_from_activity(engine, &daily, limits, hidden, zoom)
 }
 
+fn snapshot_for_period(
+    engine: &mut SessionEngine,
+    period: &str,
+    hidden: bool,
+    zoom: f64,
+) -> Snapshot {
+    if !matches!(period, "today" | "7d" | "week" | "month" | "all") {
+        return snapshot(engine, hidden, zoom);
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let activity = engine.period_activity(period, now);
+    let limits = engine.limits(now);
+    build_snapshot(
+        engine,
+        activity.period,
+        activity.caption,
+        activity.axis,
+        activity.bar_labels,
+        &activity.summary,
+        &activity.sessions,
+        activity.bars,
+        activity.total_burn,
+        limits,
+        hidden,
+        zoom,
+    )
+}
+
 fn snapshot_from_activity(
     engine: &mut SessionEngine, daily: &cost_bubble_core::t3_usage::DailyActivity,
     limits: Vec<PlanLimits>, hidden: bool, zoom: f64,
+) -> Snapshot {
+    build_snapshot(
+        engine,
+        "24h".into(),
+        "Last 24 hours".into(),
+        ["24 h ago".into(), "12 h".into(), "Now".into()],
+        Vec::new(),
+        &daily.summary,
+        &daily.sessions,
+        daily.hours.to_vec(),
+        daily.total_burn.clone(),
+        limits,
+        hidden,
+        zoom,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_snapshot(
+    engine: &mut SessionEngine,
+    period: String,
+    caption: String,
+    axis: [String; 3],
+    bar_labels: Vec<String>,
+    summary: &cost_bubble_core::DailySummary,
+    sessions_by_app: &HashMap<&'static str, HashMap<String, Usage>>,
+    hours: Vec<f64>,
+    burn: Burn,
+    limits: Vec<PlanLimits>,
+    hidden: bool,
+    zoom: f64,
 ) -> Snapshot {
     use crate::platform::Provider;
     let mut groups = vec![];
     for app in Provider::ALL {
         let provider = app.as_str();
         let name = app.display_name();
-        let raw = &daily.sessions[provider];
+        let raw = &sessions_by_app[provider];
         let metadata = if provider == "claude" || raw.is_empty() {
             HashMap::new()
         } else {
@@ -406,7 +500,7 @@ fn snapshot_from_activity(
                 titles.insert(chat.id, (chat.title, chat.route));
             }
         }
-        let total = app.daily(&daily.summary);
+        let total = app.daily(summary);
         let rows = sessions
             .into_iter()
             .map(|(id, price)| {
@@ -432,13 +526,27 @@ fn snapshot_from_activity(
             amount: total.map(amount).unwrap_or_else(|| "—".into()),
         });
     }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let inactive_limits = limits
+        .iter()
+        .filter(|p| !crate::controller::is_provider_recently_active(&engine.provider_last_seen, &p.provider, now))
+        .map(|p| p.provider.clone())
+        .collect();
     Snapshot {
-        amount: amount(&daily.summary.total),
+        period,
+        caption,
+        axis,
+        bar_labels,
+        amount: amount(&summary.total),
         groups,
-        hours: daily.hours.to_vec(),
+        hours,
         limits,
-        burn: daily.total_burn.clone(),
+        inactive_limits,
+        burn,
         antigravity_limits: engine.antigravity_allowed,
+        installed_apps: engine.paths.installed_apps(crate::platform::macos::app_installed),
         hidden,
         zoom,
     }
@@ -451,7 +559,11 @@ pub fn access_status(state: tauri::State<'_, SharedController>) -> Result<(bool,
 }
 
 #[tauri::command]
-pub async fn tray_snapshot(state: tauri::State<'_, SharedController>) -> Result<Snapshot, String> {
+pub async fn tray_snapshot(
+    state: tauri::State<'_, SharedController>,
+    period: Option<String>,
+) -> Result<Snapshot, String> {
+    let period = period.unwrap_or_else(|| "today".into());
     let (engine, hidden, zoom) = {
         let ctrl = state.0.lock().map_err(|_| "Controller unavailable")?;
         (
@@ -461,7 +573,9 @@ pub async fn tray_snapshot(state: tauri::State<'_, SharedController>) -> Result<
         )
     };
     tauri::async_runtime::spawn_blocking(move || {
-        crate::controller::read_engine(&engine, |engine| snapshot(engine, hidden, zoom))
+        crate::controller::read_engine(&engine, |engine| {
+            snapshot_for_period(engine, &period, hidden, zoom)
+        })
             .ok_or_else(|| "Reader unavailable".to_owned())
     })
     .await
@@ -489,6 +603,7 @@ mod tests {
         daily.summary = cost_bubble_core::DailySummary {
             codex: Some(total(1.)), claude: Some(total(2.)), antigravity: Some(total(3.)),
             t3code: Some(total(4.)), total: total(10.),
+            today_total: None,
         };
         let tray = snapshot_from_activity(&mut engine, &daily, vec![], false, 1.);
         assert_eq!(tray.groups.iter().map(|g| g.name).collect::<Vec<_>>(),

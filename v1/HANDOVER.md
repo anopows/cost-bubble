@@ -1,5 +1,21 @@
 # Cost Bubble handover
 
+## Billing page, Copilot limits and periods, 24 December 2026
+
+On branch `feat/billing-ui-copilot-limits`, based on `d0049a9`. Local only: not merged, pushed, released or installed. The version stays at 4.4.0.
+
+- **Billing & budgets** replaces the two lists in Settings. Model prefixes sit under the gateway they ran through (`ProviderInfo.parent_provider`).
+- **Copilot limits** (`limits::copilot`), opt-in. Reads the plugin sign-in from `<codex_home>/copilot-auth.json` or the `github-copilot` config folder. Plans billed by tokens show dollars, others a percentage. A budget for Copilot replaces the dollar cap only, so it does nothing on a plan without dollars. A chat billed apart as `copilot/` shows the limit in its chip.
+- **Periods**. The menu bar shows today. The popover has Today, 7d, Week, Month and All. All of them use the same day, which starts at 03:00 (`DAY_START_HOUR`), so Today never exceeds Week. Monthly budgets still use the calendar month, so they can differ slightly from Month. The chip keeps 24 hours.
+- **Alerts**. A provider without a successful call for 30 minutes is gray in the popover and silent in the menu bar.
+- **Installed apps** are found by bundle ID (`macos::app_installed`), not by file name. T3 Code can be `T3 Code (Beta).app` and Codex `ChatGPT.app`.
+- **Partial totals**. `≥` now appears only when a call billed in dollars has no price.
+- **Accessibility helper** (`access_helper.rs`). A small window to drag the app into System Settings. The first request also triggers the macOS prompt, which lists the app so it only needs switching on. The first drag attempt wrote a pasteboard type macOS rejects. The bundle URL now writes the pasteboard itself.
+- **Checks**. Rust workspace tests, TypeScript/Vite build and `tray-smoke.cjs` in Chrome pass. `pocket-smoke.cjs` still stops at the known line 311 and passes when that line is relaxed.
+- **Not checked**. The drag on a build signed with Developer ID, and a live Copilot request. The request now names itself `cost-bubble` instead of GitHub's own client, so confirm GitHub still answers: `cost_bubble_cli --limits copilot`.
+- **Next**. Do those two checks, then release. The menu bar screenshots in the README still show the 24-hour popover.
+- **Open choices**. A setting for the 03:00 start, and reading a `gh` or VS Code keychain sign-in.
+
 ## Published 4.4.0, 23 December 2026
 
 Continue on `main`. [GitHub v4.4.0](https://github.com/anopows/cost-bubble/releases/tag/v4.4.0) and `release/4.4.0` point to metadata commit `1e5ed1b`, built from `18279e3`. [Release notes](../docs/release-4.4.0.md). The feature is described in the next section.

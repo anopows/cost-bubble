@@ -459,6 +459,138 @@ fn antigravity_reading(body: &Value, now: f64) -> Option<Reading> {
     (!windows.is_empty()).then_some(Reading { observed_at: now, windows, credits: false })
 }
 
+fn clean_copilot_host(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .strip_prefix("https://")
+        .or_else(|| raw.trim().strip_prefix("http://"))
+        .unwrap_or_else(|| raw.trim());
+    let host = trimmed.split('/').next().unwrap_or("").trim().trim_end_matches('/');
+    if host.is_empty() || host.eq_ignore_ascii_case("github.com") {
+        None
+    } else {
+        Some(host.to_ascii_lowercase())
+    }
+}
+
+fn copilot_credentials(paths: &AppPaths) -> Option<(String, Option<String>)> {
+    // 1. <codex_home>/copilot-auth.json: { "token": "...", "enterpriseUrl": "..." }
+    let codex_auth = paths.codex_home.join("copilot-auth.json");
+    if let Ok(bytes) = std::fs::read(&codex_auth) {
+        if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+            if let Some(token) = val["token"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                let host = val["enterpriseUrl"]
+                    .as_str()
+                    .or_else(|| val["enterprise_url"].as_str())
+                    .and_then(clean_copilot_host);
+                return Some((token.to_string(), host));
+            }
+        }
+    }
+    // 2. apps.json and hosts.json, written by the Copilot editor plugins.
+    let config = if cfg!(windows) { paths.home.join("AppData").join("Local") } else { paths.home.join(".config") };
+    for name in ["apps.json", "hosts.json"] {
+        let path = config.join("github-copilot").join(name);
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&bytes) else { continue };
+        for (key, entry) in map {
+            if let Some(token) = entry["oauth_token"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                let raw_host = key.split(':').next().unwrap_or("");
+                return Some((token.to_string(), clean_copilot_host(raw_host)));
+            }
+        }
+    }
+    None
+}
+
+pub fn has_copilot_credentials(paths: &AppPaths) -> bool {
+    copilot_credentials(paths).is_some()
+}
+
+fn parse_copilot_reset(data: &Value) -> Option<f64> {
+    if let Some(ts) = data["quota_reset_date_utc"].as_str().and_then(parse_timestamp_str) {
+        return Some(ts);
+    }
+    let date = data["quota_reset_date"].as_str()?.trim();
+    parse_timestamp_str(date).or_else(|| parse_timestamp_str(&format!("{date}T00:00:00Z")))
+}
+
+/// Parse GitHub Copilot's `/copilot_internal/user` response into a Reading.
+pub fn parse_copilot_user(data: &Value, now: f64) -> Option<Reading> {
+    let snap = data.get("quota_snapshots")?.get("premium_interactions")?;
+    if snap["unlimited"].as_bool() == Some(true) {
+        return None;
+    }
+    let resets_at = parse_copilot_reset(data);
+    let token_based = snap["token_based_billing"].as_bool()
+        .or_else(|| data["token_based_billing"].as_bool())
+        .unwrap_or(false);
+    let entitlement = snap["entitlement"].as_f64().filter(|v| v.is_finite() && *v > 0.0);
+    let quota_remaining = snap["quota_remaining"].as_f64().filter(|v| v.is_finite());
+    let percent_remaining = snap["percent_remaining"].as_f64().filter(|v| v.is_finite());
+    let credits_used = snap["credits_used"].as_f64().filter(|v| v.is_finite());
+    let overage_permitted = snap["overage_permitted"].as_bool().unwrap_or(false);
+
+    let (used, dollars) = if token_based {
+        let limit_usd = entitlement.map(|e| e / 100.0);
+        let spent_usd = credits_used
+            .map(|c| c.max(0.0) / 100.0)
+            .or_else(|| entitlement.zip(quota_remaining).map(|(e, r)| (e - r).max(0.0) / 100.0));
+        let used = percent_remaining
+            .map(|p| (100.0 - p).clamp(0.0, 100.0))
+            .or_else(|| {
+                spent_usd
+                    .zip(limit_usd)
+                    .filter(|(_, l)| *l > 0.0)
+                    .map(|(s, l)| (s / l * 100.0).clamp(0.0, 100.0))
+            })?;
+        (used, spent_usd.zip(limit_usd).map(|(s, l)| [s, l]))
+    } else {
+        let used = percent_remaining
+            .map(|p| (100.0 - p).clamp(0.0, 100.0))
+            .or_else(|| {
+                entitlement
+                    .zip(quota_remaining)
+                    .map(|(e, r)| ((e - r).max(0.0) / e * 100.0).clamp(0.0, 100.0))
+            })?;
+        (used, None)
+    };
+
+    Some(Reading {
+        observed_at: now,
+        windows: vec![RawWindow {
+            label: "Monthly".into(),
+            dollars,
+            used,
+            resets_at,
+            seconds: None,
+            group: None,
+        }],
+        credits: overage_permitted,
+    })
+}
+
+/// Opt-in read-only query of GitHub Copilot's monthly allowance using a local token.
+pub fn copilot(paths: &AppPaths, now: f64) -> Result<Option<Reading>, String> {
+    let Some((token, host)) = copilot_credentials(paths) else {
+        return Ok(None);
+    };
+    let url = match host {
+        Some(h) => format!("https://api.{h}/copilot_internal/user"),
+        None => "https://api.github.com/copilot_internal/user".to_string(),
+    };
+    let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(5)).build();
+    let response = agent.get(&url)
+        .set("Accept", "application/json")
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("User-Agent", "cost-bubble")
+        .set("X-GitHub-Api-Version", "2026-08-01")
+        .call()
+        .map_err(|e| e.to_string())?;
+    let body: Value = response.into_json().map_err(|e| e.to_string())?;
+    Ok(parse_copilot_user(&body, now))
+}
+
 /// A monthly budget the user set, for gateways and API keys that report no
 /// limits. Compares it with spend on this machine and never projects ahead.
 pub fn budget(spent: f64, limit: f64, now: f64) -> LimitWindow {
@@ -711,5 +843,88 @@ mod tests {
         assert!(!burn(&[(now, 9.0)], now).hot);
         assert!(burn(&[(now + 5.0, 10.0)], now).hot);
         assert!(!burn(&[(now - 90_000.0, 50.0)], now).hot);
+    }
+
+    #[test]
+    fn copilot_token_based_enterprise_payload() {
+        let now = parse_timestamp_str("2026-12-24T12:00:00Z").unwrap();
+        let payload = json!({
+            "quota_reset_date_utc": "2027-01-01T00:00:00.000Z",
+            "quota_snapshots": {
+                "premium_interactions": {
+                    "token_based_billing": true,
+                    "entitlement": 30000,
+                    "credits_used": 29929,
+                    "percent_remaining": 0.2,
+                    "overage_permitted": true,
+                    "unlimited": false
+                }
+            }
+        });
+        let plan = parse_copilot_user(&payload, now).unwrap().at("copilot", now);
+        assert_eq!(plan.provider, "copilot");
+        assert!(plan.credits);
+        assert_eq!(plan.windows.len(), 1);
+        let w = &plan.windows[0];
+        assert_eq!(w.label, "Monthly");
+        assert_eq!(w.budget, Some([299.29, 300.0]));
+        assert!((w.used - 99.8).abs() < 1e-6);
+        assert_eq!(w.level, Level::Critical);
+        assert_eq!(w.resets_at, parse_timestamp_str("2027-01-01T00:00:00.000Z"));
+    }
+
+    #[test]
+    fn copilot_request_based_payload() {
+        let now = parse_timestamp_str("2026-12-24T12:00:00Z").unwrap();
+        let payload = json!({
+            "quota_reset_date": "2027-01-01",
+            "quota_snapshots": {
+                "premium_interactions": {
+                    "token_based_billing": false,
+                    "percent_remaining": 42.5,
+                    "overage_permitted": false,
+                    "unlimited": false
+                }
+            }
+        });
+        let plan = parse_copilot_user(&payload, now).unwrap().at("copilot", now);
+        assert!(!plan.credits);
+        let w = &plan.windows[0];
+        assert_eq!(w.budget, None);
+        assert!((w.used - 57.5).abs() < 1e-6);
+        assert_eq!(w.level, Level::Ok);
+        assert_eq!(w.resets_at, parse_timestamp_str("2027-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn copilot_discovers_credentials_from_codex_auth_and_apps_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::for_test_home(tmp.path());
+        assert_eq!(copilot_credentials(&paths), None);
+
+        let config = if cfg!(windows) { paths.home.join("AppData").join("Local") } else { paths.home.join(".config") };
+        let cfg_dir = config.join("github-copilot");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("apps.json"),
+            r#"{"github.com:Iv1.abc":{"oauth_token":"ghu_from_apps"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            copilot_credentials(&paths),
+            Some(("ghu_from_apps".to_string(), None))
+        );
+
+        // codex_home/copilot-auth.json takes precedence and supports enterpriseUrl.
+        std::fs::create_dir_all(&paths.codex_home).unwrap();
+        std::fs::write(
+            paths.codex_home.join("copilot-auth.json"),
+            r#"{"token":"ghu_from_codex","enterpriseUrl":"https://ghe.example.com/"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            copilot_credentials(&paths),
+            Some(("ghu_from_codex".to_string(), Some("ghe.example.com".to_string())))
+        );
     }
 }

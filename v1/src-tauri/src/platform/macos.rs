@@ -22,12 +22,30 @@ use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectStat
 use super::{DesktopPlatform, HotkeyAction, PickerStepOutcome, Provider, Rect, Surface};
 
 mod codex_footer;
+pub mod access_helper;
 mod toolbar;
 
 const BUNDLE_T3: &str = "com.t3tools.t3code";
 const BUNDLE_CODEX: &str = "com.openai.codex";
 const BUNDLE_AGY: &str = "com.google.antigravity";
 const BUNDLE_CLAUDE: &str = "com.anthropic.claudefordesktop";
+
+/// Whether macOS knows an app, whatever its file is called.
+pub fn app_installed(app: &str) -> bool {
+    let bundle = match app {
+        "codex" => BUNDLE_CODEX,
+        "claude" => BUNDLE_CLAUDE,
+        "antigravity" => BUNDLE_AGY,
+        "t3code" => BUNDLE_T3,
+        _ => return false,
+    };
+    objc2::rc::autoreleasepool(|_| {
+        objc2_app_kit::NSWorkspace::sharedWorkspace()
+            .URLForApplicationWithBundleIdentifier(&objc2_foundation::NSString::from_str(bundle))
+            .and_then(|url| url.path())
+            .is_some_and(|path| !path.to_string().contains("/.Trash/"))
+    })
+}
 
 type CFTypeRef = *const c_void;
 type CFTypeID = usize;
