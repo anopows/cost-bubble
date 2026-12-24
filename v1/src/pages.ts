@@ -1,5 +1,5 @@
 import { clock, compact, dollars, duration, esc, share, sum } from './format';
-import { hourly, planLabel, readingAge, usedPercent, windowNote } from './limits';
+import { amountLeft, hourly, planLabel, readingAge, windowNote } from './limits';
 import { DisplayRow, Parts, PillState, Point, Timeline } from './types';
 
 export type Part = keyof Parts;
@@ -224,9 +224,9 @@ export function limitRows(s: PillState, ask = false) {
   })));
   const title = plans.length === 1 ? planLabel(plans[0]) + ' limits' : 'Limits';
   return `<section class="limits">${plans.length ? `<h3>${esc(title)}<small>${plans.length === 1 ? esc(readingAge(plans[0])) : ''}</small></h3>
-    <div class="windows">${rows.map(({ plan, w, name }) => `<div class="limit ${w.level}">
-      <div><span>${esc(name)}</span><b>${usedPercent(w)}</b></div>
-      <span class="track"><i style="width:${Math.min(100, w.used)}%"></i></span>
+    <div class="windows">${rows.map(({ plan, w, name }) => `<div class="limit ${w.used >= 100 ? 'spent' : w.level === 'ok' ? '' : 'low'}">
+      <div><span>${esc(name)}</span><b>${amountLeft(w)} left</b></div>
+      <span class="track"><i style="width:${w.used >= 100 ? 0 : Math.max(2, 100 - w.used)}%"></i></span>
       <small>${esc(windowNote(w, plan.credits))}${plans.length > 1 && readingAge(plan) ? ' · ' + readingAge(plan).toLowerCase() : ''}</small></div>`).join('')}</div>` : ''}${quiet}${hot}</section>`;
 }
 

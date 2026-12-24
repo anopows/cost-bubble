@@ -282,7 +282,7 @@ fn call_rates<'a>(model: Option<&str>, speed: &str, catalog: &'a PricingCatalog)
     None
 }
 
-fn write_json_atomic<T: Serialize>(path: &Path, payload: &T) {
+pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, payload: &T) {
     let Some(parent) = path.parent() else { return };
     if fs::create_dir_all(parent).is_err() {
         return;

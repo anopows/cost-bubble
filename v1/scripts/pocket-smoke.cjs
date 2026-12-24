@@ -93,7 +93,7 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
       context: () => { row.contextTokens = 240000; },
       everything: () => { s.limits = critical; row.cacheIdle = true; row.contextTokens = 258400; row.amount = '$1,001.24'; row.partial = true; },
     };
-    const shown = { limit: /92%/, burn: /\$18\/h/, idle: /\+\$1\.36/, low: /19%/, context: /240k/, everything: /92%/ };
+    const shown = { limit: /8% left/, burn: /\$18\/h/, idle: /\+\$1\.36/, low: /19%/, context: /240k/, everything: /8% left/ };
     for (const [name, apply] of Object.entries(states)) {
       for (const width of [310, 233, 139, 60]) {
         reset();
@@ -108,7 +108,7 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
         assert.equal(await chip.locator('.strip-cache').count(), ['limit', 'burn'].includes(name) ? 0 : 1);
       }
     }
-    assert.match(await chip.getAttribute('aria-label'), /≥ \$1,001\.24.*\(100%\).*Cache probably expired.*5-hour, 92% used/);
+    assert.match(await chip.getAttribute('aria-label'), /≥ \$1,001\.24.*\(100%\).*Cache probably expired.*5-hour, 8% left/);
 
     // ---- New chat and startup
     reset();
@@ -286,15 +286,15 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     s.limits = [plan('codex', [limit('5-hour', 100, 'critical', { resetsAt: now() + 3 * 86400 }), limit('Weekly', 41)],
       { credits: true, observedAt: now() - 90000 })];
     await emit();
-    assert.match(await text('.limits'), /25 h ago[^]*100%[^]*On paid credits · resets \w{3} /);
+    assert.match(await text('.limits'), /25 h ago[^]*0% left[^]*On paid credits until \w{3} /);
     s.provider = 't3code';
     s.limits = [plan('claude', [limit('5-hour', 78, 'warning'), limit('Weekly', 41)]), plan('codex', [limit('5-hour', 3), limit('Weekly', 12)]),
       plan('t3code', [limit('Monthly budget', 62, 'warning', { budget: [1240, 2000] })])];
     await emit();
     await check('several plans');
     assert.equal(await p.locator('.limit').count(), 5);
-    assert.match(await text('.limits'), /Claude 5-hour\s*78%[^]*Claude weekly\s*41%[^]*Codex 5-hour\s*3%[^]*Codex weekly\s*12%[^]*\$1,240 of \$2,000/);
-    assert.match(await text('.usage-chip'), /Claude Code\s*78%/);
+    assert.match(await text('.limits'), /Claude 5-hour\s*22% left[^]*Claude weekly\s*59% left[^]*Codex 5-hour\s*97% left[^]*Codex weekly\s*88% left[^]*\$760 left/);
+    assert.match(await text('.usage-chip'), /22% left/);
     // Exhausted 3p pool inside Antigravity must not warn while on a Gemini model,
     // and must warn when on an Antigravity Claude/GPT model.
     s.limits = [plan('antigravity', [
@@ -305,10 +305,10 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     s.activePlan = 'antigravity';
     row.latest.model = 'gemini-4-neon';
     await emit();
-    assert.doesNotMatch(await text('.usage-chip'), /Antigravity\s*100%/);
+    assert.doesNotMatch(await text('.usage-chip'), /0% left/);
     row.latest.model = 'claude-opus-5-5-high';
     await emit();
-    assert.match(await text('.usage-chip'), /Antigravity\s*100%/);
+    assert.match(await text('.usage-chip'), /0% left/);
     s.activePlan = null;
     row.latest.model = 'gpt-6.3-astra';
     s.limits = [plan('claude', [limit('5-hour', 78, 'warning'), limit('Weekly', 41)]), plan('codex', [limit('5-hour', 3), limit('Weekly', 12)]),
@@ -393,7 +393,7 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
       Object.assign(s, { minimized: true, compactWidth: width, zoom, limits: critical });
       await emit();
       await check(['small strip', width]);
-      assert.match(await text('.twin'), /92%/);
+      assert.match(await text('.twin'), /8% left/);
     }
 
     // ---- Bubble on Windows and Linux

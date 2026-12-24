@@ -2,7 +2,7 @@ import { applyAppearance } from './appearance';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { compact, dollars, esc } from './format';
-import { alerting, hourly, planLabel, usedPercent, windowNote } from './limits';
+import { alerting, amountLeft, hourly, planLabel, windowNote } from './limits';
 import { atLeast, header, hitRate, labels, pageBody, selectedRow, View } from './pages';
 import { DisplayRow, PillState, RowPart } from './types';
 
@@ -48,8 +48,8 @@ function pressure(s: PillState): Signal | null {
     const name = planLabel(plan);
     const label = w.label === 'Monthly budget' ? 'Budget' : plans.length > 1 ? name : w.label;
     return {
-      icon: icons.gauge, label, value: usedPercent(w), tone: w.level === 'critical' ? 'critical' : 'caution',
-      text: `${name} ${w.label}, ${usedPercent(w)} used. ${windowNote(w, plan.credits)}`,
+      icon: icons.gauge, label, value: `${amountLeft(w)} left`, tone: 'caution',
+      text: `${name} ${w.label}, ${amountLeft(w)} left. ${windowNote(w, plan.credits)}`,
     };
   }
   return s.burn?.hot ? {

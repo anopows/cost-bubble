@@ -35,7 +35,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     assert.equal(await text('.amount'), '$53.55');
     assert.equal(await p.locator('#chart span').count(), 24);
     assert.match(await p.locator('#chart span').nth(20).getAttribute('title'), /\d\d:\d\d to \d\d:\d\d, \$7\.30/);
-    assert.match((await text('#limits')).replace(/\s+/g, ' '), /Codex 5-hour 31% Weekly 8% Claude 5-hour 78% Resets \d\d:\d\d Weekly 41% Antigravity Turn on 5-hour Weekly/);
+    assert.match((await text('#limits')).replace(/\s+/g, ' '), /Left to spend Codex 92% Dollar value after more use Claude Code 22% Resets \d\d:\d\d Antigravity Turn on/);
     const bottom = () => p.locator('#quit').evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight);
     assert(await bottom());
 
@@ -70,21 +70,21 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
 
     // Antigravity is only read after an explicit yes, and only offered when installed.
     await change(() => { window.snap.installedApps = ['codex', 'claude']; });
-    await p.waitForFunction(() => !document.querySelector('button.plan'));
+    await p.waitForFunction(() => !document.querySelector('button.off'));
     await change(() => { window.snap.installedApps.push('antigravity'); });
-    await p.waitForSelector('button.plan');
+    await p.waitForSelector('button.off');
     const commands = () => p.evaluate(() => window.commands.filter(([, o]) => o?.cmd === 'toggle_antigravity_limits').length);
     await emit('tray-open');
-    await p.waitForSelector('button.plan');
+    await p.waitForSelector('button.off');
     assert(await p.isHidden('#ask'));
-    await p.click('button.plan');
+    await p.click('button.off');
     assert.match(await text('#ask'), /session token[^]*stays on this Mac/);
     await settle();
     assert(await bottom());
     await p.click('#decline');
     assert(await p.isHidden('#ask'));
     assert.equal(await commands(), 0);
-    await p.click('button.plan');
+    await p.click('button.off');
     await p.click('#allow');
     assert.equal(await commands(), 1);
     await p.evaluate(() => { window.snap.antigravityLimits = true; });
@@ -92,24 +92,55 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     await p.waitForSelector('#limits:has-text("Open the app to update")');
     await p.evaluate((l) => { window.snap.limits.push(l); }, plan('antigravity', [limit('5-hour', 13), limit('Weekly', 20)]));
     await emit('tray-data');
-    await p.waitForSelector('#limits:has-text("Weekly 20%")');
-    assert.equal(await p.locator('button.plan').count(), 0);
-    // Its Claude and GPT pool stays folded until opened, also across refreshes.
+    await p.waitForSelector('.plan:has-text("Antigravity") b:text-is("80%")');
+    assert.equal(await p.locator('button.off').count(), 0);
+    // A row opens in place, also across refreshes, and lists the second pool last.
     await p.evaluate((l) => { window.snap.limits[window.snap.limits.length - 1] = l; }, plan('antigravity', [
       limit('5-hour (Gemini)', 6, 'ok', { group: 'gemini' }), limit('Weekly (Gemini)', 47, 'ok', { group: 'gemini' }),
       limit('5-hour (Claude and GPT)', 0, 'ok', { group: '3p' }), limit('Weekly (Claude and GPT)', 50, 'warning', { group: '3p', runsOutAt: now() + 3600 })]));
     await emit('tray-data');
-    await p.waitForSelector('.pool');
-    const agy = async () => (await text('.plan:has(.pool)')).replace(/\s+/g, ' ');
-    assert.match(await agy(), /^Antigravity 5-hour 6% Weekly 47% Claude and GPT 50%$/);
-    if (process.env.TRAY_SHOT) await p.locator('#limits').screenshot({ path: process.env.TRAY_SHOT.replace('.png', '-pool.png') });
-    await p.click('.pool');
-    assert.match(await agy(), /Claude and GPT 5-hour 0% Weekly 50% Runs out about/);
+    const row = (name) => p.locator('.plan', { hasText: name });
+    const read = async (name) => (await row(name).innerText()).replace(/\s+/g, ' ');
+    await row('Antigravity').locator('b:text-is("53%")').waitFor();
+    await row('Antigravity').locator('.left').click();
+    assert.match(await read('Antigravity'), /5-hour 94% resets [\d:]+ Weekly 53% resets [\d:]+ Claude and GPT models 5-hour 100% resets [\d:]+ Weekly 50%/);
     await emit('tray-data');
     await p.waitForTimeout(50);
-    assert.equal(await p.getAttribute('.pool', 'aria-expanded'), 'true');
-    await p.click('.pool');
-    assert.equal(await p.getAttribute('.pool', 'aria-expanded'), 'false');
+    assert.equal(await row('Antigravity').locator('.left').getAttribute('aria-expanded'), 'true');
+    await row('Antigravity').locator('.left').click();
+    assert.equal(await p.locator('.more').count(), 0);
+
+    // Dollars: exact for a budget, rounded for an estimate. The limit that needs attention leads.
+    const before = await p.evaluate(() => structuredClone(window.snap.limits));
+    const worth = (total, spent, points, seconds) => ({ seconds, estimate: { total, spent, points, periods: 1 } });
+    const weekly = (used, more = {}) => limit('Weekly', used, 'ok', { resetsAt: now() + 2.9 * 86400, ...worth(568, 159, 28, 604800), ...more });
+    const money = [
+      plan('claude', [limit('5-hour', 19.1, 'ok', worth(80, 15.3, 19, 18000)), weekly(28)]),
+      plan('codex', [limit('Weekly', 38, 'ok', { resetsAt: now() + 2.3 * 86400, ...worth(1090, 1100, 101, 604800) })]),
+      plan('antigravity', [limit('5-hour', 13), limit('Weekly', 20)]),
+      plan('work', [limit('Monthly budget', 62.4, 'ok', { budget: [312, 500], resetsAt: now() + 7.6 * 86400 })], { displayName: 'Work gateway' }),
+    ];
+    const setLimits = async (l) => { await p.evaluate((l) => { window.snap.limits = l; }, l); await emit('tray-data'); await p.waitForTimeout(50); };
+    await setLimits(money);
+    const all = (await text('#limits')).replace(/\s+/g, ' ');
+    assert.match(all, /^Left to spend Work gateway \$188 \$25 a day until \w{3} \d+ Claude Code \$410 About \$140 a day until \w+ Codex \$680 About \$290 a day until \w+ Antigravity 80%/);
+    assert.doesNotMatch(all, /≈/);
+    if (process.env.TRAY_SHOT) await p.screenshot({ path: process.env.TRAY_SHOT.replace('.png', '-left.png') });
+    await row('Claude Code').locator('.left').click();
+    assert.match(await read('Claude Code'), /5-hour \$65 of about \$80 · resets [\d:]+ Weekly \$410 of about \$570 [^]*Estimate: \$159 at API prices on this computer used 28% of this limit/);
+    await settle();
+    if (process.env.TRAY_SHOT) await p.locator('#limits').screenshot({ path: process.env.TRAY_SHOT.replace('.png', '-open.png') });
+    await row('Claude Code').locator('.left').click();
+    money[0].windows[0] = limit('5-hour', 78, 'warning', worth(80, 62, 78, 18000));
+    money[1] = plan('codex', [weekly(100, { level: 'critical' })], { credits: true });
+    money[3].windows[0] = limit('Monthly budget', 82, 'warning', { budget: [410, 500], resetsAt: now() + 7.6 * 86400 });
+    await setLimits(money);
+    assert.match((await text('#limits')).replace(/\s+/g, ' '), /Work gateway \$90 [^]*Claude Code \$18 Until [\d:]+, then about \$80 more Codex \$0 On paid credits until/);
+    // No limit is ever red, not even a used-up one.
+    const colors = await p.locator('#limits *').evaluateAll((els) => els.flatMap((e) => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]));
+    assert(!colors.some((c) => { const [r, g, b, a = 1] = c.match(/[\d.]+/g).map(Number); return a > 0 && r > 150 && g < 145 && b < 145; }), 'red limit');
+    if (process.env.TRAY_SHOT) await p.screenshot({ path: process.env.TRAY_SHOT.replace('.png', '-low.png') });
+    await setLimits(before);
     // The keyboard shortcut to the chip appears for keyboard users only.
     await p.evaluate(() => { window.focusChip = true; });
     await emit('tray-open');
@@ -179,7 +210,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     const tallest = await settle();
     assert(tallest <= 780, 'height ' + tallest);
     assert(await bottom());
-    assert.match(await text('#limits'), /\$18\/h[^]*On paid credits[^]*25 h ago[^]*Budget 62%[^]*\$1,240 of \$2,000/);
+    assert.match(await text('#limits'), /\$18\/h[^]*Claude Code budget\s*\$760[^]*T3 Code\s*\$176[^]*On paid credits/);
     await p.click('#install');
     assert.deepEqual(await last(), ['install_update', { version: '9.9.10' }]);
     await emit('update-status', { available: '9.9.10', installing: true });

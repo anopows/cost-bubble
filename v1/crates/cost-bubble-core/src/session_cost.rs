@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::codex_sessions::{self, RecentChat};
 use crate::local_database::open_read_only;
+use crate::allowance::{self, History, PlanCall};
 use crate::limits::{self, PlanLimits};
 use crate::local_usage::{self, round_n, DailySummary, SpendDetail, TokenDetail, Usage};
 use crate::paths::AppPaths;
@@ -638,6 +639,9 @@ pub struct SessionEngine {
     pub copilot_allowed: bool,
     copilot_limits: Option<limits::Reading>,
     copilot_at: f64,
+    /// Learns what each limit is worth in dollars.
+    limit_history: History,
+    plan_calls: Vec<PlanCall>,
     lifetimes: Lifetimes,
     lifetimes_at: f64,
     /// Monthly dollars by app, set by the user.
@@ -658,6 +662,7 @@ impl SessionEngine {
     pub fn new(paths: AppPaths, allow_network: bool) -> Self {
         remove_interrupted_writes(&paths.cache_dir);
         let catalog = pricing::load_catalog(&paths.pricing_cache_path(), allow_network, None);
+        let limit_history = History::load(&paths.limit_history_path());
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs_f64())
@@ -675,6 +680,8 @@ impl SessionEngine {
             copilot_allowed: false,
             copilot_limits: None,
             copilot_at: 0.0,
+            limit_history,
+            plan_calls: Vec::new(),
             lifetimes: Lifetimes::default(),
             lifetimes_at: 0.0,
             budgets: BTreeMap::new(),
@@ -754,7 +761,17 @@ impl SessionEngine {
             ("antigravity", self.antigravity_limits.as_ref()),
             ("copilot", self.copilot_limits.as_ref())];
         let mut plans: Vec<_> = readings.into_iter()
-            .filter_map(|(provider, reading)| Some(reading?.at(provider, now)))
+            .filter_map(|(provider, reading)| {
+                let reading = reading?;
+                self.limit_history.observe(provider, reading, &self.plan_calls);
+                let mut plan = reading.at(provider, now);
+                for (w, raw) in plan.windows.iter_mut().zip(&reading.windows) {
+                    if raw.dollars.is_none() {
+                        w.estimate = self.limit_history.estimate(provider, reading.plan.as_deref(), raw);
+                    }
+                }
+                Some(plan)
+            })
             .collect();
         if let Some(&custom_limit) = self.budgets.get("copilot").filter(|b| **b > 0.0) {
             if let Some(plan) = plans.iter_mut().find(|p| p.provider == "copilot") {
@@ -945,6 +962,13 @@ impl SessionEngine {
         }
         let mut daily = t3_usage::daily_activity_from_ledger(&ledger, Some(now), &self.catalog);
         self.expect_idle(daily.sessions.values_mut().flat_map(|m| m.values_mut()));
+        self.plan_calls = ledger.all_calls()
+            .filter(|(_, c)| c.billing == providers::BillingMode::EstimatedUsd)
+            .filter_map(|(app, c)| {
+                let ts = c.ts.filter(|ts| now - ts < allowance::HISTORY_SECONDS)?;
+                Some(allowance::plan_call(c.provider_id.as_deref().unwrap_or(app), &c.model, ts, c.cost(&self.catalog)))
+            })
+            .collect();
         let month = limits::month_start(now);
         self.month_spend = self.budgets.keys()
             .map(|app| (app.clone(), ledger.costs(app, month, &self.catalog).iter().map(|c| c.1).sum()))

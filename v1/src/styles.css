@@ -352,7 +352,7 @@ body {
   stroke-linecap: round;
 }
 .inline .usage-chip .caution { color: var(--alert); }
-.inline .usage-chip .critical { color: var(--red); }
+.inline .usage-chip .critical { color: var(--alert); }
 .inline .usage-chip :is(.caution, .critical) { font-weight: 640; }
 .inline .usage-chip :is(.caution, .critical) small { color: inherit; }
 .inline .usage-chip .strip-tokens:is(.caution, .critical)::after { --meter: currentColor; }
@@ -423,7 +423,7 @@ body {
 .inline .usage-chip[data-size] .pill { padding: .05em .3em; }
 .inline .usage-chip:is([data-size=mini], [data-size=tiny], [data-size=alerts]) .pill { padding: 0; background: none; }
 .composer .strip-cache.caution { color: var(--soft-amber-bright); }
-.composer .strip-cache.critical { color: var(--red); }
+.composer .strip-cache.critical { color: var(--soft-amber-bright); }
 
 .bubble .stack { display: grid; line-height: 1.25; text-align: left; min-width: 0; }
 .bubble .stack > * { white-space: nowrap; justify-self: start; }
@@ -431,7 +431,6 @@ body {
 .pill-shell .bubble .stack button { display: inline-flex; border-radius: 4px; }
 .pill-shell .bubble .stack > span { display: flex; gap: .5em; align-items: baseline; }
 .pill-shell .bubble .alert { gap: .3em; padding: .3em .55em; border-radius: 1em; color: var(--amber); background: color-mix(in srgb, currentColor 14%, transparent); font-weight: 600; }
-.pill-shell .bubble .alert.critical { color: var(--red); }
 .bubble .alert svg { width: 1.15em; height: 1.15em; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 
 /* ---- Panel. A warm color is only ever a lost cache. The other parts share the
@@ -520,8 +519,7 @@ body {
 .limit > div b { flex: none; white-space: nowrap; }
 .track { display: block; height: .4em; border-radius: .2em; background: var(--track); overflow: hidden; }
 .track i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
-.limit.warning .track i { background: var(--warn); }
-.limit.critical .track i { background: var(--red); }
+.limit.low .track i { background: var(--warn); }
 .limit small { display: block; margin-top: .25em; }
 .pocket .limit-off { display: block; width: calc(100% + 1em); margin: .6em -.5em 0; padding: .4em .5em; text-align: left; opacity: .72; }
 .pocket .limit-off:is(:hover, .pointed) { opacity: 1; }
@@ -534,8 +532,8 @@ body {
 .ask-box > div { display: flex; justify-content: flex-end; gap: .4em; }
 .pocket .ask-box button { padding: .28em .65em; border-radius: .35em; background: var(--control-bg); }
 .pocket .ask-box button.allow { background: var(--accent); color: #fff; font-weight: 550; }
-.pocket :is(.warning, .fact.warning span, .limit.warning b, .limit.warning small) { color: var(--warn); }
-.pocket .limit.critical :is(b, small) { color: var(--red); }
+.pocket :is(.warning, .fact.warning span, .limit.low b, .limit.low small) { color: var(--warn); }
+.pocket .limit.spent b { color: var(--quiet); }
 .pocket .note { color: var(--quiet); margin: .55em 0 .2em; font-size: .92em; }
 .pocket .note.warning { color: var(--warn); }
 .pocket :is(.everything, .release) { display: flex; align-items: center; gap: .6em; width: calc(100% + 1em); min-height: 2.5em; margin: .7em -.5em 0; padding: 0 .5em; text-align: left; position: relative; }

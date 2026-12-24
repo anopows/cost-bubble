@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { clock, dollars } from './format';
-import { Burn, hourly, LimitWindow, planLabel, planNames, PlanLimits, readingAge, usedPercent, windowNote } from './limits';
+import { amountLeft, Burn, estimateNote, hourly, isBudget, LimitWindow, planLabel, planNames, PlanLimits, readingAge, refillNote, tightest, windowNote, windowSize } from './limits';
 import './tray.css';
 
 type Provider = keyof typeof planNames;
@@ -120,7 +120,70 @@ function chart(hours: number[], labels?: string[]) {
   );
 }
 
-let otherPoolOpen = false;
+const openPlans = new Set<string>();
+const learns = ['codex', 'claude', 'antigravity'];
+
+function planIcon(parent: HTMLElement, provider: string, budget: boolean) {
+  const app = ['codex', 'claude', 'antigravity', 't3code'].indexOf(provider);
+  if (app >= 0) return parent.append($(`.app[data-id="${app}"] .icon`).cloneNode(true));
+  element(parent, 'span', 'icon').innerHTML = budget
+    ? '<svg class="plain" viewBox="0 0 20 20"><path d="M4.5 5h11A2.5 2.5 0 0 1 18 7.5v6a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 2 13.5v-6A2.5 2.5 0 0 1 4.5 5zM7 5V4a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 13 4v1M2 10h16"/></svg>'
+    : '<svg class="plain" viewBox="0 0 20 20"><path d="M3.5 14.5a7.5 7.5 0 1 1 13 0M10 11.5l3-3.5"/></svg>';
+}
+
+function bar(parent: HTMLElement, w: LimitWindow) {
+  element(element(parent, 'span', 'track'), 'i', '').style.width = (w.used >= 100 ? 0 : Math.max(2, 100 - w.used)) + '%';
+}
+const tone = (w: LimitWindow) => (w.used >= 100 ? 'spent' : w.level === 'ok' ? '' : 'low');
+
+const longest = (windows: LimitWindow[]) => windows.reduce((a, b) => ((b.seconds ?? 0) >= (a.seconds ?? 0) ? b : a));
+
+/** The window to show for a plan: one that needs attention, or the longest. */
+function headline(windows: LimitWindow[], plan: PlanLimits) {
+  const urgent = tightest({ ...plan, windows });
+  if (urgent && urgent.level !== 'ok') return urgent;
+  return longest(windows);
+}
+
+function planRow(box: HTMLElement, plan: PlanLimits, all: LimitWindow[], inactive: boolean, name: string) {
+  // Antigravity has a second pool for Claude and GPT that few people use, and
+  // paid extra usage only matters after the plan itself.
+  const pooled = plan.provider === 'antigravity' && all.some((w) => w.group && w.group !== '3p');
+  const second = all.filter((w) => (pooled && w.group === '3p') || w.label === 'Extra usage');
+  const windows = second.length < all.length ? all.filter((w) => !second.includes(w)) : all;
+  const main = headline(windows, plan);
+  const key = name;
+  const open = openPlans.has(key);
+  const item = element(box, 'div', `plan${inactive ? ' inactive' : ''}${open ? ' open' : ''}`);
+  const row = element(item, 'button', 'left ' + tone(main));
+  row.setAttribute('aria-expanded', String(open));
+  planIcon(row, plan.provider, isBudget(main));
+  element(row, 'span', 'name', name);
+  bar(row, main);
+  element(row, 'b', '', amountLeft(main));
+  const learning = !main.budget && !main.estimate && main.level === 'ok' && learns.includes(plan.provider);
+  element(row, 'small', '', learning ? 'Dollar value after more use' : refillNote(main, longest(windows)) || windowNote(main, plan.credits));
+  row.onclick = () => {
+    if (open) openPlans.delete(key); else openPlans.add(key);
+    if (data) limitsOf(data);
+    [...document.querySelectorAll<HTMLElement>('.left')].find((el) => el.querySelector('.name')?.textContent === name)?.focus();
+  };
+  if (!open) return;
+  const more = element(item, 'div', 'more');
+  const show = (w: LimitWindow) => {
+    const line = element(more, 'div', 'window ' + tone(w));
+    element(line, 'span', '', isBudget(w) ? 'This month' : w.label.replace(/ \(.*\)$/, ''));
+    bar(line, w);
+    element(line, 'b', '', amountLeft(w));
+    element(line, 'small', '', windowSize(w));
+  };
+  windows.forEach(show);
+  const others = second.filter((w) => !windows.includes(w));
+  if (others.some((w) => w.group === '3p')) element(more, 'p', 'pool', 'Claude and GPT models');
+  others.forEach(show);
+  const notes = [isBudget(main) ? 'Counts this computer only.' : estimateNote(main), readingAge(plan) && readingAge(plan) + '.'];
+  if (notes.some(Boolean)) element(more, 'p', '', notes.filter(Boolean).join(' '));
+}
 
 function plans(limits: PlanLimits[], antigravity: string | null, burn?: Burn, inactiveLimits?: string[]) {
   const box = $('#limits');
@@ -131,56 +194,40 @@ function plans(limits: PlanLimits[], antigravity: string | null, burn?: Burn, in
     element(row, 'span', '', 'High burn rate');
     element(row, 'b', '', hourly(burn));
   }
-  if (limits.length || antigravity) element(box, 'div', 'caption', 'Limits');
-  const inactiveSet = new Set(inactiveLimits ?? []);
+  if (limits.length || antigravity) element(box, 'div', 'caption', 'Left to spend');
+  const inactive = new Set(inactiveLimits ?? []);
+  // Budgets are exact and usually the reason to look, so they come first.
   for (const plan of limits) {
-    const row = element(box, 'div', inactiveSet.has(plan.provider) ? 'plan inactive' : 'plan');
-    element(row, 'span', '', !plan.displayName && plan.provider === 'claude' ? 'Claude' : planLabel(plan));
-    const windows = element(row, 'div', 'windows');
-    // Antigravity has a second pool for Claude and GPT that few people use.
-    const folds = plan.provider === 'antigravity' && plan.windows.some((w) => w.group && w.group !== '3p');
-    const other = folds ? plan.windows.filter((w) => w.group === '3p') : [];
-    const show = (w: LimitWindow) => {
-      const cell = element(windows, 'div', 'window ' + w.level);
-      element(element(cell, 'span', 'track'), 'i', '').style.width = Math.min(100, w.used) + '%';
-      const label = w.label === 'Monthly budget' ? 'Budget' : other.length ? w.label.replace(/ \(.*\)$/, '') : w.label;
-      element(cell, 'small', '', `${label} ${usedPercent(w)}`);
-      cell.title = windowNote(w, plan.credits);
-      if (w.level !== 'ok' || w.budget) element(cell, 'small', 'why', cell.title);
-    };
-    plan.windows.filter((w) => !other.includes(w)).forEach(show);
-    if (other.length) {
-      const most = other.reduce((a, b) => (b.used > a.used ? b : a));
-      const toggle = element(windows, 'button', 'pool', `Claude and GPT${otherPoolOpen ? '' : ' ' + usedPercent(most)}`);
-      toggle.setAttribute('aria-expanded', String(otherPoolOpen));
-      toggle.onclick = () => {
-        otherPoolOpen = !otherPoolOpen;
-        plans(limits, antigravity, burn, inactiveLimits);
-        document.querySelector<HTMLElement>('.pool')?.focus();
-      };
-      if (otherPoolOpen) other.forEach(show);
-    }
-    const age = readingAge(plan);
-    if (age) element(windows, 'small', 'age', age);
+    const windows = plan.windows.filter(isBudget);
+    const both = windows.length < plan.windows.length;
+    if (windows.length) planRow(box, plan, windows, inactive.has(plan.provider), planLabel(plan) + (both ? ' budget' : ''));
+  }
+  for (const plan of limits) {
+    const windows = plan.windows.filter((w) => !isBudget(w));
+    if (windows.length) planRow(box, plan, windows, inactive.has(plan.provider), planLabel(plan));
   }
   // Antigravity needs permission first, and has to be running.
   if (antigravity) {
     const ask = antigravity === 'ask';
-    const row = element(box, ask ? 'button' : 'div', 'plan off');
-    const name = element(row, 'span', '', 'Antigravity');
+    const row = element(element(box, 'div', 'plan'), ask ? 'button' : 'div', 'left off');
+    planIcon(row, 'antigravity', false);
+    element(row, 'span', 'name', 'Antigravity');
+    element(row, 'span', 'track');
+    element(row, 'b', '', ask ? 'Turn on' : '');
     if (ask) {
-      element(name, 'small', 'turn-on', 'Turn on');
       row.setAttribute('aria-label', 'Turn on Antigravity limits');
       row.onclick = () => { $('#ask').hidden = !$('#ask').hidden; };
-    }
-    const windows = element(row, 'div', 'windows');
-    for (const label of ['5-hour', 'Weekly']) {
-      const cell = element(windows, 'div', 'window');
-      element(cell, 'span', 'track');
-      element(cell, 'small', '', label);
-    }
-    if (!ask) element(windows, 'small', 'age', antigravity);
+    } else element(row, 'small', '', antigravity);
   }
+}
+
+function limitsOf(data: Snapshot) {
+  const limits = data.limits ?? [];
+  const agInstalled = (data.installedApps ?? []).includes('antigravity');
+  const used = agInstalled && (data.groups.some((g) => g.provider === 'antigravity' && g.rows.length) || data.antigravityLimits);
+  const known = limits.some((l) => l.provider === 'antigravity' && l.windows.some((w) => !w.budget));
+  plans(limits, !used || known ? null : data.antigravityLimits ? 'Open the app to update' : 'ask', data.burn, data.inactiveLimits);
+  if (!agInstalled || known || data.antigravityLimits) $('#ask').hidden = true;
 }
 
 const count = (n: number) => n + (n === 1 ? ' chat' : ' chats');
@@ -235,12 +282,7 @@ function render(snapshot: Snapshot) {
   });
   $('#apps').hidden = data.groups.every((g) => g.amount === '$0.00');
   chart(data.hours, data.barLabels);
-  const limits = data.limits ?? [];
-  const agInstalled = (data.installedApps ?? []).includes('antigravity');
-  const used = agInstalled && (data.groups.some((g) => g.provider === 'antigravity' && g.rows.length) || data.antigravityLimits);
-  const known = limits.some((l) => l.provider === 'antigravity' && l.windows.some((w) => !w.budget));
-  plans(limits, !used || known ? null : data.antigravityLimits ? 'Open the app to update' : 'ask', data.burn, data.inactiveLimits);
-  if (!agInstalled || known || data.antigravityLimits) $('#ask').hidden = true;
+  limitsOf(data);
   if (page === 'details') details(selected);
 }
 

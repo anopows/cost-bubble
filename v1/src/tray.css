@@ -53,29 +53,31 @@ h3 { font-size: 12px; font-weight: 600; margin: 10px 8px 3px; padding-top: 9px; 
 
 #limits { padding: 8px 0 6px; }
 .burn { display: flex; justify-content: space-between; color: var(--warn); margin-bottom: 6px; font-weight: 550; }
-.plan { display: grid; grid-template-columns: 76px 1fr; gap: 10px; margin-top: 7px; }
-.windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(82px, 1fr)); gap: 6px 12px; padding-top: 7px; }
+.plan { margin: 0 -8px; border-radius: 8px; }
+.plan.open { background: var(--raise); margin-top: 3px; margin-bottom: 3px; }
+.left { display: grid; grid-template-columns: 18px minmax(0, 1fr) 72px auto 6px; gap: 0 10px; align-items: center; width: 100%; padding: 5px 8px; border-radius: 8px; }
+.left b, .window b { min-width: 48px; text-align: right; white-space: nowrap; }
+.left .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.left::after { content: '›'; grid-column: 5; grid-row: 1; color: var(--quiet); transition: transform .12s; }
+.left[aria-expanded=true]::after { transform: rotate(90deg); }
+.left small { grid-column: 2 / -1; }
+.left small, .window small { font-size: 11.5px; line-height: 1.35; color: var(--quiet); }
+.icon .plain { fill: none; stroke: var(--quiet); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .track { display: block; height: 5px; border-radius: 3px; background: var(--track); overflow: hidden; }
 .track i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
-.window small { display: block; margin-top: 3px; font-size: 11.5px; line-height: 1.3; color: var(--quiet); }
-.window .why { margin-top: 0; }
-.pool { grid-column: 1 / -1; justify-self: start; margin-left: -4px; padding: 1px 4px; border-radius: 5px; font-size: 11.5px; color: var(--quiet); }
-.pool::before { content: '▸'; display: inline-block; margin-right: 5px; font-size: 9px; }
-.pool[aria-expanded="true"]::before { transform: rotate(90deg); }
-.pool:hover { color: var(--ink); }
-.age { grid-column: 1 / -1; font-size: 11.5px; color: var(--quiet); }
-.window.warning small { color: var(--warn); }
-.window.critical small { color: var(--crit); }
-.window.warning i { background: var(--warn); }
-.window.critical i { background: var(--crit); }
-.plan.inactive .window.warning small, .plan.inactive .window.critical small { color: var(--quiet); }
-.plan.inactive .window.warning i, .plan.inactive .window.critical i { background: var(--quiet); opacity: .55; }
-
-.plan.off > span, .plan.off .window { opacity: .5; }
-button.plan { width: calc(100% + 16px); margin: 3px -8px 0; padding: 4px 8px; align-items: start; }
-button.plan:hover > span, button.plan:hover .window { opacity: .8; }
-.plan.off .turn-on { display: block; font-size: 11.5px; color: var(--accent); }
-.plan.off > span:has(.turn-on) { opacity: 1; color: var(--quiet); }
+.more { padding: 0 24px 8px 36px; }
+.more p { padding: 0; margin-top: 6px; font-size: 11.5px; line-height: 1.35; }
+.window { display: grid; grid-template-columns: minmax(0, 1fr) 72px auto; gap: 0 10px; align-items: center; padding-top: 5px; font-size: 12px; }
+.window small { grid-column: 1 / -1; }
+/* Limits can stay low for days, so nothing here is red. */
+.low b, .left.low small { color: var(--warn); }
+.low .track i { background: var(--warn); }
+.spent b { color: var(--quiet); }
+.inactive .low b, .inactive .left.low small { color: var(--quiet); }
+.inactive .low .track i { background: var(--quiet); opacity: .55; }
+.left.off .icon, .left.off .name { opacity: .5; }
+.left.off b { color: var(--accent); font-weight: 550; }
+div.left.off::after { content: ''; }
 #ask { margin: 8px 8px 4px; padding: 10px; border-radius: 9px; background: var(--raise); }
 #ask p { padding: 0; margin: 3px 0 8px; }
 #ask div { display: flex; justify-content: flex-end; gap: 6px; }
@@ -138,7 +140,7 @@ footer button { display: flex; align-items: center; gap: 7px; padding: 5px 8px; 
 .prefix-item .provider-name { font-size: 12px; height: 22px; }
 .prefix-item .provider-billing { font-size: 11.5px; height: 22px; max-width: 124px; }
 .apps-disclosure { margin-top: 2px; }
-@media (prefers-reduced-motion: reduce) { .toggle, .toggle::before { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .toggle, .toggle::before, .left::after { transition: none; } }
 
 #setup { padding: 10px 10px 6px; }
 #setup h2 { font-size: 17px; font-weight: 620; margin-bottom: 10px; }

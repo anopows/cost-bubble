@@ -1,3 +1,4 @@
+pub mod allowance;
 pub mod antigravity_context;
 pub mod codex_sessions;
 pub mod limits;

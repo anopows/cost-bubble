@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::allowance::Estimate;
 use crate::local_usage::{self, parse_timestamp_str, parse_timestamp_value};
 use crate::AppPaths;
 
@@ -35,6 +36,10 @@ pub struct LimitWindow {
     /// Separate quota pool inside a provider (e.g., Antigravity "gemini" vs "3p").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// Length of the window, when known.
+    pub seconds: Option<f64>,
+    /// What the whole window is worth at API prices, once there is enough usage.
+    pub estimate: Option<Estimate>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -78,6 +83,27 @@ pub fn model_group(provider: &str, model: &str) -> Option<&'static str> {
         }
         _ => None,
     }
+}
+
+impl LimitWindow {
+    /// What is left, in dollars when known: "$188 left" or "8% left".
+    pub fn left(&self) -> String {
+        if let Some([spent, limit]) = self.budget {
+            return format!("${:.0} left", (limit - spent).max(0.0));
+        }
+        if let Some(e) = &self.estimate {
+            return format!("${} left", round_estimate(e.total * (100.0 - self.used) / 100.0));
+        }
+        // Never say nothing is left before the limit is reached.
+        let left = if self.used < 100.0 { (100.0 - self.used).round().max(1.0) } else { 0.0 };
+        format!("{left:.0}% left")
+    }
+}
+
+/// Two leading digits. More would suggest a precision the estimate lacks.
+fn round_estimate(v: f64) -> f64 {
+    let unit = 10f64.powf(v.max(1.0).log10().floor() - 1.0).max(1.0);
+    (v / unit).round() * unit
 }
 
 fn tighter<'a>(a: &'a LimitWindow, b: &'a LimitWindow) -> std::cmp::Ordering {
@@ -143,20 +169,22 @@ impl PlanLimits {
 /// A provider's reading before it is compared with the current time.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reading {
-    observed_at: f64,
-    windows: Vec<RawWindow>,
-    credits: bool,
+    pub(crate) observed_at: f64,
+    pub(crate) windows: Vec<RawWindow>,
+    pub(crate) credits: bool,
+    /// The plan's own name, to notice when it changes.
+    pub(crate) plan: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct RawWindow {
-    label: String,
+pub(crate) struct RawWindow {
+    pub(crate) label: String,
     /// Dollars used and allowed, when the provider reports them.
-    dollars: Option<[f64; 2]>,
-    used: f64,
-    resets_at: Option<f64>,
-    seconds: Option<f64>,
-    group: Option<String>,
+    pub(crate) dollars: Option<[f64; 2]>,
+    pub(crate) used: f64,
+    pub(crate) resets_at: Option<f64>,
+    pub(crate) seconds: Option<f64>,
+    pub(crate) group: Option<String>,
 }
 
 fn window_label(minutes: i64) -> String {
@@ -181,6 +209,8 @@ impl RawWindow {
                 level: Level::Ok,
                 budget: None,
                 group: self.group.clone(),
+                seconds: self.seconds,
+                estimate: None,
             };
         }
         let used = self.used.clamp(0.0, 100.0);
@@ -201,7 +231,7 @@ impl RawWindow {
         } else {
             Level::Ok
         };
-        LimitWindow { label: self.label.clone(), used, resets_at: self.resets_at, runs_out_at, level, budget: self.dollars, group: self.group.clone() }
+        LimitWindow { label: self.label.clone(), used, resets_at: self.resets_at, runs_out_at, level, budget: self.dollars, group: self.group.clone(), seconds: self.seconds, estimate: None }
     }
 }
 
@@ -230,6 +260,12 @@ struct ClaudeState {
 struct ClaudeAccount {
     #[serde(rename = "accountUuid")]
     id: Option<String>,
+    #[serde(rename = "organizationType")]
+    plan: Option<String>,
+    #[serde(rename = "organizationRateLimitTier")]
+    tier: Option<String>,
+    #[serde(rename = "userRateLimitTier")]
+    user_tier: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -251,6 +287,9 @@ pub fn claude(paths: &AppPaths) -> Result<Option<Reading>, ()> {
     let state: ClaudeState = serde_json::from_slice(&bytes).map_err(|_| ())?;
     let Some(usage) = state.usage else { return Ok(None) };
     // Never show one account's limits after switching to another.
+    let plan = state.account.as_ref()
+        .map(|a| [&a.plan, &a.tier, &a.user_tier].into_iter().flatten().map(String::as_str).collect::<Vec<_>>().join("/"))
+        .filter(|p| !p.is_empty());
     let current = state.account.and_then(|a| a.id);
     if usage.account.is_some() && current.is_some() && usage.account != current {
         return Ok(None);
@@ -313,6 +352,7 @@ pub fn claude(paths: &AppPaths) -> Result<Option<Reading>, ()> {
         windows,
         credits: u["extra_usage"]["is_enabled"].as_bool() == Some(true)
             && u["extra_usage"]["spend_limit_reached"].as_bool() != Some(true),
+        plan,
     }))
 }
 
@@ -343,6 +383,7 @@ fn codex_reading(line: &str) -> Option<Reading> {
         observed_at: parse_timestamp_value(event.get("timestamp"))?,
         windows,
         credits: credits["unlimited"].as_bool() == Some(true) || credits["has_credits"].as_bool() == Some(true),
+        plan: limits["plan_type"].as_str().map(str::to_string),
     })
 }
 
@@ -456,7 +497,7 @@ fn antigravity_reading(body: &Value, now: f64) -> Option<Reading> {
         if several { w.label = format!("{} ({name})", w.label); }
         w
     })).collect();
-    (!windows.is_empty()).then_some(Reading { observed_at: now, windows, credits: false })
+    (!windows.is_empty()).then_some(Reading { observed_at: now, windows, credits: false, plan: None })
 }
 
 fn clean_copilot_host(raw: &str) -> Option<String> {
@@ -567,6 +608,7 @@ pub fn parse_copilot_user(data: &Value, now: f64) -> Option<Reading> {
             group: None,
         }],
         credits: overage_permitted,
+        plan: None,
     })
 }
 
@@ -675,6 +717,20 @@ mod tests {
         }
         let end = window(60.0, 2.0, 0.0).runs_out_at.unwrap();
         assert!((end - 1_800_000_000.0 - 12_000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn says_what_is_left_in_dollars_when_known() {
+        let mut w = window(28.0, 2.5, 0.0);
+        assert_eq!(w.left(), "72% left");
+        w.used = 99.7;
+        assert_eq!(w.left(), "1% left");
+        w.used = 28.0;
+        w.estimate = Some(Estimate { total: 568.0, spent: 159.0, points: 28.0, periods: 1 });
+        assert_eq!(w.left(), "$410 left");
+        w.budget = Some([312.4, 500.0]);
+        assert_eq!(w.left(), "$188 left");
+        assert_eq!([0.4, 7.4, 64.6, 1_234.0].map(round_estimate), [0.0, 7.0, 65.0, 1_200.0]);
     }
 
     #[test]

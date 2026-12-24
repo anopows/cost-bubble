@@ -9,6 +9,10 @@ export interface LimitWindow {
   level: Level;
   budget?: [number, number] | null;
   group?: string | null;
+  /** Length of the window. */
+  seconds?: number | null;
+  /** What the whole window is worth at API prices, learned from recorded usage. */
+  estimate?: { total: number; spent: number; points: number; periods: number } | null;
 }
 
 export interface PlanLimits {
@@ -38,8 +42,26 @@ export function planLabel(plan: PlanLimits): string {
   return plan.displayName || planNames[plan.provider as keyof typeof planNames] || plan.provider;
 }
 
-// Never round up to 100% before the limit is reached.
-export const usedPercent = (w: LimitWindow) => (w.used > 99 && w.used < 100 ? 99 : Math.round(w.used)) + '%';
+/** Percent left. Never says nothing is left before the limit is reached. */
+export const percentLeft = (w: LimitWindow) => (w.used >= 100 ? 0 : Math.max(1, Math.round(100 - w.used)));
+
+const whole = (v: number) => '$' + Math.round(v).toLocaleString('en-US');
+/** Two leading digits. More would suggest a precision the estimate lacks. */
+function rounded(v: number) {
+  const unit = Math.max(1, 10 ** (Math.floor(Math.log10(Math.max(v, 1))) - 1));
+  return whole(Math.round(v / unit) * unit);
+}
+export const isBudget = (w: LimitWindow) => w.label === 'Monthly budget';
+/** Only an estimate for a subscription, so its texts say "about". */
+const total = (w: LimitWindow) => w.budget?.[1] ?? w.estimate?.total ?? null;
+const left = (w: LimitWindow) => (w.budget ? Math.max(0, w.budget[0] < w.budget[1] ? w.budget[1] - w.budget[0] : 0)
+  : w.estimate ? w.estimate.total * (1 - Math.min(100, w.used) / 100) : null);
+
+/** $188, or 62% while the dollar value is unknown. */
+export function amountLeft(w: LimitWindow) {
+  const v = left(w);
+  return v === null ? percentLeft(w) + '%' : w.budget ? whole(v) : rounded(v);
+}
 
 const moreUrgent = (a: LimitWindow, b: LimitWindow) =>
   rank[a.level] !== rank[b.level] ? rank[a.level] - rank[b.level] : a.used - b.used;
@@ -108,13 +130,48 @@ export function when(ts: number, now = Date.now() / 1000) {
     : d.toLocaleDateString('en-US', { weekday: 'short' }) + ' ' + time;
 }
 
+const day = (ts: number, now: number) => {
+  const d = new Date(ts * 1000);
+  return ts - now > 6.5 * 86400 ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+    : d.toLocaleDateString('en-US', { weekday: 'long' });
+};
+
+/** One line about how long the rest has to last. */
 export function windowNote(w: LimitWindow, credits = false, now = Date.now() / 1000) {
-  const spent = w.budget ? `$${Math.round(w.budget[0]).toLocaleString('en-US')} of $${Math.round(w.budget[1]).toLocaleString('en-US')}` : '';
-  const reset = w.resetsAt ? 'resets ' + when(w.resetsAt, now) : '';
-  if (w.used >= 100) return [spent || (credits ? 'On paid credits' : 'Limit reached'), reset].filter(Boolean).join(' · ');
-  if (w.runsOutAt && w.level !== 'ok') return [spent, 'Runs out about ' + when(w.runsOutAt, now), spent ? '' : reset].filter(Boolean).join(' · ');
-  if (spent) return [spent, reset].filter(Boolean).join(' · ');
-  return reset ? reset[0].toUpperCase() + reset.slice(1) : 'No active window';
+  const until = w.resetsAt ? when(w.resetsAt, now) : '';
+  if (w.used >= 100) {
+    const state = w.budget ? 'Used up' : credits ? 'On paid credits' : 'Used up';
+    return until ? `${state} until ${until}` : state;
+  }
+  if (w.runsOutAt && w.level !== 'ok') return `Runs out about ${when(w.runsOutAt, now)}${until ? ' · resets ' + until : ''}`;
+  if (!w.resetsAt) return w.budget ? '' : 'Not used since the reset';
+  const days = (w.resetsAt - now) / 86400;
+  const v = left(w);
+  if (v === null || days < 1) return 'Resets ' + until;
+  return w.budget ? `${whole(v / days)} a day until ${day(w.resetsAt, now)}` : `About ${rounded(v / days)} a day until ${day(w.resetsAt, now)}`;
+}
+
+/** A short window refills, as far as the longer one behind it allows. */
+export function refillNote(w: LimitWindow, longer: LimitWindow, now = Date.now() / 1000) {
+  const [here, behind] = [left(w), left(longer)];
+  if (!w.estimate || w.runsOutAt || !w.resetsAt || !w.seconds || w.seconds >= 86400 || here === null || behind === null) return '';
+  const more = Math.min(w.estimate.total, behind - here);
+  return more >= 1 ? `Until ${when(w.resetsAt, now)}, then about ${rounded(more)} more` : '';
+}
+
+/** The size and reset of one window. */
+export function windowSize(w: LimitWindow, now = Date.now() / 1000) {
+  const all = total(w);
+  return [all === null ? '' : w.budget ? 'of ' + whole(all) : 'of about ' + rounded(all),
+    w.resetsAt ? 'resets ' + when(w.resetsAt, now) : ''].filter(Boolean).join(' · ') || 'Not used since the reset';
+}
+
+/** Where an estimate comes from. */
+export function estimateNote(w: LimitWindow) {
+  const e = w.estimate;
+  if (!e) return '';
+  const points = Math.round(e.points);
+  return `Estimate: ${whole(e.spent)} at API prices on this computer used ${points}% ${e.periods > 1 ? `across ${e.periods} periods` : 'of this limit'}.`;
 }
 
 /** Readings only update while the provider runs, so say when one is old. */

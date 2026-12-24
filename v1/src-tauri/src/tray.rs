@@ -110,10 +110,10 @@ pub fn build_tray_menu(
         }
         for plan in &signals.limits {
             let name = if plan.provider == "codex" { "Codex" } else { "Claude Code" };
-            let used: Vec<_> = plan.windows.iter().map(|w| format!("{} {:.0}%", w.label, w.used)).collect();
+            let used: Vec<_> = plan.windows.iter().map(|w| format!("{} {}", w.label, w.left())).collect();
             menu.append(&MenuItem::with_id(
                 app, format!("info_limits_{}", plan.provider),
-                format!("{name} limits used: {}", used.join(" · ")), false, None::<&str>,
+                format!("{name} limits: {}", used.join(" · ")), false, None::<&str>,
             )?)?;
         }
         menu.append(&PredefinedMenuItem::separator(app)?)?;

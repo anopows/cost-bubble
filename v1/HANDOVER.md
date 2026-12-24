@@ -1,5 +1,16 @@
 # Cost Bubble handover
 
+## Left to spend, 24 December 2026
+
+Released in 4.6.0. [Release notes](../docs/release-4.6.0.md).
+
+- **What it does**. The popover's Limits section is now **Left to spend**. Bars, percentages, the chip, the breakdown and the menu bar all show what is left, not what is used.
+- **Dollar estimates** (`allowance.rs`). For Codex, Claude Code and Antigravity, spend at API prices since a window began, divided by the percentage it took. Needs 5 points of a window. Uses the newest periods until they cover 100 points. Kept in `limit-history-v1.json` in the cache folder, by provider, plan, window length and model pool.
+- **Starts over** when the plan name changes or the percentage falls within a window. Skips readings that include a call without a price, and spend after 100%.
+- **Accuracy**. Three past Codex weeks on one plan, nearly all on one model, agreed within 4%. Whether other models use a limit at the same dollar rate is untested.
+- **Design choices by the owner**. No approximate sign: estimates are rounded and the line below says "About". No red for anything that stays, so limits, budgets and a full context are amber, and a used-up limit is gray.
+- **Checks**. Rust workspace tests, TypeScript/Vite build, `tray-smoke.cjs` and `pocket-smoke.cjs` in Chrome pass. The old failure at line 311 is gone, since the chip test no longer expects the app name there.
+
 ## Published 4.5.0 and upgraded this Mac, 24 December 2026
 
 Continue on `main`. [GitHub v4.5.0](https://github.com/anopows/cost-bubble/releases/tag/v4.5.0) and `release/4.5.0` point to metadata commit `b7a8cb0`, built from `82cbbb3`. [Release notes](../docs/release-4.5.0.md). The changes are described in the next section.

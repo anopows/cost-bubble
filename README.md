@@ -30,7 +30,7 @@ Look for an amber triangle, down arrow, moon, gauge or rising line before sendin
 
 <p><img src="docs/readme/warning-context.webp" width="360" alt="Usage chip showing an amber triangle and underline at 238k tokens."></p>
 
-At **90%**, the underline turns amber and a triangle appears beside the token count. Both turn red when you reach the limit. Click the chip and open **Rereading context** to see how full it is.
+At **90%**, the underline turns amber and a triangle appears beside the token count. Click the chip and open **Rereading context** to see how full it is.
 
 ### Low cache reuse
 
@@ -49,9 +49,9 @@ The moon appears once the cached input has probably expired and losing it could 
 
 ### Subscription running out
 
-<p><img src="docs/readme/warning-limit.webp" width="360" alt="Usage chip showing 5-hour 92% in red."></p>
+<p><img src="docs/readme/warning-limit.webp" width="360" alt="Usage chip showing 5-hour $6 left in amber."></p>
 
-A gauge with the percentage used replaces the cache rate when your Codex or Claude Code plan needs attention. It turns amber at **75%** of a 5-hour or weekly window, or from **50%** when your average pace would use up the window before it resets. It turns red at **90%**. The breakdown and the menu always list each window with its reset time. The menu bar adds the percentage used, such as **$63 · 92% used**, while that app has reported usage within the last five hours.
+A gauge with what is left replaces the cache rate when your Codex or Claude Code plan needs attention. It appears once **75%** of a 5-hour or weekly window is used, or from **50%** when your average pace would use up the window before it resets. The breakdown and the menu always list what is left of each window. The menu bar adds it too, such as **$63 · $18 left**, while that app has reported usage within the last five hours. [How the dollar amount is estimated](#left-to-spend).
 
 Readings update while each app runs. Antigravity limits are off until you turn them on in the menu, which asks first. A T3 Code chat shows every limit of each provider it has used.
 
@@ -81,15 +81,21 @@ Press **Esc** to go back.
 
 ### Menu bar
 
-<p><img src="docs/readme/menu.webp" width="324" alt="Menu bar popover showing $53.55 today, totals for four apps and their limits."></p>
+<p><img src="docs/readme/menu.webp" width="324" alt="Menu bar popover showing $53.55 today, totals for four apps, and what is left to spend: $188 of a work budget, $410 for Claude Code, $680 for Codex and 80% for Antigravity."></p>
 
 On macOS, the menu bar shows what you spent today. A day starts at 03:00, so late work stays together. Click it for every app, their limits and Settings, and switch between **Today**, **7d**, **Week**, **Month** and **All**. Point at a bar to see its cost. Click a chat to open it in its app.
 
 A limit you have not used for 30 minutes turns gray and no longer shows a warning in the menu bar.
 
+### Left to spend
+
+**Left to spend** shows what remains of each budget and subscription, and how much a day that allows until the reset. Click a row to see each window and where the amount comes from.
+
+A budget is exact. Subscriptions only report a percentage, so Cost Bubble estimates their dollars. It compares your recorded usage at API prices with the percentage it took, and rounds the result. Until about 5% of a window has been used, and again after you change plans, the row shows a percentage. If you also use the subscription on another computer or on the web, the estimate is too low.
+
 ### Budgets
 
-If you use an API key or a gateway such as LiteLLM, open **Settings** in the menu bar and set a monthly budget for that app. It turns amber at 75% and red at 90%, without guessing when it will run out. It counts this Mac’s usage in the calendar month at API prices, so other machines are not included. Limits that Codex or Claude Code report themselves appear without any setup. Budgets are available on macOS.
+If you use an API key or a gateway such as LiteLLM, open **Settings** in the menu bar and set a monthly budget for that app. It turns amber at 75%, without guessing when it will run out. It counts this Mac’s usage in the calendar month at API prices, so other machines are not included. Limits that Codex or Claude Code report themselves appear without any setup. Budgets are available on macOS.
 
 Cost Bubble also finds custom providers in your Codex and Claude Code settings. Each gateway can have its own budget across every app that uses it. Everything counts at API prices until you say otherwise. Under **Billing & budgets** you can rename one, mark it as **Quota** or **Free** to leave it out of dollar totals, or choose **Same as** when two entries share one budget, for example when one app uses a local proxy and another connects directly. If a gateway names models like `team/model`, you can bill each such group apart.
 
@@ -168,4 +174,4 @@ Cost Bubble reads your local chat logs and estimates costs using public USD API 
 
 ---
 
-[Release notes](docs/release-4.5.0.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)
+[Release notes](docs/release-4.6.0.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)

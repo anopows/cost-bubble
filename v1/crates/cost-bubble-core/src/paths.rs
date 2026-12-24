@@ -153,6 +153,10 @@ impl AppPaths {
         self.cache_dir.join("litellm-pricing.json")
     }
 
+    pub fn limit_history_path(&self) -> PathBuf {
+        self.cache_dir.join("limit-history-v1.json")
+    }
+
     pub fn usage_cache_path(&self) -> PathBuf {
         self.cache_dir.join(format!("usage-v{}.json", crate::local_usage::CACHE_VERSION))
     }

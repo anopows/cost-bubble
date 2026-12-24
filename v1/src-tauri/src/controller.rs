@@ -204,12 +204,10 @@ impl Signals {
             .filter(|(_, w)| w.level > Level::Ok)
             .max_by(|(_, a), (_, b)| a.level.cmp(&b.level).then(a.used.total_cmp(&b.used)));
         if let Some((plan, w)) = tightest {
-            // Never round up to 100% before the limit is reached.
-            let pct = if w.used < 100.0 { w.used.round().min(99.0) } else { 100.0 };
             if self.limits.len() > 1 {
-                return Some(format!("{} {:.0}%", short_plan_name(plan), pct));
+                return Some(format!("{} {}", short_plan_name(plan), w.left()));
             }
-            return Some(format!("{:.0}% used", pct));
+            return Some(w.left());
         }
         self.total_burn.hot.then(|| format!("${:.0}/h", self.total_burn.recent * 4.0))
     }
@@ -2677,7 +2675,7 @@ mod session_tests {
         let now = 1_800_000_000.0;
         let plan = |provider, observed_at, used, level| PlanLimits {
             provider: String::from(provider), display_name: None, observed_at, credits: false,
-            windows: vec![LimitWindow { label: "Weekly".into(), used, resets_at: None, runs_out_at: None, level, budget: None, group: None }],
+            windows: vec![LimitWindow { label: "Weekly".into(), used, resets_at: None, runs_out_at: None, level, budget: None, group: None, seconds: None, estimate: None }],
         };
         let mut s = Signals {
             limits: vec![plan("claude", now, 20.0, Level::Ok)],
@@ -2689,19 +2687,19 @@ mod session_tests {
         s.limits.push(PlanLimits {
             provider: "antigravity".to_string(), display_name: None, observed_at: now, credits: false,
             windows: vec![
-                LimitWindow { label: "5-hour (Gemini)".into(), used: 13.0, resets_at: None, runs_out_at: None, level: Level::Ok, budget: None, group: Some("gemini".into()) },
-                LimitWindow { label: "5-hour (Claude and GPT)".into(), used: 100.0, resets_at: None, runs_out_at: None, level: Level::Critical, budget: None, group: Some("3p".into()) },
+                LimitWindow { label: "5-hour (Gemini)".into(), used: 13.0, resets_at: None, runs_out_at: None, level: Level::Ok, budget: None, group: Some("gemini".into()), seconds: None, estimate: None },
+                LimitWindow { label: "5-hour (Claude and GPT)".into(), used: 100.0, resets_at: None, runs_out_at: None, level: Level::Critical, budget: None, group: Some("3p".into()), seconds: None, estimate: None },
             ],
         });
         assert_eq!(s.alert(now).as_deref(), Some("$18/h"));
         s.limits.push(plan("codex", now, 91.6, Level::Critical));
-        assert_eq!(s.alert(now).as_deref(), Some("Codex 92%"));
+        assert_eq!(s.alert(now).as_deref(), Some("Codex 8% left"));
         assert_eq!(s.alert(now + 6.0 * 3600.0).as_deref(), Some("$18/h"));
         s.total_burn.hot = false;
         assert_eq!(s.alert(now + 6.0 * 3600.0), None);
-        // Single plan keeps the generic "XX% used" format without provider prefix.
+        // Single plan keeps the short "XX% left" format without provider prefix.
         let single = Signals { limits: vec![plan("codex", now, 91.6, Level::Critical)], ..Default::default() };
-        assert_eq!(single.alert(now).as_deref(), Some("92% used"));
+        assert_eq!(single.alert(now).as_deref(), Some("8% left"));
     }
 
     #[test]
@@ -2721,6 +2719,8 @@ mod session_tests {
                 level,
                 budget: None,
                 group: None,
+                seconds: None,
+                estimate: None,
             }],
         };
         let mut s = Signals {
@@ -2758,6 +2758,8 @@ mod session_tests {
                 level,
                 budget: None,
                 group: None,
+                seconds: None,
+                estimate: None,
             }],
         };
         let s = Signals {
@@ -2771,7 +2773,7 @@ mod session_tests {
             ]),
             ..Default::default()
         };
-        assert_eq!(s.alert(now).as_deref(), Some("Copilot 100%"));
+        assert_eq!(s.alert(now).as_deref(), Some("Copilot 0% left"));
     }
 
     #[cfg(target_os = "macos")]
