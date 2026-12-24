@@ -81,7 +81,7 @@ Press **Esc** to go back.
 
 ### Menu bar
 
-<p><img src="docs/readme/menu.webp" width="324" alt="Menu bar popover showing $53.55 in 24 hours, totals for four apps and their limits."></p>
+<p><img src="docs/readme/menu.webp" width="324" alt="Menu bar popover showing $53.55 today, totals for four apps and their limits."></p>
 
 On macOS, the menu bar shows what you spent today. A day starts at 03:00, so late work stays together. Click it for every app, their limits and Settings, and switch between **Today**, **7d**, **Week**, **Month** and **All**. Point at a bar to see its cost. Click a chat to open it in its app.
 
@@ -168,4 +168,4 @@ Cost Bubble reads your local chat logs and estimates costs using public USD API 
 
 ---
 
-[Release notes](docs/release-4.4.0.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)
+[Release notes](docs/release-4.5.0.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)
