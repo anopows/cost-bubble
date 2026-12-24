@@ -94,6 +94,22 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     await emit('tray-data');
     await p.waitForSelector('#limits:has-text("Weekly 20%")');
     assert.equal(await p.locator('button.plan').count(), 0);
+    // Its Claude and GPT pool stays folded until opened, also across refreshes.
+    await p.evaluate((l) => { window.snap.limits[window.snap.limits.length - 1] = l; }, plan('antigravity', [
+      limit('5-hour (Gemini)', 6, 'ok', { group: 'gemini' }), limit('Weekly (Gemini)', 47, 'ok', { group: 'gemini' }),
+      limit('5-hour (Claude and GPT)', 0, 'ok', { group: '3p' }), limit('Weekly (Claude and GPT)', 50, 'warning', { group: '3p', runsOutAt: now() + 3600 })]));
+    await emit('tray-data');
+    await p.waitForSelector('.pool');
+    const agy = async () => (await text('.plan:has(.pool)')).replace(/\s+/g, ' ');
+    assert.match(await agy(), /^Antigravity 5-hour 6% Weekly 47% Claude and GPT 50%$/);
+    if (process.env.TRAY_SHOT) await p.locator('#limits').screenshot({ path: process.env.TRAY_SHOT.replace('.png', '-pool.png') });
+    await p.click('.pool');
+    assert.match(await agy(), /Claude and GPT 5-hour 0% Weekly 50% Runs out about/);
+    await emit('tray-data');
+    await p.waitForTimeout(50);
+    assert.equal(await p.getAttribute('.pool', 'aria-expanded'), 'true');
+    await p.click('.pool');
+    assert.equal(await p.getAttribute('.pool', 'aria-expanded'), 'false');
     // The keyboard shortcut to the chip appears for keyboard users only.
     await p.evaluate(() => { window.focusChip = true; });
     await emit('tray-open');

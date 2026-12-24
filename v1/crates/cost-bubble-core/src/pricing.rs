@@ -47,6 +47,18 @@ const VENDOR_DOT_PREFIXES: &[&str] = &[
     "mistral.",
 ];
 
+/// Names Antigravity records for its own roles, with the model that runs them.
+/// Its records show the worker as "Gemini 4 Hydrogen (Orchestrator)". The
+/// "g1-pro" planner was Argon, which costs the same as its successor Carbon.
+const ANTIGRAVITY_ROLES: &[(&str, &str)] = &[
+    ("gemini-flash-worker-agy", "gemini-4-hydrogen"),
+    ("gemini-pro-orchestrator", "gemini-4-carbon"),
+    ("gemini-pro-orchestrator-neon", "gemini-4-neon"),
+    ("gemini-pro-orchestrator-argon", "gemini-4-argon"),
+    ("gemini-pro-orchestrator-g1-pro", "gemini-4-argon"),
+    ("gemini-4-argon-trial", "gemini-4-argon"),
+];
+
 const TRAILING_TAGS: &[&str] = &["-latest", "-preview", "-exp"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -427,6 +439,9 @@ fn candidates(raw_model: &str) -> Vec<String> {
                 }
             }
         }
+        if let Some((_, model)) = ANTIGRAVITY_ROLES.iter().find(|(role, _)| *role == item) {
+            queue.push_back(model.to_string());
+        }
         // Antigravity also records Flash without an explicit reasoning level.
         // Prefer an exact model price if the catalog has one.
         if item == "gemini-3.8-flash-tiered" {
@@ -654,6 +669,16 @@ pub fn cache_miss_overhead(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn antigravity_roles_use_the_price_of_their_model() {
+        let catalog = load_bundled_snapshot();
+        for (role, model) in ANTIGRAVITY_ROLES {
+            let (a, b) = (lookup(Some(role), &catalog), lookup(Some(model), &catalog));
+            assert!(a.is_some() && a == b, "{role}");
+        }
+        assert!(lookup(Some("gemini-pro-orchestrator-new"), &catalog).is_none());
+    }
 
     #[test]
     fn bundled_snapshot_prices_bedrock_claude_sonnet_5_5() {

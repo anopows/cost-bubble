@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { clock, dollars } from './format';
-import { Burn, hourly, planLabel, planNames, PlanLimits, readingAge, usedPercent, windowNote } from './limits';
+import { Burn, hourly, LimitWindow, planLabel, planNames, PlanLimits, readingAge, usedPercent, windowNote } from './limits';
 import './tray.css';
 
 type Provider = keyof typeof planNames;
@@ -120,6 +120,8 @@ function chart(hours: number[], labels?: string[]) {
   );
 }
 
+let otherPoolOpen = false;
+
 function plans(limits: PlanLimits[], antigravity: string | null, burn?: Burn, inactiveLimits?: string[]) {
   const box = $('#limits');
   box.replaceChildren();
@@ -135,13 +137,28 @@ function plans(limits: PlanLimits[], antigravity: string | null, burn?: Burn, in
     const row = element(box, 'div', inactiveSet.has(plan.provider) ? 'plan inactive' : 'plan');
     element(row, 'span', '', !plan.displayName && plan.provider === 'claude' ? 'Claude' : planLabel(plan));
     const windows = element(row, 'div', 'windows');
-    for (const w of plan.windows) {
+    // Antigravity has a second pool for Claude and GPT that few people use.
+    const folds = plan.provider === 'antigravity' && plan.windows.some((w) => w.group && w.group !== '3p');
+    const other = folds ? plan.windows.filter((w) => w.group === '3p') : [];
+    const show = (w: LimitWindow) => {
       const cell = element(windows, 'div', 'window ' + w.level);
       element(element(cell, 'span', 'track'), 'i', '').style.width = Math.min(100, w.used) + '%';
-      const label = w.label === 'Monthly budget' ? 'Budget' : w.label;
+      const label = w.label === 'Monthly budget' ? 'Budget' : other.length ? w.label.replace(/ \(.*\)$/, '') : w.label;
       element(cell, 'small', '', `${label} ${usedPercent(w)}`);
       cell.title = windowNote(w, plan.credits);
       if (w.level !== 'ok' || w.budget) element(cell, 'small', 'why', cell.title);
+    };
+    plan.windows.filter((w) => !other.includes(w)).forEach(show);
+    if (other.length) {
+      const most = other.reduce((a, b) => (b.used > a.used ? b : a));
+      const toggle = element(windows, 'button', 'pool', `Claude and GPT${otherPoolOpen ? '' : ' ' + usedPercent(most)}`);
+      toggle.setAttribute('aria-expanded', String(otherPoolOpen));
+      toggle.onclick = () => {
+        otherPoolOpen = !otherPoolOpen;
+        plans(limits, antigravity, burn, inactiveLimits);
+        document.querySelector<HTMLElement>('.pool')?.focus();
+      };
+      if (otherPoolOpen) other.forEach(show);
     }
     const age = readingAge(plan);
     if (age) element(windows, 'small', 'age', age);

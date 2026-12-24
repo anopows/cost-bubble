@@ -41,6 +41,8 @@ pub(crate) struct Session {
     evidence: HashMap<&'static str, HashMap<String, Vec<f64>>>,
 }
 
+const EARLY_REQUEST_SECONDS: f64 = 0.25;
+
 impl Session {
     // Only main calls can establish execution. Reserve identified Codex calls for
     // their projected turn so they cannot also satisfy a different, ID-less turn.
@@ -83,7 +85,10 @@ impl Session {
         };
         // A single timestamp proves only that instant. Never reuse a call, even
         // for two attempts with coincident execution windows.
-        let Some(i) = times.iter().position(|&ts| start <= ts && ts <= end) else {
+        // A turn that a finished background task wakes up can send its request
+        // some milliseconds before T3 Code notes the start.
+        let within = |from: f64| times.iter().position(|&ts| from <= ts && ts <= end);
+        let Some(i) = within(start).or_else(|| within(start - EARLY_REQUEST_SECONDS)) else {
             return false;
         };
         times.swap_remove(i);
@@ -1051,6 +1056,26 @@ mod tests {
         assert_eq!(pall.axis[2], "Now");
         assert!((pall.summary.total.cost.unwrap() - 5.0 * unit_cost).abs() < 1e-9);
         assert!((pall.bars.iter().sum::<f64>() - 5.0 * unit_cost).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_request_just_before_its_turn_covers_it_once() {
+        let turn = |start: f64| {
+            let mut turn = t3_sessions::Turn::default();
+            turn.native = Some("n".into());
+            (turn.started, turn.time) = (Some(start), Some(start + 8.0));
+            turn
+        };
+        let session = |ts| {
+            let mut s = Session::default();
+            s.evidence.entry("antigravity").or_default().insert("n".into(), vec![ts]);
+            s
+        };
+        let mut s = session(99.99);
+        assert!(s.covers("antigravity", &turn(100.0)));
+        assert!(!s.covers("antigravity", &turn(100.0)));
+        assert!(!session(99.0).covers("antigravity", &turn(100.0)));
+        assert!(!session(108.1).covers("antigravity", &turn(100.0)));
     }
 
     #[test]
