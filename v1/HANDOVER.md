@@ -1,8 +1,16 @@
 # Cost Bubble handover
 
-## Antigravity pool and dollar-estimate fixes on main, 25 December 2026
+## Published 4.6.1 and upgraded this Mac, 25 December 2026
 
-Continue on `main` (unreleased fixes ahead of `v4.6.0`; this Mac still runs the signed public 4.6.0 until installed/released).
+Continue on `main`. [GitHub v4.6.1](https://github.com/anopows/cost-bubble/releases/tag/v4.6.1) and `release/4.6.1` point to metadata commit `8a11663`, built from `9eb36f2` (containing fix commit `38ec145`). [Release notes](../docs/release-4.6.1.md).
+
+- **CI and signing**. All five [native jobs](https://github.com/anopows/cost-bubble/actions/runs/51778677792) passed on attempt 1. Apple accepted notarization submission `8c5dc0f0-98c2-4cb8-ae86-3aa00d90912c`. All eight uploaded assets and public downloads matched `SHA256SUMS.txt` (`Cost-Bubble-macOS.zip` SHA-256 `9d58a02da06d59d8cd2bd9117c343efcf3c8bd3fa338737e0d5728a66b64eb4f`).
+- **npm**. [release-install.yml run 51780425984](https://github.com/anopows/cost-bubble/actions/runs/51780425984) passed `pack`, all five platform installer jobs, and trusted publication on attempt 1. [npm 4.6.1](https://www.npmjs.com/package/cost-bubble/v/4.6.1) is `latest` (`integrity: sha512-Jzh/5tRIOLDof08aJeszjfqFrUyNTcOqmApCZuebk3f2ai1TMpo5FbXzMILSyLblG2GQbHdvvp6o6XL1qjdvag==`) with SLSA provenance.
+- **This Mac** runs the public `4.6.1` (`~/Applications/Cost Bubble.app`, PID `144`) installed via `npm install -g cost-bubble@latest && cost-bubble install --follow-npm`. `verify-release-app.sh` (`4YJ6CF8CRP`), Gatekeeper (`Notarized Developer ID`), and live `limit-history-v1.json` healing (`3p-weekly` recovered from `$0.53` to `$2.22`) all pass.
+
+## Antigravity pool and dollar-estimate fixes, 25 December 2026
+
+Released in 4.6.1.
 
 - **Antigravity primary pool (`limits.rs`)**. `antigravity_reading` now always keeps the primary Gemini pool even at 0% used so an active secondary pool (`3p`, Claude and GPT) never replaces Gemini as the unlabeled headline Antigravity limit.
 - **Allowance learning (`allowance.rs`)**.
