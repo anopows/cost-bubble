@@ -133,9 +133,17 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     await row('Claude Code').locator('.left').click();
     money[0].windows[0] = limit('5-hour', 78, 'warning', worth(80, 62, 78, 18000));
     money[1] = plan('codex', [weekly(100, { level: 'critical' })], { credits: true });
+    money[2] = plan('antigravity', [
+      limit('5-hour (Gemini)', 0, 'ok', { group: 'gemini', resetsAt: now() + 18000 }),
+      limit('Weekly (Gemini)', 0, 'ok', { group: 'gemini', resetsAt: now() + 3 * 86400 }),
+      limit('Weekly (Claude and GPT)', 99, 'critical', { group: '3p', resetsAt: now() + 4 * 86400, ...worth(4.44, 2.22, 50, 604800) }),
+    ]);
     money[3].windows[0] = limit('Monthly budget', 82, 'warning', { budget: [410, 500], resetsAt: now() + 7.6 * 86400 });
     await setLimits(money);
-    assert.match((await text('#limits')).replace(/\s+/g, ' '), /Work gateway \$90 [^]*Claude Code \$18 Until [\d:]+, then about \$80 more Codex \$0 On paid credits until/);
+    assert.match((await text('#limits')).replace(/\s+/g, ' '), /Work gateway \$90 [^]*Claude Code \$18 Until [\d:]+, then about \$80 more Codex \$0 On paid credits until [^]*Antigravity 100%/);
+    await row('Antigravity').locator('.left').click();
+    assert.match(await read('Antigravity'), /Claude and GPT models Weekly <\$1 of about \$4/);
+    await row('Antigravity').locator('.left').click();
     // No limit is ever red, not even a used-up one.
     const colors = await p.locator('#limits *').evaluateAll((els) => els.flatMap((e) => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]));
     assert(!colors.some((c) => { const [r, g, b, a = 1] = c.match(/[\d.]+/g).map(Number); return a > 0 && r > 150 && g < 145 && b < 145; }), 'red limit');

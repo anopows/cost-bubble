@@ -89,10 +89,18 @@ impl LimitWindow {
     /// What is left, in dollars when known: "$188 left" or "8% left".
     pub fn left(&self) -> String {
         if let Some([spent, limit]) = self.budget {
-            return format!("${:.0} left", (limit - spent).max(0.0));
+            let rem = (limit - spent).max(0.0);
+            if spent < limit && rem.round() < 1.0 {
+                return "<$1 left".into();
+            }
+            return format!("${rem:.0} left");
         }
         if let Some(e) = &self.estimate {
-            return format!("${} left", round_estimate(e.total * (100.0 - self.used) / 100.0));
+            let rem = round_estimate(e.total * (100.0 - self.used) / 100.0);
+            if self.used < 100.0 && rem < 1.0 {
+                return "<$1 left".into();
+            }
+            return format!("${rem} left");
         }
         // Never say nothing is left before the limit is reached.
         let left = if self.used < 100.0 { (100.0 - self.used).round().max(1.0) } else { 0.0 };
@@ -486,12 +494,18 @@ fn antigravity_reading(body: &Value, now: f64) -> Option<Reading> {
         windows.sort_by(|a, b| a.seconds.partial_cmp(&b.seconds).unwrap_or(std::cmp::Ordering::Equal));
         if !windows.is_empty() { groups.push((name.to_string(), windows)); }
     }
-    // Model families have separate allowances. Leave out the ones not in use.
-    if groups.iter().any(|(_, w)| w.iter().any(|w| w.used >= 0.5)) {
-        groups.retain(|(_, w)| w.iter().any(|w| w.used >= 0.5));
-    } else {
-        groups.truncate(1);
-    }
+    // Keep the primary Gemini pool even at 0% so a secondary pool (Claude/GPT)
+    // never replaces it as the headline Antigravity limit. Leave out unused secondary pools.
+    let primary = groups
+        .iter()
+        .position(|(_, w)| w.iter().any(|w| w.group.as_deref() == Some("gemini")))
+        .unwrap_or(0);
+    let mut index = 0;
+    groups.retain(|(_, w)| {
+        let keep = index == primary || w.iter().any(|w| w.used >= 0.5);
+        index += 1;
+        keep
+    });
     let several = groups.len() > 1;
     let windows: Vec<_> = groups.into_iter().flat_map(|(name, windows)| windows.into_iter().map(move |mut w| {
         if several { w.label = format!("{} ({name})", w.label); }
@@ -728,8 +742,14 @@ mod tests {
         w.used = 28.0;
         w.estimate = Some(Estimate { total: 568.0, spent: 159.0, points: 28.0, periods: 1 });
         assert_eq!(w.left(), "$410 left");
+        w.used = 99.95;
+        assert_eq!(w.left(), "<$1 left");
+        w.used = 100.0;
+        assert_eq!(w.left(), "$0 left");
         w.budget = Some([312.4, 500.0]);
         assert_eq!(w.left(), "$188 left");
+        w.budget = Some([499.7, 500.0]);
+        assert_eq!(w.left(), "<$1 left");
         assert_eq!([0.4, 7.4, 64.6, 1_234.0].map(round_estimate), [0.0, 7.0, 65.0, 1_200.0]);
     }
 
@@ -834,13 +854,14 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_names_model_families_only_when_several_are_in_use() {
+    fn antigravity_keeps_primary_pool_and_names_families_when_secondary_is_in_use() {
         let read = |a: f64, b: f64| antigravity_reading(&json!({"response":{"groups":[
             {"displayName":"Gemini Models","buckets":[{"window":"weekly","remainingFraction":a}]},
             {"displayName":"Claude and GPT models","buckets":[{"window":"weekly","remainingFraction":b}]}]}}), 0.0)
             .unwrap().windows.into_iter().map(|w| w.label).collect::<Vec<_>>();
         assert_eq!(read(1.0, 1.0), ["Weekly"]);
-        assert_eq!(read(1.0, 0.7), ["Weekly"]);
+        assert_eq!(read(0.9, 1.0), ["Weekly"]);
+        assert_eq!(read(1.0, 0.7), ["Weekly (Gemini)", "Weekly (Claude and GPT)"]);
         assert_eq!(read(0.9, 0.7), ["Weekly (Gemini)", "Weekly (Claude and GPT)"]);
         assert_eq!(antigravity_reading(&json!({"response":{}}), 0.0), None);
     }

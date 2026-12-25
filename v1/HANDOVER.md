@@ -1,5 +1,17 @@
 # Cost Bubble handover
 
+## Antigravity pool and dollar-estimate fixes on main, 25 December 2026
+
+Continue on `main` (unreleased fixes ahead of `v4.6.0`; this Mac still runs the signed public 4.6.0 until installed/released).
+
+- **Antigravity primary pool (`limits.rs`)**. `antigravity_reading` now always keeps the primary Gemini pool even at 0% used so an active secondary pool (`3p`, Claude and GPT) never replaces Gemini as the unlabeled headline Antigravity limit.
+- **Allowance learning (`allowance.rs`)**.
+  - Allows a 120 s start slack (`ANTIGRAVITY_START_SLACK`, clamped to any earlier period's `at`) for fresh Antigravity windows, since Antigravity stamps calls at request start while `resetTime` is set when the opening request finishes (fixing a missed $1.69 opening Opus call that dropped `3p-weekly` spend from $2.22 to $0.53).
+  - Skips creating empty `Period` rows at `used <= 0%` (outside plan switches) so rolling unused `5-hour` reset times cannot evict all 12 learned history slots.
+  - Requires `spent >= $1` and `total >= $2` before emitting a dollar estimate, preventing contradictory `$1 of about $1` estimates when most usage happened on another machine.
+- **Small-dollar formatting (`limits.ts`, `limits.rs`)**. Never displays `$0` before 100% is reached (`<$1` / `<$1 left`), and shows cents in `estimateNote` when `spent < $10`.
+- **Checks**. Rust workspace tests, `tsc --noEmit && vite build`, `tray-smoke.cjs` and `pocket-smoke.cjs` in Chrome, and live `COST_BUBBLE_NO_NETWORK=1 cost_bubble_cli --limits antigravity` (which kept all four Antigravity windows and recovered `3p-weekly` to `$2.22` / `$4.44`) all passed.
+
 ## Published 4.6.0 and upgraded this Mac, 24 December 2026
 
 Continue on `main`. [GitHub v4.6.0](https://github.com/anopows/cost-bubble/releases/tag/v4.6.0) and `release/4.6.0` point to metadata commit `fedb25d`, built from `fdf8604`. [Release notes](../docs/release-4.6.0.md). The change is described in the next section.

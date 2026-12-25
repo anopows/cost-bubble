@@ -60,7 +60,9 @@ const left = (w: LimitWindow) => (w.budget ? Math.max(0, w.budget[0] < w.budget[
 /** $188, or 62% while the dollar value is unknown. */
 export function amountLeft(w: LimitWindow) {
   const v = left(w);
-  return v === null ? percentLeft(w) + '%' : w.budget ? whole(v) : rounded(v);
+  if (v === null) return percentLeft(w) + '%';
+  if (w.used < 100 && v < 0.5) return '<$1';
+  return w.budget ? whole(v) : rounded(v);
 }
 
 const moreUrgent = (a: LimitWindow, b: LimitWindow) =>
@@ -171,7 +173,8 @@ export function estimateNote(w: LimitWindow) {
   const e = w.estimate;
   if (!e) return '';
   const points = Math.round(e.points);
-  return `Estimate: ${whole(e.spent)} at API prices on this computer used ${points}% ${e.periods > 1 ? `across ${e.periods} periods` : 'of this limit'}.`;
+  const spent = e.spent < 10 ? '$' + e.spent.toFixed(2) : whole(e.spent);
+  return `Estimate: ${spent} at API prices on this computer used ${points}% ${e.periods > 1 ? `across ${e.periods} periods` : 'of this limit'}.`;
 }
 
 /** Readings only update while the provider runs, so say when one is old. */
