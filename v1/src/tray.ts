@@ -213,11 +213,11 @@ function plans(limits: PlanLimits[], antigravity: string | null, burn?: Burn, in
     const ask = antigravity === 'ask';
     const row = element(element(box, 'div', 'plan'), ask ? 'button' : 'div', 'left off');
     planIcon(row, 'antigravity', false);
-    element(row, 'span', 'name', 'Antigravity');
+    element(row, 'span', 'name', planNames.antigravity);
     element(row, 'span', 'track');
     element(row, 'b', '', ask ? 'Turn on' : '');
     if (ask) {
-      row.setAttribute('aria-label', 'Turn on Antigravity limits');
+      row.setAttribute('aria-label', 'Turn on Gemini limits');
       row.onclick = () => { $('#ask').hidden = !$('#ask').hidden; };
     } else element(row, 'small', '', antigravity);
   }
@@ -379,10 +379,10 @@ button('#skip').onclick = () => {
 
 const checked = (id: string, on: boolean) => $(id).setAttribute('aria-checked', String(on));
 const appBudgetNames: [string, string][] = [
-  ['codex', 'Codex'],
-  ['claude', 'Claude Code'],
-  ['antigravity', 'Antigravity'],
-  ['t3code', 'T3 Code'],
+  ['codex', planNames.codex],
+  ['claude', planNames.claude],
+  ['antigravity', planNames.antigravity],
+  ['t3code', planNames.t3code],
 ];
 let refreshBillingSection: (() => void) | null = null;
 

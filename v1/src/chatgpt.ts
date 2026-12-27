@@ -1,8 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { when } from './limits';
 
-type Window = { minutes: number; used: number; resetsAt: number | null };
-type Sample = { plan: string; observedAt: number; windows: Window[] };
+type Window = { baseline: number | null; minutes: number; used: number; resetsAt: number | null };
+type Sample = { localSpend: number | null; plan: string; observedAt: number; windows: Window[] };
 
 function label(minutes: number) {
   if (minutes === 10080) return 'Weekly';
@@ -16,6 +16,23 @@ function change(first: Sample, last: Sample, w: Window) {
   if (!w.resetsAt) return 'Reset unknown';
   const points = Number((w.used - start.used).toFixed(2));
   return points ? points + (points === 1 ? ' point used' : ' points used') : 'No visible change';
+}
+
+// Price the observed local overlap at the rate frozen before Start. Preserve
+// the reported total and never assign an unpriced call or reset to ChatGPT.
+function split(first: Sample, last: Sample, w: Window) {
+  const start = first.windows.find((s) => s.minutes === w.minutes);
+  if (!start || first.plan !== last.plan || !w.resetsAt || start.resetsAt !== w.resetsAt ||
+      start.used > w.used || last.localSpend === 0) return '';
+  if (last.localSpend === null) return 'Split unavailable · unpriced Codex calls';
+  if (!start.baseline) return 'Split unavailable · need more Codex history';
+  const total = w.used - start.used;
+  const local = 100 * last.localSpend / start.baseline;
+  if (w.used === 100 || local > total + 1) return 'Split unavailable · usage does not reconcile';
+  if (total === 0) return '';
+  const codex = Math.min(total, local);
+  const fmt = (v: number) => v < 0.5 ? '<1' : String(Math.round(v));
+  return 'Est. ChatGPT ' + fmt(total - codex) + ' · local Codex ' + fmt(codex);
 }
 
 // The menu webview survives dismissal. Keep only two snapshots, in memory.
@@ -46,7 +63,7 @@ export class ChatgptSession {
     this.error = false;
     this.redraw();
     try {
-      const sample = await invoke<Sample>('chatgpt_quota');
+      const sample = await invoke<Sample>('chatgpt_quota', { since: this.first?.observedAt ?? null });
       this.first ??= sample;
       this.last = sample;
       this.finished = finish;
@@ -99,10 +116,14 @@ export class ChatgptSession {
         const detail = add(panel, 'div', '', 'quota-line detail');
         add(detail, 'span', change(first, last, w));
         if (w.resetsAt) add(detail, 'span', 'Resets ' + when(w.resetsAt, last.observedAt));
+        const attribution = split(first, last, w);
+        if (attribution) add(panel, 'div', attribution, 'quota-split');
       }
-      add(panel, 'p', 'Percentage points across all chats and devices. Small changes may round to zero.');
+      add(panel, 'p', last.localSpend === 0
+        ? 'Percentage points across all devices. No local Codex spend detected.'
+        : 'Estimates in percentage points. Other devices and cloud work count toward ChatGPT.');
     } else {
-      add(panel, 'p', 'Measures the shared allowance across all chats and devices. Your signed-in Codex CLI checks with OpenAI when you start, reopen this menu, refresh or finish, and once a minute while the menu is open.');
+      add(panel, 'p', 'Estimates ChatGPT usage by subtracting local Codex work from the shared allowance. Your signed-in Codex CLI checks with OpenAI when you start, reopen this menu, refresh or finish, and once a minute while the menu is open.');
     }
     if (this.error || this.busy) {
       const status = add(panel, 'p', this.busy ? 'Checking allowance…'

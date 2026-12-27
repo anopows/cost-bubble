@@ -16,6 +16,8 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
         if (cmd === 'tray_preferences') return { theme: 'light', fitTitles: true, rememberPosition: false, antigravityLimits: false, copilotLimits: false, installedApps: window.installed ?? ['codex', 'claude', 'antigravity', 't3code'], budgets: { claude: 2000 }, providers: window.foundProviders, providerOverrides: {}, version: '9.9.9' };
         if (cmd === 'chatgpt_quota') {
           window.quotaReads = (window.quotaReads ?? 0) + 1;
+          if (window.quotaReads === 1) window.startedAt = window.quota.observedAt;
+          if (o.since !== (window.quotaReads === 1 ? null : window.startedAt)) throw new Error('wrong session start');
           if (!window.quota) throw new Error('offline');
           return structuredClone(window.quota);
         }
@@ -40,7 +42,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     assert.equal(await text('.amount'), '$53.55');
     assert.equal(await p.locator('#chart span').count(), 24);
     assert.match(await p.locator('#chart span').nth(20).getAttribute('title'), /\d\d:\d\d to \d\d:\d\d, \$7\.30/);
-    assert.match((await text('#limits')).replace(/\s+/g, ' '), /Left to spend Codex 92% Dollar value after more use Claude Code 22% Resets \d\d:\d\d Antigravity Turn on/);
+    assert.match((await text('#limits')).replace(/\s+/g, ' '), /Left to spend ChatGPT 92% Dollar value after more use Claude 22% Resets \d\d:\d\d Gemini Turn on/);
     const bottom = () => p.locator('#quit').evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight);
     assert(await bottom());
 
@@ -49,29 +51,32 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     await change(() => {
       window.snap.chatgptAvailable = true;
       const t = Date.now() / 1000;
-      window.quota = { observedAt: t, plan: 'plus', windows: [
-        { minutes: 300, used: 31, resetsAt: t + 7200 },
-        { minutes: 10080, used: 8, resetsAt: t + 240000 },
+      window.quota = { observedAt: t, plan: 'plus', localSpend: 0, windows: [
+        { minutes: 300, baseline: 50, used: 31, resetsAt: t + 7200 },
+        { minutes: 10080, baseline: null, used: 8, resetsAt: t + 240000 },
       ] };
     });
     const meter = p.locator('#chatgpt');
     const press = (name) => meter.getByRole('button', { name, exact: true }).click();
     await press('Track ChatGPT session');
-    assert.match(await meter.innerText(), /all chats and devices/);
+    assert.match(await meter.innerText(), /subtracting local Codex work/);
     assert.equal(await p.evaluate(() => window.quotaReads), undefined);
     await press('Start');
     await p.waitForSelector('#chatgpt:has-text("69% left")');
-    assert.doesNotMatch(await text('#limits'), /Codex/);
+    assert.doesNotMatch(await text('#limits'), /ChatGPT/);
     assert.match(await meter.innerText(), /No visible change/);
     await emit('tray-closed');
     await p.evaluate(() => {
       window.quota.observedAt += 600;
+      window.quota.localSpend = 1;
       window.quota.windows[0].used += 4;
       window.quota.windows[1].used += 1;
     });
     await emit('tray-open');
     await p.waitForSelector('#chatgpt:has-text("4 points used")');
     assert.match(await meter.innerText(), /1 point used/);
+    assert.match(await meter.innerText(), /Est. ChatGPT 2 · local Codex 2/);
+    assert.match(await meter.innerText(), /need more Codex history/);
     assert.equal(await text('.amount'), '$53.55');
     await settle();
     if (process.env.QUOTA_SHOT) await p.screenshot({ path: process.env.QUOTA_SHOT });
@@ -85,7 +90,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     });
     await press('Refresh');
     await p.waitForSelector('#chatgpt:has-text("Window changed")');
-    assert.doesNotMatch(await meter.innerText(), /4 points used/);
+    assert.doesNotMatch(await meter.innerText(), /4 points used|Est. ChatGPT/);
     await p.evaluate(() => { window.quota.plan = 'pro'; window.quota.windows.shift(); });
     await press('Finish');
     await p.waitForSelector('#chatgpt:has-text("Session summary")');
@@ -93,11 +98,11 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     assert.doesNotMatch(await meter.innerText(), /1 point used/);
     await emit('tray-open');
     assert.equal(await p.evaluate(() => window.quotaReads), 5);
-    assert.doesNotMatch(await text('#limits'), /Codex/);
+    assert.doesNotMatch(await text('#limits'), /ChatGPT/);
     await press('Clear');
     await change(() => { window.snap.chatgptAvailable = false; });
     await p.waitForSelector('#chatgpt', { state: 'hidden' });
-    assert.match(await text('#limits'), /Codex/);
+    assert.match(await text('#limits'), /ChatGPT/);
     await settle();
 
     // Pointing at a bar shows its cost at once, and leaving restores the axis.
@@ -129,7 +134,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     await change(() => { delete window.snap.inactiveLimits; });
     await p.waitForFunction(() => !document.querySelector('.plan.inactive'));
 
-    // Antigravity is only read after an explicit yes, and only offered when installed.
+    // Gemini is only read after an explicit yes, and only offered when installed.
     await change(() => { window.snap.installedApps = ['codex', 'claude']; });
     await p.waitForFunction(() => !document.querySelector('button.off'));
     await change(() => { window.snap.installedApps.push('antigravity'); });
@@ -153,7 +158,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     await p.waitForSelector('#limits:has-text("Open the app to update")');
     await p.evaluate((l) => { window.snap.limits.push(l); }, plan('antigravity', [limit('5-hour', 13), limit('Weekly', 20)]));
     await emit('tray-data');
-    await p.waitForSelector('.plan:has-text("Antigravity") b:text-is("80%")');
+    await p.waitForSelector('.plan:has-text("Gemini") b:text-is("80%")');
     assert.equal(await p.locator('button.off').count(), 0);
     // A row opens in place, also across refreshes, and lists the second pool last.
     await p.evaluate((l) => { window.snap.limits[window.snap.limits.length - 1] = l; }, plan('antigravity', [
@@ -162,13 +167,13 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     await emit('tray-data');
     const row = (name) => p.locator('.plan', { hasText: name });
     const read = async (name) => (await row(name).innerText()).replace(/\s+/g, ' ');
-    await row('Antigravity').locator('b:text-is("53%")').waitFor();
-    await row('Antigravity').locator('.left').click();
-    assert.match(await read('Antigravity'), /5-hour 94% resets [\d:]+ Weekly 53% resets [\d:]+ Claude and GPT models 5-hour 100% resets [\d:]+ Weekly 50%/);
+    await row('Gemini').locator('b:text-is("53%")').waitFor();
+    await row('Gemini').locator('.left').click();
+    assert.match(await read('Gemini'), /5-hour 94% resets [\d:]+ Weekly 53% resets [\d:]+ Claude and GPT models 5-hour 100% resets [\d:]+ Weekly 50%/);
     await emit('tray-data');
     await p.waitForTimeout(50);
-    assert.equal(await row('Antigravity').locator('.left').getAttribute('aria-expanded'), 'true');
-    await row('Antigravity').locator('.left').click();
+    assert.equal(await row('Gemini').locator('.left').getAttribute('aria-expanded'), 'true');
+    await row('Gemini').locator('.left').click();
     assert.equal(await p.locator('.more').count(), 0);
 
     // Dollars: exact for a budget, rounded for an estimate. The limit that needs attention leads.
@@ -184,14 +189,14 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     const setLimits = async (l) => { await p.evaluate((l) => { window.snap.limits = l; }, l); await emit('tray-data'); await p.waitForTimeout(50); };
     await setLimits(money);
     const all = (await text('#limits')).replace(/\s+/g, ' ');
-    assert.match(all, /^Left to spend Work gateway \$188 \$25 a day until \w{3} \d+ Claude Code \$410 About \$140 a day until \w+ Codex \$680 About \$290 a day until \w+ Antigravity 80%/);
+    assert.match(all, /^Left to spend Work gateway \$188 \$25 a day until \w{3} \d+ Claude \$410 About \$140 a day until \w+ ChatGPT \$680 About \$290 a day until \w+ Gemini 80%/);
     assert.doesNotMatch(all, /≈/);
     if (process.env.TRAY_SHOT) await p.screenshot({ path: process.env.TRAY_SHOT.replace('.png', '-left.png') });
-    await row('Claude Code').locator('.left').click();
-    assert.match(await read('Claude Code'), /5-hour \$65 of about \$80 · resets [\d:]+ Weekly \$410 of about \$570 [^]*Estimate: \$159 at API prices on this computer used 28% of this limit/);
+    await row('Claude').locator('.left').click();
+    assert.match(await read('Claude'), /5-hour \$65 of about \$80 · resets [\d:]+ Weekly \$410 of about \$570 [^]*Estimate: \$159 at API prices on this computer used 28% of this limit/);
     await settle();
     if (process.env.TRAY_SHOT) await p.locator('#limits').screenshot({ path: process.env.TRAY_SHOT.replace('.png', '-open.png') });
-    await row('Claude Code').locator('.left').click();
+    await row('Claude').locator('.left').click();
     money[0].windows[0] = limit('5-hour', 78, 'warning', worth(80, 62, 78, 18000));
     money[1] = plan('codex', [weekly(100, { level: 'critical' })], { credits: true });
     money[2] = plan('antigravity', [
@@ -201,10 +206,10 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     ]);
     money[3].windows[0] = limit('Monthly budget', 82, 'warning', { budget: [410, 500], resetsAt: now() + 7.6 * 86400 });
     await setLimits(money);
-    assert.match((await text('#limits')).replace(/\s+/g, ' '), /Work gateway \$90 [^]*Claude Code \$18 Until [\d:]+, then about \$80 more Codex \$0 On paid credits until [^]*Antigravity 100%/);
-    await row('Antigravity').locator('.left').click();
-    assert.match(await read('Antigravity'), /Claude and GPT models Weekly <\$1 of about \$4/);
-    await row('Antigravity').locator('.left').click();
+    assert.match((await text('#limits')).replace(/\s+/g, ' '), /Work gateway \$90 [^]*Claude \$18 Until [\d:]+, then about \$80 more ChatGPT \$0 On paid credits until [^]*Gemini 100%/);
+    await row('Gemini').locator('.left').click();
+    assert.match(await read('Gemini'), /Claude and GPT models Weekly <\$1 of about \$4/);
+    await row('Gemini').locator('.left').click();
     // No limit is ever red, not even a used-up one.
     const colors = await p.locator('#limits *').evaluateAll((els) => els.flatMap((e) => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]));
     assert(!colors.some((c) => { const [r, g, b, a = 1] = c.match(/[\d.]+/g).map(Number); return a > 0 && r > 150 && g < 145 && b < 145; }), 'red limit');
@@ -279,7 +284,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     const tallest = await settle();
     assert(tallest <= 780, 'height ' + tallest);
     assert(await bottom());
-    assert.match(await text('#limits'), /\$18\/h[^]*Claude Code budget\s*\$760[^]*T3 Code\s*\$176[^]*On paid credits/);
+    assert.match(await text('#limits'), /\$18\/h[^]*Claude budget\s*\$760[^]*T3 Code\s*\$176[^]*On paid credits/);
     await p.click('#install');
     assert.deepEqual(await last(), ['install_update', { version: '9.9.10' }]);
     await emit('update-status', { available: '9.9.10', installing: true });
@@ -292,19 +297,19 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     await p.waitForSelector('#billing input');
     assert((await settle()) <= 780);
     // Apps with a budget come first. The others wait behind one row.
-    assert(await p.isHidden('[aria-label^="Codex"]'));
+    assert(await p.isHidden('[aria-label^="ChatGPT"]'));
     await p.click('.apps-disclosure summary');
     assert.equal(await p.locator('#billing input').count(), 4);
     assert(await p.isHidden('#copilot-setting'));
-    assert.equal(await p.inputValue('[aria-label^="Claude Code"]'), '2000');
+    assert.equal(await p.inputValue('[aria-label^="Claude"]'), '2000');
     assert.equal(await p.getAttribute('[data-theme=light]', 'aria-pressed'), 'true');
     assert.equal(await p.getAttribute('#fit', 'aria-checked'), 'true');
-    await p.fill('[aria-label^="Codex"]', '$1,500');
+    await p.fill('[aria-label^="ChatGPT"]', '$1,500');
     await p.keyboard.press('Enter');
     assert.deepEqual(await last(), ['set_budget', { provider: 'codex', amount: 1500 }]);
-    await p.fill('[aria-label^="Codex"]', 'abc');
+    await p.fill('[aria-label^="ChatGPT"]', 'abc');
     await p.keyboard.press('Enter');
-    assert.equal(await p.getAttribute('[aria-label^="Codex"]', 'aria-invalid'), 'true');
+    assert.equal(await p.getAttribute('[aria-label^="ChatGPT"]', 'aria-invalid'), 'true');
     assert.deepEqual(await last(), ['set_budget', { provider: 'codex', amount: 1500 }]);
     for (const [selector, cmd] of [['[data-theme=dark]', 'theme_dark'], ['#remember', 'toggle_remember_position'], ['#fit', 'toggle_fit'], ['#antigravity', 'toggle_antigravity_limits'],
       ['#show', 'toggle_hud_visible'], ['#plus', 'zoom_step'], ['#scale', 'zoom_reset'], ['#reset', 'reset_position']]) {
@@ -323,7 +328,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     // Providers found in local configs
     assert.equal(await p.locator('.provider-card').count(), 0);
     await p.evaluate(() => { window.installed = ['codex', 'claude', 'copilot']; window.foundProviders = [
-      { id: 'claude', displayName: 'Claude Code', discoveredName: 'Claude Code', source: 'claude_settings', billingMode: 'estimatedUsd' },
+      { id: 'claude', displayName: 'Claude', discoveredName: 'Claude', source: 'claude_settings', billingMode: 'estimatedUsd' },
       { id: 'gateway', displayName: 'Acme', discoveredName: 'Acme', source: 'codex_config', billingMode: 'estimatedUsd' },
       { id: 'team/', displayName: 'team/', source: 'model_prefix', billingMode: 'estimatedUsd', parentProvider: 'gateway' },
       { id: 'local', displayName: 'Local', discoveredName: 'Local', source: 'codex_config', billingMode: 'free' },
@@ -335,9 +340,9 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     assert.equal(await p.locator('[aria-label^="T3 Code"]').count(), 0);
     const saved = () => p.evaluate(() => window.commands.findLast(([cmd]) => cmd === 'set_provider_override')[1]);
     const budgets = () => p.locator('.budget-subrow input').evaluateAll((all) => all.map((e) => e.getAttribute('aria-label').replace(' monthly budget in dollars', '')));
-    assert.deepEqual(await budgets(), ['Claude Code', 'Acme']);
+    assert.deepEqual(await budgets(), ['Claude', 'Acme']);
     await p.selectOption('[aria-label="local billing"]', 'estimatedUsd');
-    assert.deepEqual(await budgets(), ['Claude Code', 'Acme', 'Local']);
+    assert.deepEqual(await budgets(), ['Claude', 'Acme', 'Local']);
     await p.selectOption('[aria-label="claude billing"]', 'same:gateway');
     assert.deepEqual(await saved(), { provider: 'claude', overrideCfg: { sameAs: 'gateway' } });
     assert.equal(await p.inputValue('[aria-label="claude billing"]'), 'same:gateway');

@@ -44,9 +44,9 @@ impl Provider {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            Self::Codex => "Codex",
-            Self::Claude => "Claude Code",
-            Self::Antigravity => "Antigravity",
+            Self::Codex => "ChatGPT",
+            Self::Claude => "Claude",
+            Self::Antigravity => "Gemini",
             Self::T3Code => cost_bubble_core::t3_sessions::DISPLAY_NAME,
         }
     }

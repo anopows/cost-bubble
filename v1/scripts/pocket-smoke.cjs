@@ -293,7 +293,7 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     await emit();
     await check('several plans');
     assert.equal(await p.locator('.limit').count(), 5);
-    assert.match(await text('.limits'), /Claude 5-hour\s*22% left[^]*Claude weekly\s*59% left[^]*Codex 5-hour\s*97% left[^]*Codex weekly\s*88% left[^]*\$760 left/);
+    assert.match(await text('.limits'), /Claude 5-hour\s*22% left[^]*Claude weekly\s*59% left[^]*ChatGPT 5-hour\s*97% left[^]*ChatGPT weekly\s*88% left[^]*\$760 left/);
     assert.match(await text('.usage-chip'), /22% left/);
     // Exhausted 3p pool inside Antigravity must not warn while on a Gemini model,
     // and must warn when on an Antigravity Claude/GPT model.
@@ -316,9 +316,9 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
     await emit();
     s.breakdown.timeline.providers = ['claude', 'codex', 'antigravity'];
     await emit();
-    assert.match(await text('.limits'), /Antigravity limits are off/);
+    assert.match(await text('.limits'), /Gemini limits are off/);
     await p.click('.limit-off');
-    assert.match(await text('.ask-box'), /Show Antigravity limits\?/);
+    assert.match(await text('.ask-box'), /Show Gemini limits\?/);
     await p.click('[data-ask=decline]');
     assert.equal(await p.locator('.ask-box').count(), 0);
     await clear();
@@ -376,7 +376,7 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
       await emit();
       await check('strip');
       assert.match(await text('.twin'), /\$6\.40[^]*\$28\.90 24h[^]*142k \/ 258k[^]*55%[^]*Cache 96%/);
-      for (const [part, expected] of [['tokens', /Context now/], ['cache', /Cache lasts about/], ['price', /\$18\.90 all time/], ['today', /Codex chats/]]) {
+      for (const [part, expected] of [['tokens', /Context now/], ['cache', /Cache lasts about/], ['price', /\$18\.90 all time/], ['today', /ChatGPT chats/]]) {
         await select(`.twin [data-part="${part}"]`, 'a', part);
         assert.match(await text('.pocket'), expected);
         assert.equal(await p.locator(`.twin [data-part="${part}"]`).getAttribute('aria-pressed'), 'true');

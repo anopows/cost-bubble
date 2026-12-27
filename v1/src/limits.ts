@@ -30,9 +30,9 @@ export interface Burn {
 }
 
 export const planNames = {
-  codex: 'Codex',
-  claude: 'Claude Code',
-  antigravity: 'Antigravity',
+  codex: 'ChatGPT',
+  claude: 'Claude',
+  antigravity: 'Gemini',
   t3code: 'T3 Code',
   copilot: 'GitHub Copilot',
 };

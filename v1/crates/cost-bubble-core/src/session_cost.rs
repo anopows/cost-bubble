@@ -950,6 +950,38 @@ impl SessionEngine {
         report
     }
 
+    /// Re-read the local ledger after the account snapshot, including helpers
+    /// and Codex calls owned by T3. Never take a delta of rolling daily totals.
+    pub fn codex_session_spend(&self, since: f64, until: f64) -> Option<f64> {
+        let registry = self.registry();
+        let ledger = t3_usage::Ledger::read(&self.paths, None, Some("codex"), &registry);
+        let mut spend = 0.0;
+        for (app, c) in ledger.all_calls() {
+            if c.billing != providers::BillingMode::EstimatedUsd || registry.plan_id(app, c) != "codex"
+                || !c.ts.is_some_and(|t| since < t && t <= until) {
+                continue;
+            }
+            spend += c.cost(&self.catalog)?;
+        }
+        Some(spend)
+    }
+
+    /// Freeze the dollar value of each window before the measured interval.
+    /// Learning from the interval itself would treat ChatGPT spending as Codex.
+    pub fn codex_baseline(&self, plan: &str, minutes: u64, reset: Option<i64>, used: f64,
+                          now: f64) -> Option<f64> {
+        let seconds = minutes as f64 * 60.0;
+        let end = reset? as f64;
+        if seconds > allowance::HISTORY_SECONDS || end <= now || used >= 100.0 { return None; }
+        let local_spend = self.codex_session_spend(end - seconds, now)?;
+        let window = limits::RawWindow {
+            label: String::new(), dollars: None, used, seconds: Some(seconds),
+            resets_at: Some(end), group: None,
+        };
+        allowance::window_value(local_spend, used)
+            .or_else(|| self.limit_history.estimate("codex", Some(plan), &window).map(|e| e.total))
+    }
+
     pub fn daily_activity(&mut self, now: f64) -> t3_usage::DailyActivity {
         let _ = self.catalog();
         let registry = self.registry();
@@ -966,7 +998,7 @@ impl SessionEngine {
             .filter(|(_, c)| c.billing == providers::BillingMode::EstimatedUsd)
             .filter_map(|(app, c)| {
                 let ts = c.ts.filter(|ts| now - ts < allowance::HISTORY_SECONDS)?;
-                Some(allowance::plan_call(c.provider_id.as_deref().unwrap_or(app), &c.model, ts, c.cost(&self.catalog)))
+                Some(allowance::plan_call(registry.plan_id(app, c), &c.model, ts, c.cost(&self.catalog)))
             })
             .collect();
         let month = limits::month_start(now);
@@ -1112,6 +1144,33 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn codex_interval_counts_native_openai_once_and_excludes_gateways() {
+        let tmp = TempDir::new().unwrap();
+        let paths = AppPaths::for_test_home(tmp.path());
+        let now = 1_800_000_000;
+        for (i, provider) in ["openai", "gateway"].into_iter().enumerate() {
+            let id = format!("019d0000-0000-7000-8000-00000000009{i}");
+            let path = paths.codex_home.join(format!("sessions/2026/12/23/rollout-2026-12-23T12-00-00-{id}.jsonl"));
+            let mut events = vec![serde_json::json!({"type":"session_meta","payload":{
+                "id":id,"model_provider":provider}})];
+            for offset in [0, 10, 20] {
+                let ts = chrono::DateTime::from_timestamp(now + offset, 0).unwrap().to_rfc3339();
+                events.push(serde_json::json!({"timestamp":ts,"type":"token_usage_record","payload":{
+                    "response_id":format!("resp-{i}-{offset}"),"model":"gpt-5.4",
+                    "usage":{"input_tokens":10000,"output_tokens":1000}}}));
+            }
+            write_file(&path, &events.iter().map(serde_json::Value::to_string).collect::<Vec<_>>().join("\n"));
+        }
+        let engine = SessionEngine::new(paths, false);
+        let start = now as f64;
+        let one = crate::pricing::cost_split(Some("gpt-5.4"),10000,1000,0,0,0,"standard",&engine.catalog).unwrap().0;
+        assert!(one > 0.);
+        assert_eq!(engine.codex_session_spend(start, start + 10.), Some(one));
+        assert_eq!(engine.codex_session_spend(start, start + 9.), Some(0.));
+        assert_eq!(engine.codex_session_spend(start, start + 20.), Some(2. * one));
     }
 
     #[test]

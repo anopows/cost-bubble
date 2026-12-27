@@ -1,13 +1,12 @@
 # Cost Bubble handover
 
-## Unreleased ChatGPT session meter, 27 December 2026
+## 4.7.0 release candidate, 27 December 2026
 
-On `main` in `~/work/cost-bubble/v1`. The installed and published version remains 4.6.1.
+Continue on `main` in `~/work/cost-bubble/v1`. [Release notes](../docs/release-4.7.0.md). Provider names changed to ChatGPT, Claude and Gemini. IDs and saved settings are unchanged.
 
-- **macOS menu**. Choose **Track ChatGPT session → Start**, then **Finish**. `src/chatgpt.ts` keeps two account snapshots in the menu webview. The live panel temporarily replaces the Codex subscription row until cleared. Local budgets, dollar estimates in the engine and the chat ledger are unchanged.
-- **Source**. `src-tauri/src/tray/chatgpt.rs` uses the bundled CLI in /Applications/ChatGPT.app or /Applications/Codex.app, with a 12-second timeout. The CLI handles sign-in and calls `account/rateLimits/read`. No automatic checks before Start or while the menu is closed. `COST_BUBBLE_NO_NETWORK` disables this feature.
-- **Attribution**. A separate read-only probe of `account/usage/read` returned no thread breakdown for three ChatGPT conversation IDs or a Codex control. The meter reports the shared change including other devices. It does not identify individual chat costs. Avoid switching accounts during measurement.
-- **Checks**. Rust workspace tests, the separately invoked ignored `live_chatgpt_quota` test with the installed CLI, TypeScript/Vite and Chrome tray smoke passed. Chrome used synthetic data, including resets, a plan change and a failed finish. Next, compare a quiet solo reasoning session with Settings → Usage in ChatGPT. The separate arm64 preview passed signature verification and the bundle self-check. It shares preferences and caches with the installed app. The signed release app has not been updated.
+- **macOS**. Track ChatGPT session → Start → Finish. `src-tauri/src/tray/chatgpt.rs` requests only account limits through the signed-in bundled CLI. `src/chatgpt.ts` stores two readings in memory. No automatic checks before Start or while the menu is closed. `COST_BUBBLE_NO_NETWORK` disables it.
+- **Overlap**. A read-only probe of `account/usage/read` returned no per-thread breakdown. `session_cost.rs` freezes a pre-session dollar value for each window, then re-reads deduplicated local Codex calls in the measured interval. Native `openai` calls now contribute to plan history. Local dollar totals stay separate. The remainder can include other devices, different model rates and cloud work. Avoid account switches. Compare a solo reasoning session against Settings → Usage to assess accuracy.
+- **Checks**. The live CLI test found both window baselines and priced local overlap. The fixture test checks interval boundaries and excludes third-party gateways.
 
 ## Published 4.6.1 and upgraded this Mac, 25 December 2026
 

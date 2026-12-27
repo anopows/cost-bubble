@@ -83,6 +83,8 @@ Press **Esc** to go back.
 
 <p><img src="docs/readme/menu.webp" width="324" alt="Menu bar popover showing $53.55 today, totals for four apps, and what is left to spend: $188 of a work budget, $410 for Claude Code, $680 for Codex and 80% for Antigravity."></p>
 
+The provider names **ChatGPT**, **Claude** and **Gemini** refer to local activity in Codex, Claude Code and Antigravity. T3 Code keeps its own row.
+
 On macOS, the menu bar shows what you spent today. A day starts at 03:00, so late work stays together. Click it for every app, their limits and Settings, and switch between **Today**, **7d**, **Week**, **Month** and **All**. Point at a bar to see its cost. Click a chat to open it in its app.
 
 A limit you have not used for 30 minutes turns gray and no longer shows a warning in the menu bar.
@@ -97,7 +99,7 @@ A budget is exact. Subscriptions only report a percentage, so Cost Bubble estima
 
 Choose **Track ChatGPT session → Start** in the menu bar before chatting. Choose **Finish** afterwards to see the percentage points used in each window. **Clear** discards the readings. The meter needs a signed-in desktop CLI bundled with ChatGPT or Codex in `/Applications`.
 
-This measures the change in the [shared ChatGPT and Codex allowance](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits) across all chats and devices. To isolate one session, pause other work on the account. Instant text replies are exempt, and small changes can round to zero. A reset can prevent comparison. Session readings stay in memory and do not add costs to local totals.
+This measures the change in the [shared ChatGPT and Codex allowance](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits) across all chats and devices. When Codex runs at the same time, Cost Bubble uses its local calls and the allowance value learned before Start to estimate how much to subtract. It shows the account change alongside the split. The ChatGPT estimate includes other devices and cloud work. The split can be unavailable if local prices or history are missing. Instant text replies are exempt, and small changes can round to zero. A reset can prevent comparison. Session readings stay in memory and do not add costs to local totals.
 
 The CLI asks OpenAI for account limits when you start, refresh, reopen the menu or finish, and once a minute while the menu stays open during tracking. No chat content or conversation IDs are needed for these checks.
 
@@ -182,4 +184,4 @@ Cost Bubble reads your local chat logs and estimates costs using public USD API 
 
 ---
 
-[Release notes](docs/release-4.6.1.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)
+[Release notes](docs/release-4.7.0.md) · [Build and test](v1/README.md) · [Release and signing guide](docs/signed-releases.md) · [MIT license](LICENSE)

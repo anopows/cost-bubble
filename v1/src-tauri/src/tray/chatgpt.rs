@@ -24,7 +24,8 @@ pub fn available() -> bool {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sample {
-    observed_at: i64,
+    observed_at: f64,
+    local_spend: Option<f64>,
     plan: String,
     windows: Vec<Window>,
 }
@@ -34,6 +35,7 @@ pub struct Sample {
 struct Window {
     minutes: u64,
     used: f64,
+    baseline: Option<f64>,
     resets_at: Option<i64>,
 }
 
@@ -61,12 +63,14 @@ fn sample(reply: &Value, now: i64) -> Option<Sample> {
         windows.push(Window {
             minutes,
             used,
+            baseline: None,
             resets_at,
         });
     }
     windows.sort_by_key(|w| w.minutes);
     (!windows.is_empty()).then(|| Sample {
-        observed_at: now,
+        observed_at: now as f64,
+        local_spend: Some(0.0),
         plan: limits["planType"].as_str().unwrap_or_default().to_owned(),
         windows,
     })
@@ -124,16 +128,47 @@ fn read() -> Option<Sample> {
     result.ok().flatten()
 }
 
+impl Sample {
+    fn attach_local(&mut self, engine: &cost_bubble_core::SessionEngine, since: Option<f64>) {
+        if let Some(start) = since {
+            self.local_spend = engine.codex_session_spend(start, self.observed_at);
+        } else {
+            for w in &mut self.windows {
+                w.baseline = engine.codex_baseline(
+                    &self.plan,
+                    w.minutes,
+                    w.resets_at,
+                    w.used,
+                    self.observed_at,
+                );
+            }
+        }
+    }
+}
+
 #[tauri::command]
-pub async fn chatgpt_quota(window: tauri::WebviewWindow) -> Result<Sample, ()> {
+pub async fn chatgpt_quota(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, crate::SharedController>,
+    since: Option<f64>,
+) -> Result<Sample, ()> {
     if window.label() != "tray" {
         return Err(());
     }
-    tauri::async_runtime::spawn_blocking(read)
-        .await
-        .ok()
-        .flatten()
-        .ok_or(())
+    let engine = state.0.lock().map_err(|_| ())?.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Don't hold the shared reader while waiting for the CLI or network.
+        let mut sample = read()?;
+        sample.observed_at = chrono::Utc::now().timestamp_millis() as f64 / 1000.;
+        crate::controller::read_engine(&engine, |engine| {
+            sample.attach_local(engine, since);
+            sample
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or(())
 }
 
 #[cfg(test)]
@@ -181,7 +216,23 @@ mod tests {
     #[test]
     #[ignore = "uses the signed-in ChatGPT desktop CLI to read the account allowance"]
     fn live_chatgpt_quota() {
-        let sample = read().expect("No shared quota reading");
+        let mut sample = read().expect("No shared quota reading");
+        let engine =
+            cost_bubble_core::SessionEngine::new(cost_bubble_core::AppPaths::system(), false);
+        sample.attach_local(&engine, None);
         assert!(!sample.windows.is_empty());
+        eprintln!(
+            "Windows with a baseline: {}",
+            sample
+                .windows
+                .iter()
+                .filter(|w| w.baseline.is_some())
+                .count()
+        );
+        sample.attach_local(&engine, Some(sample.observed_at - 600.));
+        eprintln!(
+            "Priced local overlap in the last ten minutes: {}",
+            sample.local_spend.is_some_and(|v| v > 0.)
+        );
     }
 }

@@ -93,9 +93,9 @@ pub fn build_tray_menu(
         )?;
         menu.append(&header)?;
         for (id, label, entry) in [
-            ("info_codex", "  Codex", s.codex.as_ref()),
-            ("info_claude", "  Claude Code", s.claude.as_ref()),
-            ("info_agy", "  Antigravity", s.antigravity.as_ref()),
+            ("info_codex", "  ChatGPT", s.codex.as_ref()),
+            ("info_claude", "  Claude", s.claude.as_ref()),
+            ("info_agy", "  Gemini", s.antigravity.as_ref()),
             ("info_t3code", "  T3 Code", s.t3code.as_ref()),
         ] {
             let text = match entry {
@@ -111,7 +111,7 @@ pub fn build_tray_menu(
             menu.append(&MenuItem::with_id(app, "info_burn", text, false, None::<&str>)?)?;
         }
         for plan in &signals.limits {
-            let name = if plan.provider == "codex" { "Codex" } else { "Claude Code" };
+            let name = crate::controller::short_plan_name(plan);
             let used: Vec<_> = plan.windows.iter().map(|w| format!("{} {}", w.label, w.left())).collect();
             menu.append(&MenuItem::with_id(
                 app, format!("info_limits_{}", plan.provider),
@@ -259,7 +259,7 @@ pub fn popup_options_menu(app: &AppHandle, options: OptionsMenu) {
                 appearance.append(&check(id, label, options.theme == value, None)?)?;
             }
             menu.append(&appearance)?;
-            menu.append(&check("opt_antigravity_limits", "Read limits from the Antigravity app", options.antigravity_limits, None)?)?;
+            menu.append(&check("opt_antigravity_limits", "Read Gemini limits from Antigravity", options.antigravity_limits, None)?)?;
             menu.append(&check("opt_copilot_limits", "Read limits from GitHub Copilot", options.copilot_limits, None)?)?;
             menu.append(&item("opt_reset_pos", "Reset position and width")?)?;
         }

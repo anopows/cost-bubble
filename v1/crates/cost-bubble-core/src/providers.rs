@@ -101,7 +101,7 @@ impl ProviderRegistry {
         if let Some(url) = read_claude_base_url(&paths.claude_config_dir.join("settings.json")) {
             let id = registry.match_base_url(&url).unwrap_or_else(|| {
                 registry.providers.entry("claude".to_string()).or_insert_with(|| {
-                    ProviderInfo::new("claude", Some("Claude Code".to_string()), "claude_settings", Some(url))
+                    ProviderInfo::new("claude", Some("Claude".to_string()), "claude_settings", Some(url))
                 });
                 "claude".to_string()
             });
@@ -224,6 +224,17 @@ impl ProviderRegistry {
 
     pub fn default_codex_provider(&self) -> Option<&str> {
         self.default_codex_provider.as_deref()
+    }
+
+    /// Native Codex rollouts name the upstream "openai". Keep gateway and
+    /// model-prefix billing separate, and map only the built-in service to the plan.
+    pub(crate) fn plan_id<'a>(&self, app: &'a str, call: &'a CallRecord) -> &'a str {
+        let id = call.provider_id.as_deref().unwrap_or(app);
+        if call.billing_provider == "codex" && id == "openai" && self.lookup(id).is_none() {
+            "codex"
+        } else {
+            id
+        }
     }
 
     /// The provider that pays for a call.

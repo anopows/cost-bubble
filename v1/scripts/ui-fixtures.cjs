@@ -75,10 +75,10 @@ function traySnapshot() {
     hours: [0, 0, .4, 1.8, 3.1, 2.2, 4.6, 3.9, 1.2, 0, 0, 0, 0, 0, 0, .9, 2.4, 5.2, 6.1, 4.4, 7.3, 3.6, 2.9, 3.55],
     limits: [plan('codex', [limit('5-hour', 31), limit('Weekly', 8)]), plan('claude', [limit('5-hour', 78, 'warning'), limit('Weekly', 41)])],
     groups: [
-      { name: 'Codex', provider: 'codex', amount: '$28.90', rows: rows([['Fix toolbar spacing', 9.12], ['Release notes draft', 7.6],
+      { name: 'ChatGPT', provider: 'codex', amount: '$28.90', rows: rows([['Fix toolbar spacing', 9.12], ['Release notes draft', 7.6],
         ['Rolling 24 hour totals', 6.4], ['Investigate flaky installer test on Windows', 4.38], ['Pricing snapshot', 1.4]]) },
-      { name: 'Claude Code', provider: 'claude', amount: '$14.20', rows: rows([['Review limits module', 14.2]]) },
-      { name: 'Antigravity', provider: 'antigravity', amount: '$2.10', rows: rows([['Icon ideas', 2.1]], false) },
+      { name: 'Claude', provider: 'claude', amount: '$14.20', rows: rows([['Review limits module', 14.2]]) },
+      { name: 'Gemini', provider: 'antigravity', amount: '$2.10', rows: rows([['Icon ideas', 2.1]], false) },
       { name: 'T3 Code', provider: 't3code', amount: '$8.35', rows: rows([['Mockups for every page', 8.35]]) },
     ],
   };

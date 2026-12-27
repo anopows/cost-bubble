@@ -225,7 +225,7 @@ pub(crate) fn is_provider_recently_active(provider_last_seen: &HashMap<String, f
     seen(provider) || (provider == COPILOT && seen(COPILOT_PREFIX))
 }
 
-fn short_plan_name(plan: &PlanLimits) -> String {
+pub(crate) fn short_plan_name(plan: &PlanLimits) -> String {
     let raw = plan
         .display_name
         .as_deref()
@@ -233,9 +233,9 @@ fn short_plan_name(plan: &PlanLimits) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| match plan.provider.as_str() {
             "copilot" => "Copilot",
-            "codex" => "Codex",
+            "codex" => "ChatGPT",
             "claude" => "Claude",
-            "antigravity" => "Antigravity",
+            "antigravity" => "Gemini",
             "t3code" => "T3 Code",
             other => other,
         });
@@ -2693,7 +2693,7 @@ mod session_tests {
         });
         assert_eq!(s.alert(now).as_deref(), Some("$18/h"));
         s.limits.push(plan("codex", now, 91.6, Level::Critical));
-        assert_eq!(s.alert(now).as_deref(), Some("Codex 8% left"));
+        assert_eq!(s.alert(now).as_deref(), Some("ChatGPT 8% left"));
         assert_eq!(s.alert(now + 6.0 * 3600.0).as_deref(), Some("$18/h"));
         s.total_burn.hot = false;
         assert_eq!(s.alert(now + 6.0 * 3600.0), None);

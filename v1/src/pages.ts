@@ -1,5 +1,5 @@
 import { clock, compact, dollars, duration, esc, share, sum } from './format';
-import { amountLeft, hourly, planLabel, readingAge, windowNote } from './limits';
+import { amountLeft, hourly, planLabel, planNames, readingAge, windowNote } from './limits';
 import { DisplayRow, Parts, PillState, Point, Timeline } from './types';
 
 export type Part = keyof Parts;
@@ -11,11 +11,11 @@ export interface View {
   hour: number | null;
   /** The part or model whose breakdown is open. */
   open: string | null;
-  /** Whether the Antigravity limits approval prompt is open. */
+  /** Whether the Gemini limits approval prompt is open. */
   askAntigravity?: boolean;
 }
 
-export const labels = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity', t3code: 'T3 Code' };
+export const labels = planNames;
 export const atLeast = (amount: string, partial: boolean) => (partial && amount !== '—' ? '≥ ' : '') + esc(amount);
 export const selectedRow = (s: PillState) => s.rows.find((r) => r.id === s.activeDetailRowId) ?? s.rows[0];
 
@@ -213,14 +213,14 @@ export function limitRows(s: PillState, ask = false) {
   const quiet = silent.includes('antigravity')
     ? s.antigravityLimits
       ? '<p class="note">Open Antigravity to update its limits.</p>'
-      : `<button class="limit-off" data-ask="antigravity" aria-expanded="${ask}"><div><span>Antigravity limits are off</span><b>Turn on</b></div><span class="track"></span><small>5-hour · Weekly</small></button>` +
-        (ask ? `<div class="ask-box"><b>Show Antigravity limits?</b><p>Antigravity keeps them in a server it runs on this Mac. Cost Bubble would use that server’s session token to read the percentages. The token stays on this Mac and isn’t saved.</p><div><button data-ask="decline">Not now</button><button class="allow" data-ask="allow">Allow</button></div></div>` : '')
+      : `<button class="limit-off" data-ask="antigravity" aria-expanded="${ask}"><div><span>Gemini limits are off</span><b>Turn on</b></div><span class="track"></span><small>5-hour · Weekly</small></button>` +
+        (ask ? `<div class="ask-box"><b>Show Gemini limits?</b><p>Antigravity keeps them in a server it runs on this Mac. Cost Bubble would use that server’s session token to read the percentages. The token stays on this Mac and isn’t saved.</p><div><button data-ask="decline">Not now</button><button class="allow" data-ask="allow">Allow</button></div></div>` : '')
     : '';
   if (!plans.length && !hot && !quiet) return '';
   // Every window, but only for providers this chat has used.
   const rows = plans.flatMap((plan) => plan.windows.map((w) => ({
     plan, w, name: plans.length === 1 ? w.label
-      : `${!plan.displayName && plan.provider === 'claude' ? 'Claude' : planLabel(plan)} ${w.label[0].toLowerCase() + w.label.slice(1)}`,
+      : `${planLabel(plan)} ${w.label[0].toLowerCase() + w.label.slice(1)}`,
   })));
   const title = plans.length === 1 ? planLabel(plans[0]) + ' limits' : 'Limits';
   return `<section class="limits">${plans.length ? `<h3>${esc(title)}<small>${plans.length === 1 ? esc(readingAge(plans[0])) : ''}</small></h3>

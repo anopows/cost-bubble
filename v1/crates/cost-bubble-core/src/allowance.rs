@@ -157,11 +157,15 @@ impl History {
         }
         // Without enough spend here the limit was mostly used somewhere else,
         // and rounding sub-$2 totals produces contradictory "$1 of about $1" text.
-        if e.points < MIN_POINTS || e.spent < MIN_SPENT { return None; }
-        e.total = 100.0 * e.spent / e.points;
-        if e.total < MIN_TOTAL { return None; }
+        e.total = window_value(e.spent, e.points)?;
         Some(e)
     }
+}
+
+pub(crate) fn window_value(spent: f64, points: f64) -> Option<f64> {
+    if points < MIN_POINTS || spent < MIN_SPENT { return None; }
+    let total = 100.0 * spent / points;
+    (total >= MIN_TOTAL).then_some(total)
 }
 
 pub fn plan_call(provider: &str, model: &str, ts: f64, cost: Option<f64>) -> PlanCall {
