@@ -1,12 +1,14 @@
 # Cost Bubble handover
 
-## 4.7.0 release candidate, 27 December 2026
+## Published 4.7.0, 27 December 2026
 
 Continue on `main` in `~/work/cost-bubble/v1`. [Release notes](../docs/release-4.7.0.md). Subscriptions show ChatGPT, Claude and Gemini. Local spending, chat lists and app budgets retain the app names. IDs and saved settings are unchanged.
 
 - **macOS**. Track ChatGPT session → Start → Finish. `src-tauri/src/tray/chatgpt.rs` requests only account limits through the signed-in bundled CLI. `src/chatgpt.ts` stores two readings in memory. No automatic checks before Start or while the menu is closed. `COST_BUBBLE_NO_NETWORK` disables it.
 - **Overlap**. A read-only probe of `account/usage/read` returned no per-thread breakdown. `session_cost.rs` freezes a pre-session dollar value for each window, then re-reads deduplicated local Codex calls in the measured interval. Native `openai` calls now contribute to plan history. Local dollar totals stay separate. The remainder can include other devices, different model rates and cloud work. Avoid account switches. Compare a solo reasoning session against Settings → Usage to assess accuracy.
-- **Checks**. The live CLI test found both window baselines and priced local overlap. The fixture test checks interval boundaries and excludes third-party gateways.
+- **Checks**. The live CLI test found both window baselines and priced local overlap. The fixture test checks interval boundaries and excludes third-party gateways. The Rust workspace, TypeScript build, Chrome tray and pocket tests and offline release checks passed.
+- **Published**. [GitHub v4.7.0](https://github.com/anopows/cost-bubble/releases/tag/v4.7.0) and `release/4.7.0` point to metadata commit `6f1323d`, built from `9b31ab8`. All five [native jobs](https://github.com/anopows/cost-bubble/actions/runs/52151737989) passed. Apple accepted submission `6fc40aa8-8f4e-47cb-88e3-484218f00b78`. The universal Mac archive passed signature, ticket, Gatekeeper and bundled reader checks. All eight GitHub upload digests and public downloads matched the local files.
+- **npm**. All five installer checks and [trusted publication](https://github.com/anopows/cost-bubble/actions/runs/52153380165) passed. Verified [npm latest 4.7.0](https://www.npmjs.com/package/cost-bubble/v/4.7.0) against the tested archive byte for byte, including its SLSA provenance. Local installation unchanged at 4.6.1.
 
 ## Published 4.6.1 and upgraded this Mac, 25 December 2026
 
