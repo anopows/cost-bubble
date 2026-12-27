@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { clock, dollars } from './format';
-import { amountLeft, Burn, estimateNote, hourly, isBudget, LimitWindow, planLabel, planNames, PlanLimits, readingAge, refillNote, tightest, windowNote, windowSize } from './limits';
+import { appNames, amountLeft, Burn, estimateNote, hourly, isBudget, LimitWindow, planLabel, planNames, PlanLimits, readingAge, refillNote, tightest, windowNote, windowSize } from './limits';
 import { ChatgptSession } from './chatgpt';
 import './tray.css';
 
@@ -202,7 +202,7 @@ function plans(limits: PlanLimits[], antigravity: string | null, burn?: Burn, in
   for (const plan of limits) {
     const windows = plan.windows.filter(isBudget);
     const both = windows.length < plan.windows.length;
-    if (windows.length) planRow(box, plan, windows, inactive.has(plan.provider), planLabel(plan) + (both ? ' budget' : ''));
+    if (windows.length) planRow(box, plan, windows, inactive.has(plan.provider), planLabel(plan, windows[0]) + (both ? ' budget' : ''));
   }
   for (const plan of limits) {
     const windows = plan.windows.filter((w) => !isBudget(w));
@@ -379,9 +379,9 @@ button('#skip').onclick = () => {
 
 const checked = (id: string, on: boolean) => $(id).setAttribute('aria-checked', String(on));
 const appBudgetNames: [string, string][] = [
-  ['codex', planNames.codex],
-  ['claude', planNames.claude],
-  ['antigravity', planNames.antigravity],
+  ['codex', appNames.codex],
+  ['claude', appNames.claude],
+  ['antigravity', appNames.antigravity],
   ['t3code', planNames.t3code],
 ];
 let refreshBillingSection: (() => void) | null = null;

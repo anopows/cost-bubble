@@ -83,7 +83,7 @@ Press **Esc** to go back.
 
 <p><img src="docs/readme/menu.webp" width="324" alt="Menu bar popover showing $53.55 today, totals for four apps, and what is left to spend: $188 of a work budget, $410 for Claude Code, $680 for Codex and 80% for Antigravity."></p>
 
-The provider names **ChatGPT**, **Claude** and **Gemini** refer to local activity in Codex, Claude Code and Antigravity. T3 Code keeps its own row.
+Spending and app budgets are grouped by **Codex**, **Claude Code**, **Antigravity** and **T3 Code**. Subscription limits show the provider behind the app, such as **Gemini** for Antigravity.
 
 On macOS, the menu bar shows what you spent today. A day starts at 03:00, so late work stays together. Click it for every app, their limits and Settings, and switch between **Today**, **7d**, **Week**, **Month** and **All**. Point at a bar to see its cost. Click a chat to open it in its app.
 

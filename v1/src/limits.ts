@@ -29,6 +29,9 @@ export interface Burn {
   hot: boolean;
 }
 
+// Apps own local usage and app budgets. Providers own subscription windows.
+export const appNames = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity', t3code: 'T3 Code' };
+
 export const planNames = {
   codex: 'ChatGPT',
   claude: 'Claude',
@@ -38,8 +41,9 @@ export const planNames = {
 };
 const rank: Record<Level, number> = { ok: 0, warning: 1, critical: 2 };
 
-export function planLabel(plan: PlanLimits): string {
-  return plan.displayName || planNames[plan.provider as keyof typeof planNames] || plan.provider;
+export function planLabel(plan: PlanLimits, window?: LimitWindow): string {
+  const app = window && isBudget(window) ? appNames[plan.provider as keyof typeof appNames] : undefined;
+  return plan.displayName || app || planNames[plan.provider as keyof typeof planNames] || plan.provider;
 }
 
 /** Percent left. Never says nothing is left before the limit is reached. */

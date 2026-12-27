@@ -610,7 +610,7 @@ mod tests {
         };
         let tray = snapshot_from_activity(&mut engine, &daily, vec![], false, 1.);
         assert_eq!(tray.groups.iter().map(|g| g.name).collect::<Vec<_>>(),
-            ["ChatGPT", "Claude", "Gemini", "T3 Code"]);
+            ["Codex", "Claude Code", "Antigravity", "T3 Code"]);
         assert_eq!(tray.groups[3].amount, "$4.00");
         assert_eq!(tray.amount, "$10.00");
         assert_eq!(tray.groups.iter().flat_map(|g| &g.rows).filter_map(|r| r.cost).sum::<f64>(), 10.);

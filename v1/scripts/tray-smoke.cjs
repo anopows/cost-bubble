@@ -40,6 +40,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     const height = await settle();
     assert(height < 550, 'height ' + height);
     assert.equal(await text('.amount'), '$53.55');
+    assert.match(await text('#apps'), /Codex[^]*Claude Code[^]*Antigravity/);
     assert.equal(await p.locator('#chart span').count(), 24);
     assert.match(await p.locator('#chart span').nth(20).getAttribute('title'), /\d\d:\d\d to \d\d:\d\d, \$7\.30/);
     assert.match((await text('#limits')).replace(/\s+/g, ' '), /Left to spend ChatGPT 92% Dollar value after more use Claude 22% Resets \d\d:\d\d Gemini Turn on/);
@@ -284,7 +285,7 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     const tallest = await settle();
     assert(tallest <= 780, 'height ' + tallest);
     assert(await bottom());
-    assert.match(await text('#limits'), /\$18\/h[^]*Claude budget\s*\$760[^]*T3 Code\s*\$176[^]*On paid credits/);
+    assert.match(await text('#limits'), /\$18\/h[^]*Claude Code budget\s*\$760[^]*T3 Code\s*\$176[^]*On paid credits/);
     await p.click('#install');
     assert.deepEqual(await last(), ['install_update', { version: '9.9.10' }]);
     await emit('update-status', { available: '9.9.10', installing: true });
@@ -297,19 +298,19 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     await p.waitForSelector('#billing input');
     assert((await settle()) <= 780);
     // Apps with a budget come first. The others wait behind one row.
-    assert(await p.isHidden('[aria-label^="ChatGPT"]'));
+    assert(await p.isHidden('[aria-label^="Codex"]'));
     await p.click('.apps-disclosure summary');
     assert.equal(await p.locator('#billing input').count(), 4);
     assert(await p.isHidden('#copilot-setting'));
-    assert.equal(await p.inputValue('[aria-label^="Claude"]'), '2000');
+    assert.equal(await p.inputValue('[aria-label^="Claude Code"]'), '2000');
     assert.equal(await p.getAttribute('[data-theme=light]', 'aria-pressed'), 'true');
     assert.equal(await p.getAttribute('#fit', 'aria-checked'), 'true');
-    await p.fill('[aria-label^="ChatGPT"]', '$1,500');
+    await p.fill('[aria-label^="Codex"]', '$1,500');
     await p.keyboard.press('Enter');
     assert.deepEqual(await last(), ['set_budget', { provider: 'codex', amount: 1500 }]);
-    await p.fill('[aria-label^="ChatGPT"]', 'abc');
+    await p.fill('[aria-label^="Codex"]', 'abc');
     await p.keyboard.press('Enter');
-    assert.equal(await p.getAttribute('[aria-label^="ChatGPT"]', 'aria-invalid'), 'true');
+    assert.equal(await p.getAttribute('[aria-label^="Codex"]', 'aria-invalid'), 'true');
     assert.deepEqual(await last(), ['set_budget', { provider: 'codex', amount: 1500 }]);
     for (const [selector, cmd] of [['[data-theme=dark]', 'theme_dark'], ['#remember', 'toggle_remember_position'], ['#fit', 'toggle_fit'], ['#antigravity', 'toggle_antigravity_limits'],
       ['#show', 'toggle_hud_visible'], ['#plus', 'zoom_step'], ['#scale', 'zoom_reset'], ['#reset', 'reset_position']]) {

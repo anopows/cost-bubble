@@ -205,7 +205,7 @@ impl Signals {
             .max_by(|(_, a), (_, b)| a.level.cmp(&b.level).then(a.used.total_cmp(&b.used)));
         if let Some((plan, w)) = tightest {
             if self.limits.len() > 1 {
-                return Some(format!("{} {}", short_plan_name(plan), w.left()));
+                return Some(format!("{} {}", short_plan_name(plan, w), w.left()));
             }
             return Some(w.left());
         }
@@ -225,12 +225,15 @@ pub(crate) fn is_provider_recently_active(provider_last_seen: &HashMap<String, f
     seen(provider) || (provider == COPILOT && seen(COPILOT_PREFIX))
 }
 
-pub(crate) fn short_plan_name(plan: &PlanLimits) -> String {
+pub(crate) fn short_plan_name(plan: &PlanLimits, window: &cost_bubble_core::limits::LimitWindow) -> String {
     let raw = plan
         .display_name
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .or_else(|| Provider::ALL.into_iter()
+            .find(|app| window.label == "Monthly budget" && app.as_str() == plan.provider)
+            .map(|app| app.display_name()))
         .unwrap_or_else(|| match plan.provider.as_str() {
             "copilot" => "Copilot",
             "codex" => "ChatGPT",
@@ -2657,6 +2660,7 @@ mod session_tests {
             windows: vec![budget(90.0, 100.0, now)],
         };
         let all = [plan("codex"), plan("claude"), plan("t3code"), plan("gateway"), plan("copilot")];
+        assert_eq!(short_plan_name(&all[0], &all[0].windows[0]), "Codex");
         let ids = |used: &[&str], gateways: &[&str], app| {
             let gateways: Vec<_> = gateways.iter().map(|g| g.to_string()).collect();
             chat_limits(&all, used, &gateways, app).into_iter().map(|p| p.provider).collect::<Vec<_>>()

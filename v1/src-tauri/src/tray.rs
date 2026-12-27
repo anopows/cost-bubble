@@ -93,9 +93,9 @@ pub fn build_tray_menu(
         )?;
         menu.append(&header)?;
         for (id, label, entry) in [
-            ("info_codex", "  ChatGPT", s.codex.as_ref()),
-            ("info_claude", "  Claude", s.claude.as_ref()),
-            ("info_agy", "  Gemini", s.antigravity.as_ref()),
+            ("info_codex", "  Codex", s.codex.as_ref()),
+            ("info_claude", "  Claude Code", s.claude.as_ref()),
+            ("info_agy", "  Antigravity", s.antigravity.as_ref()),
             ("info_t3code", "  T3 Code", s.t3code.as_ref()),
         ] {
             let text = match entry {
@@ -111,11 +111,12 @@ pub fn build_tray_menu(
             menu.append(&MenuItem::with_id(app, "info_burn", text, false, None::<&str>)?)?;
         }
         for plan in &signals.limits {
-            let name = crate::controller::short_plan_name(plan);
-            let used: Vec<_> = plan.windows.iter().map(|w| format!("{} {}", w.label, w.left())).collect();
+            let used: Vec<_> = plan.windows.iter().map(|w| {
+                format!("{} {} {}", crate::controller::short_plan_name(plan, w), w.label, w.left())
+            }).collect();
             menu.append(&MenuItem::with_id(
                 app, format!("info_limits_{}", plan.provider),
-                format!("{name} limits: {}", used.join(" · ")), false, None::<&str>,
+                used.join(" · "), false, None::<&str>,
             )?)?;
         }
         menu.append(&PredefinedMenuItem::separator(app)?)?;

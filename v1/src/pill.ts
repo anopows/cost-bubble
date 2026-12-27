@@ -45,7 +45,7 @@ function pressure(s: PillState): Signal | null {
   const found = alerting(plans, s.activePlan ?? (s.provider === 't3code' ? null : s.provider), s.rows[0]?.latest?.model);
   if (found) {
     const { plan, window: w } = found;
-    const name = planLabel(plan);
+    const name = planLabel(plan, w);
     const label = w.label === 'Monthly budget' ? 'Budget' : plans.length > 1 ? name : w.label;
     return {
       icon: icons.gauge, label, value: `${amountLeft(w)} left`, tone: 'caution',

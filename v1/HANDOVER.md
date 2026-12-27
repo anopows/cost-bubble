@@ -2,7 +2,7 @@
 
 ## 4.7.0 release candidate, 27 December 2026
 
-Continue on `main` in `~/work/cost-bubble/v1`. [Release notes](../docs/release-4.7.0.md). Provider names changed to ChatGPT, Claude and Gemini. IDs and saved settings are unchanged.
+Continue on `main` in `~/work/cost-bubble/v1`. [Release notes](../docs/release-4.7.0.md). Subscriptions show ChatGPT, Claude and Gemini. Local spending, chat lists and app budgets retain the app names. IDs and saved settings are unchanged.
 
 - **macOS**. Track ChatGPT session → Start → Finish. `src-tauri/src/tray/chatgpt.rs` requests only account limits through the signed-in bundled CLI. `src/chatgpt.ts` stores two readings in memory. No automatic checks before Start or while the menu is closed. `COST_BUBBLE_NO_NETWORK` disables it.
 - **Overlap**. A read-only probe of `account/usage/read` returned no per-thread breakdown. `session_cost.rs` freezes a pre-session dollar value for each window, then re-reads deduplicated local Codex calls in the measured interval. Native `openai` calls now contribute to plan history. Local dollar totals stay separate. The remainder can include other devices, different model rates and cloud work. Avoid account switches. Compare a solo reasoning session against Settings → Usage to assess accuracy.

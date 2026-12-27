@@ -376,7 +376,7 @@ const { limit, plan, pillState, launch, open, now } = require('./ui-fixtures.cjs
       await emit();
       await check('strip');
       assert.match(await text('.twin'), /\$6\.40[^]*\$28\.90 24h[^]*142k \/ 258k[^]*55%[^]*Cache 96%/);
-      for (const [part, expected] of [['tokens', /Context now/], ['cache', /Cache lasts about/], ['price', /\$18\.90 all time/], ['today', /ChatGPT chats/]]) {
+      for (const [part, expected] of [['tokens', /Context now/], ['cache', /Cache lasts about/], ['price', /\$18\.90 all time/], ['today', /Codex chats/]]) {
         await select(`.twin [data-part="${part}"]`, 'a', part);
         assert.match(await text('.pocket'), expected);
         assert.equal(await p.locator(`.twin [data-part="${part}"]`).getAttribute('aria-pressed'), 'true');
