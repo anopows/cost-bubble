@@ -93,6 +93,14 @@ A limit you have not used for 30 minutes turns gray and no longer shows a warnin
 
 A budget is exact. Subscriptions only report a percentage, so Cost Bubble estimates their dollars. It compares your recorded usage at API prices with the percentage it took, and rounds the result. Until about 5% of a window has been used, and again after you change plans, the row shows a percentage. If you also use the subscription on another computer or on the web, the estimate is too low.
 
+### Track a ChatGPT session on macOS
+
+Choose **Track ChatGPT session → Start** in the menu bar before chatting. Choose **Finish** afterwards to see the percentage points used in each window. **Clear** discards the readings. The meter needs a signed-in desktop CLI bundled with ChatGPT or Codex in `/Applications`.
+
+This measures the change in the [shared ChatGPT and Codex allowance](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-shared-usage-limits) across all chats and devices. To isolate one session, pause other work on the account. Instant text replies are exempt, and small changes can round to zero. A reset can prevent comparison. Session readings stay in memory and do not add costs to local totals.
+
+The CLI asks OpenAI for account limits when you start, refresh, reopen the menu or finish, and once a minute while the menu stays open during tracking. No chat content or conversation IDs are needed for these checks.
+
 ### Budgets
 
 If you use an API key or a gateway such as LiteLLM, open **Settings** in the menu bar and set a monthly budget for that app. It turns amber at 75%, without guessing when it will run out. It counts this Mac’s usage in the calendar month at API prices, so other machines are not included. Limits that Codex or Claude Code report themselves appear without any setup. Budgets are available on macOS.

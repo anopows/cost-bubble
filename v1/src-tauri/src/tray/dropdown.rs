@@ -372,6 +372,8 @@ pub struct Snapshot {
     limits: Vec<PlanLimits>,
     #[serde(rename = "inactiveLimits", skip_serializing_if = "Vec::is_empty")]
     inactive_limits: Vec<String>,
+    #[serde(rename = "chatgptAvailable")]
+    chatgpt_available: bool,
     burn: Burn,
     #[serde(rename = "antigravityLimits")]
     antigravity_limits: bool,
@@ -544,6 +546,7 @@ fn build_snapshot(
         hours,
         limits,
         inactive_limits,
+        chatgpt_available: super::chatgpt::available(),
         burn,
         antigravity_limits: engine.antigravity_allowed,
         installed_apps: engine.paths.installed_apps(crate::platform::macos::app_installed),

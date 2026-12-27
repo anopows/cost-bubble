@@ -1,5 +1,14 @@
 # Cost Bubble handover
 
+## Unreleased ChatGPT session meter, 27 December 2026
+
+On `main` in `~/work/cost-bubble/v1`. The installed and published version remains 4.6.1.
+
+- **macOS menu**. Choose **Track ChatGPT session → Start**, then **Finish**. `src/chatgpt.ts` keeps two account snapshots in the menu webview. The live panel temporarily replaces the Codex subscription row until cleared. Local budgets, dollar estimates in the engine and the chat ledger are unchanged.
+- **Source**. `src-tauri/src/tray/chatgpt.rs` uses the bundled CLI in /Applications/ChatGPT.app or /Applications/Codex.app, with a 12-second timeout. The CLI handles sign-in and calls `account/rateLimits/read`. No automatic checks before Start or while the menu is closed. `COST_BUBBLE_NO_NETWORK` disables this feature.
+- **Attribution**. A separate read-only probe of `account/usage/read` returned no thread breakdown for three ChatGPT conversation IDs or a Codex control. The meter reports the shared change including other devices. It does not identify individual chat costs. Avoid switching accounts during measurement.
+- **Checks**. Rust workspace tests, the separately invoked ignored `live_chatgpt_quota` test with the installed CLI, TypeScript/Vite and Chrome tray smoke passed. Chrome used synthetic data, including resets, a plan change and a failed finish. Next, compare a quiet solo reasoning session with Settings → Usage in ChatGPT. The separate arm64 preview passed signature verification and the bundle self-check. It shares preferences and caches with the installed app. The signed release app has not been updated.
+
 ## Published 4.6.1 and upgraded this Mac, 25 December 2026
 
 Continue on `main`. [GitHub v4.6.1](https://github.com/anopows/cost-bubble/releases/tag/v4.6.1) and `release/4.6.1` point to metadata commit `8a11663`, built from `9eb36f2` (containing fix commit `38ec145`). [Release notes](../docs/release-4.6.1.md).

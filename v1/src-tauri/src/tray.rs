@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
 pub mod dropdown;
+#[cfg(target_os = "macos")]
+pub mod chatgpt;
 
 use cost_bubble_core::DailySummary;
 use tauri::image::Image;

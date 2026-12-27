@@ -267,6 +267,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             tray::dropdown::tray_snapshot,
             #[cfg(target_os = "macos")]
+            tray::chatgpt::chatgpt_quota,
+            #[cfg(target_os = "macos")]
             tray::dropdown::access_status,
             #[cfg(target_os = "macos")]
             tray::dropdown::tray_action,

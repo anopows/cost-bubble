@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { clock, dollars } from './format';
 import { amountLeft, Burn, estimateNote, hourly, isBudget, LimitWindow, planLabel, planNames, PlanLimits, readingAge, refillNote, tightest, windowNote, windowSize } from './limits';
+import { ChatgptSession } from './chatgpt';
 import './tray.css';
 
 type Provider = keyof typeof planNames;
@@ -24,6 +25,7 @@ type ProviderOverride = {
 type Row = { title: string; amount: string; cost: number | null; id: string; route: string | null; opens: boolean };
 type Group = { name: string; provider: Provider; amount: string; rows: Row[] };
 type Snapshot = {
+  chatgptAvailable?: boolean;
   period?: string;
   caption?: string;
   axis?: [string, string, string];
@@ -221,8 +223,18 @@ function plans(limits: PlanLimits[], antigravity: string | null, burn?: Burn, in
   }
 }
 
+const chatgpt = new ChatgptSession($('#chatgpt'), () => {
+  if (data) limitsOf(data);
+  else chatgpt.render(true);
+});
+
 function limitsOf(data: Snapshot) {
-  const limits = data.limits ?? [];
+  chatgpt.render(!!data.chatgptAvailable);
+  // During measurement show the live allowance once. Keep local budgets and costs.
+  const limits = (data.limits ?? []).map((plan) =>
+    chatgpt.hasSample && plan.provider === 'codex'
+      ? { ...plan, windows: plan.windows.filter(isBudget) }
+      : plan).filter((plan) => plan.windows.length);
   const agInstalled = (data.installedApps ?? []).includes('antigravity');
   const used = agInstalled && (data.groups.some((g) => g.provider === 'antigravity' && g.rows.length) || data.antigravityLimits);
   const known = limits.some((l) => l.provider === 'antigravity' && l.windows.some((w) => !w.budget));
@@ -661,10 +673,11 @@ listen<[boolean, number]>('tray-settings', ({ payload }) => {
 });
 // The menu bar number changed. Keep an open popover in step with it.
 listen('tray-data', () => { if (open) void refresh(); });
-listen('tray-closed', () => { open = false; });
+listen('tray-closed', () => { open = false; chatgpt.visible(false); });
 listen('tray-show-settings', () => void showSettings());
 listen('tray-open', () => {
   open = true;
+  chatgpt.visible(true);
   document.body.classList.remove('keyboard');
   $('#ask').hidden = true;
   go('overview');

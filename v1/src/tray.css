@@ -78,6 +78,15 @@ h3 { font-size: 12px; font-weight: 600; margin: 10px 8px 3px; padding-top: 9px; 
 .left.off .icon, .left.off .name { opacity: .5; }
 .left.off b { color: var(--accent); font-weight: 550; }
 div.left.off::after { content: ''; }
+.quota-panel { margin: 6px 8px; padding: 10px; border-radius: 9px; background: var(--raise); }
+.quota-line, .quota-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.quota-line + .quota-line:not(.detail) { margin-top: 7px; }
+.quota-line small, .quota-line.detail, .quota-panel p { color: var(--quiet); font-size: 11.5px; }
+.quota-panel p { padding: 0; margin-top: 6px; }
+.quota-panel .quota-status { color: var(--warn); }
+.quota-actions { justify-content: flex-end; margin-top: 6px; }
+.quota-actions button { padding: 4px 9px; font-weight: 550; }
+.quota-actions button:first-child { margin-right: auto; }
 #ask { margin: 8px 8px 4px; padding: 10px; border-radius: 9px; background: var(--raise); }
 #ask p { padding: 0; margin: 3px 0 8px; }
 #ask div { display: flex; justify-content: flex-end; gap: 6px; }

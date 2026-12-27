@@ -14,6 +14,11 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
         if (cmd === 'tray_height') return void (window.trayHeight = o.height);
         if (cmd === 'access_status') return [!window.denied, false, !!window.focusChip];
         if (cmd === 'tray_preferences') return { theme: 'light', fitTitles: true, rememberPosition: false, antigravityLimits: false, copilotLimits: false, installedApps: window.installed ?? ['codex', 'claude', 'antigravity', 't3code'], budgets: { claude: 2000 }, providers: window.foundProviders, providerOverrides: {}, version: '9.9.9' };
+        if (cmd === 'chatgpt_quota') {
+          window.quotaReads = (window.quotaReads ?? 0) + 1;
+          if (!window.quota) throw new Error('offline');
+          return structuredClone(window.quota);
+        }
         if (cmd === 'tray_snapshot') { window.reads++; window.period = o.period; if (window.fail) throw new Error('reader'); return structuredClone(window.snap); }
         window.commands.push([cmd, o]);
       } };`);
@@ -38,6 +43,62 @@ const { limit, plan, traySnapshot, launch, open, now } = require('./ui-fixtures.
     assert.match((await text('#limits')).replace(/\s+/g, ' '), /Left to spend Codex 92% Dollar value after more use Claude Code 22% Resets \d\d:\d\d Antigravity Turn on/);
     const bottom = () => p.locator('#quit').evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight);
     assert(await bottom());
+
+    // A ChatGPT session only measures changes in the shared allowance.
+    assert(await p.isHidden('#chatgpt'));
+    await change(() => {
+      window.snap.chatgptAvailable = true;
+      const t = Date.now() / 1000;
+      window.quota = { observedAt: t, plan: 'plus', windows: [
+        { minutes: 300, used: 31, resetsAt: t + 7200 },
+        { minutes: 10080, used: 8, resetsAt: t + 240000 },
+      ] };
+    });
+    const meter = p.locator('#chatgpt');
+    const press = (name) => meter.getByRole('button', { name, exact: true }).click();
+    await press('Track ChatGPT session');
+    assert.match(await meter.innerText(), /all chats and devices/);
+    assert.equal(await p.evaluate(() => window.quotaReads), undefined);
+    await press('Start');
+    await p.waitForSelector('#chatgpt:has-text("69% left")');
+    assert.doesNotMatch(await text('#limits'), /Codex/);
+    assert.match(await meter.innerText(), /No visible change/);
+    await emit('tray-closed');
+    await p.evaluate(() => {
+      window.quota.observedAt += 600;
+      window.quota.windows[0].used += 4;
+      window.quota.windows[1].used += 1;
+    });
+    await emit('tray-open');
+    await p.waitForSelector('#chatgpt:has-text("4 points used")');
+    assert.match(await meter.innerText(), /1 point used/);
+    assert.equal(await text('.amount'), '$53.55');
+    await settle();
+    if (process.env.QUOTA_SHOT) await p.screenshot({ path: process.env.QUOTA_SHOT });
+    await p.evaluate(() => { window.savedQuota = window.quota; window.quota = null; });
+    await press('Finish');
+    await p.waitForSelector('#chatgpt:has-text("Couldn’t refresh")');
+    assert.match(await meter.innerText(), /4 points used/);
+    await p.evaluate(() => {
+      window.quota = window.savedQuota;
+      window.quota.windows[0].resetsAt += 18000;
+    });
+    await press('Refresh');
+    await p.waitForSelector('#chatgpt:has-text("Window changed")');
+    assert.doesNotMatch(await meter.innerText(), /4 points used/);
+    await p.evaluate(() => { window.quota.plan = 'pro'; window.quota.windows.shift(); });
+    await press('Finish');
+    await p.waitForSelector('#chatgpt:has-text("Session summary")');
+    assert.match(await meter.innerText(), /Plan changed/);
+    assert.doesNotMatch(await meter.innerText(), /1 point used/);
+    await emit('tray-open');
+    assert.equal(await p.evaluate(() => window.quotaReads), 5);
+    assert.doesNotMatch(await text('#limits'), /Codex/);
+    await press('Clear');
+    await change(() => { window.snap.chatgptAvailable = false; });
+    await p.waitForSelector('#chatgpt', { state: 'hidden' });
+    assert.match(await text('#limits'), /Codex/);
+    await settle();
 
     // Pointing at a bar shows its cost at once, and leaving restores the axis.
     await p.locator('#chart span').nth(20).hover();
